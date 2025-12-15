@@ -1,0 +1,122 @@
+# ============================================================================
+# Rice Monitoring CSIRO-WRI
+# ============================================================================
+# This file combines dependencies from:
+# - Middleware application (FastAPI, database, logging, RESTAPI Service)
+# - Sentinel Toolkit (data download and processing)
+# - WRI Rice Mapper (ML training and inference)
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Core Python and Web Framework
+# ----------------------------------------------------------------------------
+# FastAPI and web server
+Flask>=3.0.0  # Latest version compatible with rq-dashboard 0.8.6+ (removed before_app_first_request)
+fastapi==0.104.1
+uvicorn==0.24.0
+pydantic==2.5.0
+pydantic-settings==2.1.0
+
+# HTTP clients
+httpx==0.25.1
+aiohttp==3.12.6
+requests==2.32.3
+
+# ----------------------------------------------------------------------------
+# Database
+# ----------------------------------------------------------------------------
+sqlalchemy==2.0.23
+psycopg2-binary==2.9.9
+alembic==1.12.1
+
+# ----------------------------------------------------------------------------
+# Geospatial and Remote Sensing
+# ----------------------------------------------------------------------------
+# GDAL and geospatial libraries
+# Note: GDAL may need to be installed via system package manager or conda
+# For pip installation, use: pip install gdal (if available)
+# Recommended: Install via conda: conda install -c conda-forge gdal
+gdal==3.10.3  # Must match the libgdal version installed via apt
+
+# Geospatial data processing
+geopandas==1.1.0
+rasterio==1.4.3
+pyproj==3.7.1
+shapely==2.1.1
+
+# NetCDF support (for Landsat data)
+netcdf4==1.7.2
+
+# ----------------------------------------------------------------------------
+# Data Processing and Analysis
+# ----------------------------------------------------------------------------
+# Core scientific computing
+numpy==2.2.6
+scipy==1.15.2
+pandas==2.2.3
+
+# Data formats
+pyarrow==22.0.0
+fsspec==2025.5.1
+
+# ----------------------------------------------------------------------------
+# Machine Learning
+# ----------------------------------------------------------------------------
+# ML frameworks
+scikit-learn==1.4.2
+xgboost==2.0.3
+joblib==1.4.0
+
+# Image processing
+scikit-image==0.25.2
+
+# ----------------------------------------------------------------------------
+# Remote Data Access
+# ----------------------------------------------------------------------------
+# THREDDS catalog access (for Sentinel/Landsat)
+siphon==0.10.0
+
+# STAC and Earth data access
+pystac-client==0.8.6
+odc-stac==0.4.0
+earthaccess==0.12.0
+
+# SSH/SFTP support
+paramiko==3.5.1
+
+# ----------------------------------------------------------------------------
+# Configuration and Utilities
+# ----------------------------------------------------------------------------
+# Configuration management
+python-dotenv==1.2.1
+pyyaml==6.0.2
+
+# Logging
+loguru==0.7.3
+
+# Progress bars
+tqdm==4.67.1
+
+# XML parsing (for Sentinel metadata)
+xsdata==25.4
+
+# CLI tools
+click==8.2.1
+
+# ----------------------------------------------------------------------------
+# Job Queue and Task Management
+# ----------------------------------------------------------------------------
+# Redis Queue for distributed task processing
+redis<=6.4.0  # Redis Python client (compatible with rq 2.6.1+)
+rq>=2.6.1  # Latest version (upgraded from 1.15.1) with improved features and performance
+rq-dashboard>=0.8.6  # Latest version (upgraded from 0.6.1) compatible with Flask 3.0+
+
+# ----------------------------------------------------------------------------
+# Development Tools (optional, can be in dev-requirements.txt)
+# ----------------------------------------------------------------------------
+# Code formatting and linting
+# black==25.1.0
+# flake8==7.2.0
+# isort==6.0.1
+# pre-commit==4.2.0
+    

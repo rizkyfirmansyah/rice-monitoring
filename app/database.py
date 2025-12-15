@@ -1,0 +1,124 @@
+"""Database models and connection setup"""
+import enum
+from datetime import datetime
+from sqlalchemy import (
+    create_engine, Column, Integer, String, DateTime, 
+    Text, Float, JSON, Enum, Index, ForeignKey
+)
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import sessionmaker, relationship
+from app.config import settings
+
+Base = declarative_base()
+
+
+class JobStatus(enum.Enum):
+    """Job execution status"""
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class LogLevel(enum.Enum):
+    """Log entry severity levels"""
+    DEBUG = "DEBUG"
+    INFO = "INFO"
+    WARNING = "WARNING"
+    ERROR = "ERROR"
+    CRITICAL = "CRITICAL"
+
+
+class Job(Base):
+    """Job execution record"""
+    __tablename__ = "jobs"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    job_type = Column(String(50), nullable=False, index=True)
+    status = Column(Enum(JobStatus), default=JobStatus.PENDING, index=True)
+    config = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    error_message = Column(Text, nullable=True)
+    job_metadata = Column(JSON, nullable=True)  # Renamed from 'metadata' to avoid SQLAlchemy conflict
+    
+    # Relationship to log entries
+    logs = relationship("LogEntry", back_populates="job", cascade="all, delete-orphan")
+
+
+class LogEntry(Base):
+    """Log entry stored in PostgreSQL"""
+    __tablename__ = "log_entries"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=True, index=True)
+    timestamp = Column(DateTime, default=datetime.utcnow, index=True)
+    level = Column(Enum(LogLevel), nullable=False, index=True)
+    module = Column(String(100), nullable=True, index=True)
+    logger_name = Column(String(200), nullable=True)
+    message = Column(Text, nullable=False)
+    exception = Column(Text, nullable=True)
+    extra_data = Column(JSON, nullable=True)
+    
+    # Relationship to job
+    job = relationship("Job", back_populates="logs")
+    
+    # Indexes for common queries
+    __table_args__ = (
+        Index('idx_logs_job_timestamp', 'job_id', 'timestamp'),
+        Index('idx_logs_module_level', 'module', 'level', 'timestamp'),
+    )
+
+
+class PipelineExecution(Base):
+    """Full pipeline execution record"""
+    __tablename__ = "pipeline_executions"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    pipeline_name = Column(String(100), nullable=False, index=True)
+    status = Column(Enum(JobStatus), default=JobStatus.PENDING, index=True)
+    steps = Column(JSON, nullable=False)
+    current_step = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    error_message = Column(Text, nullable=True)
+    results = Column(JSON, nullable=True)
+
+
+# Database engine and session
+try:
+    engine = create_engine(
+        settings.DATABASE_URL,
+        pool_pre_ping=True,
+        pool_size=10,
+        max_overflow=20
+    )
+except Exception as e:
+    print(f"Warning: Could not create database engine: {e}")
+    engine = None
+
+if engine:
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+else:
+    SessionLocal = None
+
+
+def get_db():
+    """Dependency for getting database session"""
+    if SessionLocal is None:
+        raise RuntimeError("Database not configured. Please check DATABASE_URL in .env")
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def init_db():
+    """Initialize database tables"""
+    if engine is None:
+        raise RuntimeError("Database engine not initialized. Please check DATABASE_URL in .env")
+    Base.metadata.create_all(bind=engine)

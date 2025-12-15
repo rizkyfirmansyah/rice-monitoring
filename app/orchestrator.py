@@ -1,0 +1,549 @@
+"""Pipeline orchestration service"""
+from typing import Dict, List, Optional, Any
+from datetime import datetime
+from sqlalchemy.orm import Session
+import subprocess
+import os
+import sys
+from pathlib import Path
+
+from app.database import Job, JobStatus, PipelineExecution
+from app.logging_handler import setup_logging
+from app.config import settings
+
+
+class PipelineOrchestrator:
+    """Orchestrates the execution of pipeline steps"""
+    
+    def __init__(self, db_session: Session):
+        self.db_session = db_session
+        
+    def create_job(self, job_type: str, config: Dict[str, Any]) -> Job:
+        """Create a new job record"""
+        job = Job(
+            job_type=job_type,
+            status=JobStatus.PENDING,
+            config=config
+        )
+        self.db_session.add(job)
+        self.db_session.commit()
+        self.db_session.refresh(job)
+        return job
+    
+    def execute_sentinel_download(self, job: Job, config: Dict[str, Any]):
+        """Execute Sentinel data download and processing"""
+        job.status = JobStatus.RUNNING
+        job.started_at = datetime.utcnow()
+        self.db_session.commit()
+        
+        std_logger = None
+        loguru_logger = None
+        
+        try:
+            # Setup logging with job context
+            std_logger, loguru_logger = setup_logging(
+                self.db_session, 
+                "sentinel_toolkit",
+                job.id,
+                settings.LOG_LEVEL
+            )
+            
+            # Add sentinel toolkit to path
+            sentinel_path = Path(settings.SENTINEL_TOOLKIT_PATH)
+            if not sentinel_path.exists():
+                raise FileNotFoundError(f"Sentinel toolkit path not found: {sentinel_path}")
+            
+            sys.path.insert(0, str(sentinel_path))
+            sys.path.insert(0, str(sentinel_path / "tests"))
+            
+            # Import sentinel toolkit modules
+            from tests.test_sentinel_collection import job as sentinel_job
+            
+            # Prepare config file
+            import yaml
+            import tempfile
+            
+            # Set working directory if specified
+            workdir = config.get("workdir", os.getcwd())
+            os.makedirs(workdir, exist_ok=True)
+            original_cwd = os.getcwd()
+            
+            try:
+                os.chdir(workdir)
+                
+                with tempfile.NamedTemporaryFile(mode='w', suffix='.yml', delete=False) as f:
+                    yaml.dump(config, f)
+                    config_path = f.name
+                
+                # Execute
+                std_logger.info(f"Starting Sentinel download job {job.id}")
+                std_logger.info(f"Config: {config}")
+                
+                # Run the job
+                sentinel_job(config=config_path, option=config.get("option", "fetch"))
+                
+                job.status = JobStatus.COMPLETED
+                job.completed_at = datetime.utcnow()
+                job.job_metadata = {"config_file": config_path}
+                std_logger.info(f"Completed Sentinel download job {job.id}")
+                
+            finally:
+                os.chdir(original_cwd)
+                # Clean up temp config file
+                if os.path.exists(config_path):
+                    try:
+                        os.remove(config_path)
+                    except Exception:
+                        pass
+            
+        except Exception as e:
+            job.status = JobStatus.FAILED
+            job.error_message = str(e)
+            job.completed_at = datetime.utcnow()
+            if std_logger:
+                std_logger.error(f"Failed Sentinel download job {job.id}: {e}", exc_info=True)
+            else:
+                print(f"Failed Sentinel download job {job.id}: {e}")
+        finally:
+            self.db_session.commit()
+    
+    def execute_rice_training(self, job: Job, config: Dict[str, Any]):
+        """Execute rice mapper training"""
+        job.status = JobStatus.RUNNING
+        job.started_at = datetime.utcnow()
+        self.db_session.commit()
+        
+        std_logger = None
+        loguru_logger = None
+        
+        try:
+            std_logger, loguru_logger = setup_logging(
+                self.db_session,
+                "rice_mapper",
+                job.id,
+                settings.LOG_LEVEL
+            )
+            
+            # Add rice mapper to path
+            rice_path = Path(settings.RICE_MAPPER_PATH)
+            if not rice_path.exists():
+                raise FileNotFoundError(f"Rice mapper path not found: {rice_path}")
+            
+            sys.path.insert(0, str(rice_path))
+            
+            # Set environment variables
+            env_vars = config.get("env", {})
+            for key, value in env_vars.items():
+                os.environ[key] = str(value)
+            
+            # Import and run training
+            loguru_logger.info(f"Starting rice training job {job.id}")
+            
+            # Change to rice mapper directory
+            original_cwd = os.getcwd()
+            try:
+                os.chdir(rice_path)
+                
+                # main_ML.py runs directly with argparse, so we need to mock sys.argv
+                original_argv = sys.argv
+                aoi = config.get("aoi", "Tabanan")
+                sys.argv = ["main_ML.py", "--aoi", aoi]
+                
+                try:
+                    # Import and execute main_ML (it runs on import)
+                    import main_ML
+                    # The script runs automatically when imported
+                    
+                    job.status = JobStatus.COMPLETED
+                    job.completed_at = datetime.utcnow()
+                    loguru_logger.info(f"Completed rice training job {job.id}")
+                finally:
+                    sys.argv = original_argv
+                
+            finally:
+                os.chdir(original_cwd)
+            
+        except Exception as e:
+            job.status = JobStatus.FAILED
+            job.error_message = str(e)
+            job.completed_at = datetime.utcnow()
+            if loguru_logger:
+                loguru_logger.error(f"Failed rice training job {job.id}: {e}")
+            else:
+                print(f"Failed rice training job {job.id}: {e}")
+        finally:
+            self.db_session.commit()
+    
+    def execute_rice_inference(self, job: Job, config: Dict[str, Any]):
+        """Execute rice mapper inference"""
+        job.status = JobStatus.RUNNING
+        job.started_at = datetime.utcnow()
+        self.db_session.commit()
+        
+        std_logger = None
+        loguru_logger = None
+        
+        try:
+            std_logger, loguru_logger = setup_logging(
+                self.db_session,
+                "rice_mapper",
+                job.id,
+                settings.LOG_LEVEL
+            )
+            
+            # Add rice mapper to path
+            rice_path = Path(settings.RICE_MAPPER_PATH)
+            if not rice_path.exists():
+                raise FileNotFoundError(f"Rice mapper path not found: {rice_path}")
+            
+            sys.path.insert(0, str(rice_path))
+            
+            # Set environment variables
+            env_vars = config.get("env", {})
+            for key, value in env_vars.items():
+                os.environ[key] = str(value)
+            
+            # Execute inference steps
+            steps = config.get("steps", [])
+            original_cwd = os.getcwd()
+            
+            try:
+                os.chdir(rice_path)
+                
+                for step in steps:
+                    step_name = step.get("name", "unknown")
+                    step_type = step.get("type", "unknown")
+                    step_config = step.get("config", {})
+                    loguru_logger.info(f"Executing inference step: {step_name} (type: {step_type})")
+                    
+                    original_argv = sys.argv
+                    
+                    try:
+                        # Execute step based on type
+                        if step_type == "timeseries":
+                            # run_timeseries_slices.py uses --index argument
+                            index = step_config.get("index", 0)
+                            aoi = step_config.get("aoi", env_vars.get("BALI_AOI_NAMES", "Tabanan"))
+                            sys.argv = ["run_timeseries_slices.py", "--aoi", aoi, "--index", str(index)]
+                            import run_timeseries_slices
+                            
+                        elif step_type == "inference":
+                            # run_inference_slice.py uses --index argument
+                            index = step_config.get("index", 0)
+                            aoi = step_config.get("aoi", env_vars.get("BALI_AOI_NAMES", "Tabanan"))
+                            sys.argv = ["run_inference_slice.py", "--aoi", aoi, "--index", str(index)]
+                            import run_inference_slice
+                            
+                        elif step_type == "merge":
+                            # merge_inference_to_tif.py may have arguments
+                            sys.argv = ["merge_inference_to_tif.py"] + step_config.get("args", [])
+                            import merge_inference_to_tif
+                            
+                        elif step_type == "ndvi":
+                            # main_ndvi.py has main(training, inference) function
+                            training = step_config.get("training", False)
+                            inference = step_config.get("inference", True)
+                            from main_ndvi import main as ndvi_main
+                            ndvi_main(training, inference)
+                            
+                        elif step_type == "lswi":
+                            # main_lswi.py has main(training, inference) function
+                            training = step_config.get("training", False)
+                            inference = step_config.get("inference", True)
+                            from main_lswi import main as lswi_main
+                            lswi_main(training, inference)
+                            
+                        elif step_type == "dem":
+                            # main_DEM.py has main(training, inference) function
+                            training = step_config.get("training", False)
+                            inference = step_config.get("inference", True)
+                            from main_DEM import main as dem_main
+                            dem_main(training, inference)
+                            
+                        else:
+                            loguru_logger.warning(f"Unknown step type: {step_type}")
+                    finally:
+                        sys.argv = original_argv
+                
+                job.status = JobStatus.COMPLETED
+                job.completed_at = datetime.utcnow()
+                job.job_metadata = {"steps_executed": [s.get("name") for s in steps]}
+                loguru_logger.info(f"Completed rice inference job {job.id}")
+                
+            finally:
+                os.chdir(original_cwd)
+            
+        except Exception as e:
+            job.status = JobStatus.FAILED
+            job.error_message = str(e)
+            job.completed_at = datetime.utcnow()
+            if loguru_logger:
+                loguru_logger.error(f"Failed rice inference job {job.id}: {e}")
+            else:
+                print(f"Failed rice inference job {job.id}: {e}")
+        finally:
+            self.db_session.commit()
+    
+    def execute_rs_preprocessing(self, job: Job, config: Dict[str, Any]):
+        """Execute remote sensing preprocessing (mosaicking, indices, merging)"""
+        job.status = JobStatus.RUNNING
+        job.started_at = datetime.utcnow()
+        self.db_session.commit()
+        
+        std_logger = None
+        loguru_logger = None
+        
+        try:
+            std_logger, loguru_logger = setup_logging(
+                self.db_session,
+                "rs_preprocessing",
+                job.id,
+                settings.LOG_LEVEL
+            )
+            
+            # Add RS mapper to path
+            rs_path = Path(settings.RS_MAPPER_PATH)
+            if not rs_path.exists():
+                raise FileNotFoundError(f"RS mapper path not found: {rs_path}")
+            
+            sys.path.insert(0, str(rs_path))
+            
+            # Set environment variables
+            env_vars = config.get("env", {})
+            for key, value in env_vars.items():
+                os.environ[key] = str(value)
+            
+            loguru_logger.info(f"Starting RS preprocessing job {job.id}")
+            
+            # Change to RS mapper directory
+            original_cwd = os.getcwd()
+            try:
+                os.chdir(rs_path)
+                
+                # Get preprocessing steps from config
+                steps = config.get("steps", ["mosaic", "indices", "merge"])
+                year = config.get("year", 2024)
+                sensor = config.get("sensor", "sentinel30")  # or "landsat30"
+                workdir = config.get("workdir", str(Path(settings.DATA_BASE_DIR) / "optical_data"))
+                frequency = config.get("frequency", 30)
+                overlap = config.get("overlap", False)
+                index = config.get("index", "NDVI")
+                
+                # Set workdir environment if provided
+                if workdir:
+                    os.environ["workdir"] = workdir
+                
+                loguru_logger.info(f"Preprocessing config: year={year}, sensor={sensor}, workdir={workdir}")
+                
+                # Step 1: Mosaicking
+                if "mosaic" in steps:
+                    loguru_logger.info("Step 1: Running mosaicking...")
+                    # Run mosaicking script
+                    import subprocess
+                    mosaic_script = rs_path / "run_mosaicer.sh"
+                    if mosaic_script.exists():
+                        result = subprocess.run(
+                            ["bash", str(mosaic_script), sensor, str(year)],
+                            cwd=str(rs_path),
+                            capture_output=True,
+                            text=True
+                        )
+                        if result.returncode != 0:
+                            raise RuntimeError(f"Mosaicking failed: {result.stderr}")
+                        loguru_logger.info("Mosaicking completed")
+                    else:
+                        # Fallback: run Python script directly
+                        loguru_logger.info("Running Python mosaicking...")
+                        from mosaic_L30_job import main as mosaic_main
+                        # This would need date_doy and band parameters
+                        # For now, log that manual configuration is needed
+                        loguru_logger.warning("Python mosaicking requires date_doy and band parameters")
+                
+                # Step 2: Compute indices (NDVI, LSWI)
+                if "indices" in steps:
+                    loguru_logger.info("Step 2: Computing indices...")
+                    import subprocess
+                    
+                    # Compute NDVI
+                    ndvi_script = rs_path / "compute_ndvi.sh"
+                    if ndvi_script.exists():
+                        result = subprocess.run(
+                            ["bash", str(ndvi_script), str(year)],
+                            cwd=str(rs_path),
+                            capture_output=True,
+                            text=True
+                        )
+                        if result.returncode != 0:
+                            loguru_logger.warning(f"NDVI computation warning: {result.stderr}")
+                        else:
+                            loguru_logger.info("NDVI computation completed")
+                    
+                    # Compute LSWI
+                    lswi_script = rs_path / "compute_lswi.sh"
+                    if lswi_script.exists():
+                        result = subprocess.run(
+                            ["bash", str(lswi_script), str(year)],
+                            cwd=str(rs_path),
+                            capture_output=True,
+                            text=True
+                        )
+                        if result.returncode != 0:
+                            loguru_logger.warning(f"LSWI computation warning: {result.stderr}")
+                        else:
+                            loguru_logger.info("LSWI computation completed")
+                
+                # Step 3: Merge L30 and S30
+                if "merge" in steps:
+                    loguru_logger.info("Step 3: Merging L30 and S30 data...")
+                    # Run merger.py for each DOY
+                    from merger import main as merge_main
+                    import argparse
+                    
+                    # Run merger for frequency intervals
+                    half_length = frequency // 2 if overlap else frequency
+                    doy_range = range(half_length, 365, half_length) if overlap else range(0, 365, frequency)
+                    
+                    for doy in doy_range:
+                        if doy >= 365:
+                            continue
+                        loguru_logger.info(f"Merging DOY {doy}...")
+                        original_argv = sys.argv
+                        merge_args = [
+                            "--doy", str(doy),
+                            "--year", str(year),
+                            "--frequency", str(half_length if overlap else frequency),
+                            "--outdir", config.get("outdir", "mosaic_optical/merged_L30_S30"),
+                            "--index", index
+                        ]
+                        if overlap:
+                            merge_args.append("--overlap")
+                        sys.argv = ["merger.py"] + merge_args
+                        try:
+                            merge_main()
+                        finally:
+                            sys.argv = original_argv
+                    
+                    loguru_logger.info("Merging completed")
+                
+                # Step 4: Count valid values
+                if "count_valid" in steps:
+                    loguru_logger.info("Step 4: Counting valid values...")
+                    from count_valid import main as count_main
+                    original_argv = sys.argv
+                    count_args = [
+                        "--year", str(year),
+                        "--frequency", str(frequency),
+                        "--index", index
+                    ]
+                    if overlap:
+                        count_args.append("--overlap")
+                    sys.argv = ["count_valid.py"] + count_args
+                    try:
+                        count_main()
+                    finally:
+                        sys.argv = original_argv
+                    loguru_logger.info("Valid value counting completed")
+                
+                job.status = JobStatus.COMPLETED
+                job.completed_at = datetime.utcnow()
+                job.job_metadata = {"steps_executed": steps, "year": year, "sensor": sensor}
+                loguru_logger.info(f"Completed RS preprocessing job {job.id}")
+                
+            finally:
+                os.chdir(original_cwd)
+            
+        except Exception as e:
+            job.status = JobStatus.FAILED
+            job.error_message = str(e)
+            job.completed_at = datetime.utcnow()
+            if loguru_logger:
+                loguru_logger.error(f"Failed RS preprocessing job {job.id}: {e}")
+            else:
+                print(f"Failed RS preprocessing job {job.id}: {e}")
+        finally:
+            self.db_session.commit()
+    
+    def execute_full_pipeline(self, pipeline_config: Dict[str, Any]) -> PipelineExecution:
+        """Execute a full pipeline with multiple steps"""
+        pipeline = PipelineExecution(
+            pipeline_name=pipeline_config["name"],
+            status=JobStatus.PENDING,
+            steps=pipeline_config["steps"]
+        )
+        self.db_session.add(pipeline)
+        self.db_session.commit()
+        self.db_session.refresh(pipeline)
+        
+        try:
+            pipeline.status = JobStatus.RUNNING
+            pipeline.started_at = datetime.utcnow()
+            self.db_session.commit()
+            
+            results = {}
+            for idx, step in enumerate(pipeline_config["steps"]):
+                pipeline.current_step = idx
+                self.db_session.commit()
+                
+                step_type = step.get("type")
+                step_config = step.get("config", {})
+                step_name = step.get("name", f"step_{idx}")
+                
+                if step_type == "sentinel_download":
+                    job = self.create_job("sentinel_download", step_config)
+                    self.execute_sentinel_download(job, step_config)
+                    results[step_name] = {
+                        "job_id": job.id, 
+                        "status": job.status.value,
+                        "error": job.error_message
+                    }
+                    
+                elif step_type == "rice_training":
+                    job = self.create_job("rice_training", step_config)
+                    self.execute_rice_training(job, step_config)
+                    results[step_name] = {
+                        "job_id": job.id, 
+                        "status": job.status.value,
+                        "error": job.error_message
+                    }
+                    
+                elif step_type == "rice_inference":
+                    job = self.create_job("rice_inference", step_config)
+                    self.execute_rice_inference(job, step_config)
+                    results[step_name] = {
+                        "job_id": job.id, 
+                        "status": job.status.value,
+                        "error": job.error_message
+                    }
+                    
+                elif step_type == "rs_preprocessing":
+                    job = self.create_job("rs_preprocessing", step_config)
+                    self.execute_rs_preprocessing(job, step_config)
+                    results[step_name] = {
+                        "job_id": job.id, 
+                        "status": job.status.value,
+                        "error": job.error_message
+                    }
+                else:
+                    results[step_name] = {
+                        "status": "skipped",
+                        "error": f"Unknown step type: {step_type}"
+                    }
+                
+                # Check if step failed
+                if results[step_name]["status"] == "failed":
+                    raise Exception(f"Step {step_name} failed: {results[step_name].get('error')}")
+            
+            pipeline.status = JobStatus.COMPLETED
+            pipeline.completed_at = datetime.utcnow()
+            pipeline.results = results
+            
+        except Exception as e:
+            pipeline.status = JobStatus.FAILED
+            pipeline.error_message = str(e)
+            pipeline.completed_at = datetime.utcnow()
+        
+        finally:
+            self.db_session.commit()
+        
+        return pipeline
+

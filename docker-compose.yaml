@@ -1,0 +1,127 @@
+services:
+  # PostgreSQL Database with PostGIS
+  postgres:
+    image: postgis/postgis:16-3.4
+    # Note: For Apple Silicon (M1/M2/M3), Docker will use Rosetta 2 emulation
+    # If you prefer native ARM64, you can remove platform or use: platform: linux/arm64
+    platform: linux/amd64
+    container_name: rice-monitoring-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-rice_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rice_password}
+      POSTGRES_DB: ${POSTGRES_DB:-rice_monitoring}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init_db.py:/docker-entrypoint-initdb.d/init_db.py:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rice_admin} -d ${POSTGRES_DB:-rice_monitoring}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - rice-monitoring
+    restart: unless-stopped
+
+  # Redis (for job queue if needed)
+  redis:
+    image: redis:7-alpine
+    container_name: rice-monitoring-redis
+    command: redis-server --appendonly yes
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - rice-monitoring
+    restart: unless-stopped
+
+  # FastAPI Application
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: rice-monitoring-api
+    ports:
+      - "${API_PORT:-8000}:8000"
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-rice_admin}:${POSTGRES_PASSWORD:-rice_password}@postgres:5432/${POSTGRES_DB:-rice_monitoring}
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_DB=0
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      - GEOSERVER_URL=http://geoserver:8080/geoserver
+      - GEOSERVER_USERNAME=${GEOSERVER_USERNAME:-admin}
+      - GEOSERVER_PASSWORD=${GEOSERVER_PASSWORD:-geoserver}
+      - GEOSERVER_WORKSPACE=${GEOSERVER_WORKSPACE:-rice_monitoring}
+      - GEOSERVER_STORE_NAME=${GEOSERVER_STORE_NAME:-inference_store}
+      - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
+      - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+    volumes:
+      - ./app:/app/app
+      - ./data:/app/data
+      - ./.env:/app/.env
+      - ./frontend/build:/app/frontend/build
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      geoserver:
+        condition: service_started
+    networks:
+      - rice-monitoring
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # GeoServer
+  geoserver:
+    image: oscarfonts/geoserver:latest
+    # Note: For Apple Silicon (M1/M2/M3), Docker will use Rosetta 2 emulation
+    # GeoServer runs on Java which works well with emulation
+    # Java is already included in the GeoServer Docker image - no need to install separately
+    platform: linux/amd64
+    container_name: rice-monitoring-geoserver
+    ports:
+      - "${GEOSERVER_PORT:-8080}:8080"
+    environment:
+      - GEOSERVER_ADMIN_USER=${GEOSERVER_USERNAME:-admin}
+      - GEOSERVER_ADMIN_PASSWORD=${GEOSERVER_PASSWORD:-geoserver}
+      - GEOSERVER_DATA_DIR=/var/local/geoserver
+    volumes:
+      - geoserver_data:/var/local/geoserver
+      - ./data/results/inference:/var/local/geoserver/data/inference:ro
+      - ./data:/var/local/geoserver/data/rice_monitoring:ro
+    networks:
+      - rice-monitoring
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/geoserver/rest/about/version.json"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  geoserver_data:
+    driver: local
+
+networks:
+  rice-monitoring:
+    driver: bridge

@@ -1,0 +1,95 @@
+import sys
+import numpy as np
+from pathlib import Path
+from typing import List
+from argparse import ArgumentParser
+sys.path.append("/home/gar305/Documents/geostack/py_build/python/src")
+
+from geostack.raster import Raster
+from geostack.vector import Vector
+from geostack.runner import runScript
+from geostack.core import ProjectionParameters
+
+if __name__ == "__main__":
+
+    parser = ArgumentParser(description="script to count valid cell for a given year")
+    parser.add_argument("--year", type=int, default=2024)
+    parser.add_argument("--frequency", type=int, default=10)
+    parser.add_argument('--overlap', action="store_true")
+    parser.add_argument('--index', default='NDVI',
+                        choices=['NDVI', 'NDWI', 'LSWI', 'mNDWI'])
+
+    args = parser.parse_args()
+    dataDir = "/home/gar305/Documents/projects/koneksi/mosaic_optical/merged_L30_S30"
+    if args.overlap:
+        fileList = list(Path(f"{dataDir}/overlap/{args.frequency}day/{args.year}").glob(
+            f"merged_{args.index}_doy*.tif"))
+    else:
+        fileList = list(Path(f"{dataDir}/{args.frequency}day/{args.year}").glob(
+            f"merged_{args.index}_doy*.tif"))
+    filelist = sorted(fileList, key=lambda s: int(str(s.name).split(".")[0].split('doy')[1]))
+
+    vectorFile = "/home/gar305/Documents/projects/koneksi/remoteSensing/vectorData/sub_province.shp"
+    inpVec = Vector()
+    inpVec.read(vectorFile)
+    inpVec.setProjectionParameters(ProjectionParameters.from_epsg(4326))
+    temp = inpVec.convert(ProjectionParameters.from_epsg(32750))
+    
+    outRaster = Raster(name='mask')
+    outRaster.read(str(fileList[0]))
+    rDim = outRaster.dimensions
+    rasterised = temp.rasterise(abs(rDim.hx), script="output = 1;")
+    rasterised.setProperty("name", "merged")
+
+    baseRaster = Raster(name='base')
+    baseRaster.read(str(fileList[0]))
+
+    outpath = f"{dataDir}/{args.frequency}day/valid_count_{args.index}_{args.year}.tif"
+    if args.overlap:
+        outpath = f"{dataDir}/overlap/{args.frequency}day/valid_count_{args.index}_{args.year}.tif"
+
+    if not Path(outpath).exists():
+        output = Raster.init_with_raster('validCount', baseRaster)
+        output.setAllCellValues(0.0)
+
+        output.setVariableData("maxCount", len(fileList))
+        script = "if (isValid_REAL(input)) { validCount += 1 / (validCount::maxCount) ;}"
+
+        for rasterFile in fileList:
+            raster = Raster(name='input')
+            raster.read(str(rasterFile))
+
+            runScript(script, [output, raster])
+            del raster
+
+        runScript("if (merged == 0 || isInvalid_REAL(merged)) {validCount = noData_REAL;}",
+                  [output, rasterised])
+
+        output.write(outpath)
+
+
+    outpath = f"{dataDir}/{args.frequency}day/valid_values_{args.index}_{args.year}.tif"
+    if args.overlap:
+        outpath = f"{dataDir}/overlap/{args.frequency}day/valid_values_{args.index}_{args.year}.tif"
+    if not Path(outpath).exists():
+        output = Raster('validValues')
+        dims = baseRaster.getRasterDimensions().to_dict()
+        dims['dim'].update({"nz": len(fileList)})
+
+        output.init(nx=dims['dim']["nx"], ny=dims['dim']["ny"], nz=dims['dim']["nz"],
+                    hx=dims['dim']["hx"], hy=dims['dim']["hy"], hz=dims['dim']["hz"],
+                    ox=dims['dim']["ox"], oy=dims['dim']["oy"], oz=dims['dim']["oz"],)
+        output.setProjectionParameters(baseRaster.getProjectionParameters())
+
+        script = "UINT loc = (UINT)input::index; validValues[loc] = input;"
+
+        for i, rasterFile in enumerate(fileList):
+            raster = Raster(name='input')
+            raster.read(str(rasterFile))
+            raster.setVariableData("index", i)
+
+            dummy = Raster.init_with_raster('dummy', baseRaster)
+
+            runScript(script, [dummy, output, raster])
+            del raster
+        output.write(outpath)

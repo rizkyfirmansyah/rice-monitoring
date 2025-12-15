@@ -1,0 +1,41 @@
+# Example override file for local development
+# Copy this to docker-compose.override.yaml and customize
+
+version: '3.8'
+
+services:
+  api:
+    volumes:
+      # Mount local code for development (hot reload)
+      - ./app:/app/app
+      - ./data:/app/data
+    environment:
+      - API_RELOAD=true
+
+  worker-sentinel:
+    volumes:
+      - ./app:/app/app
+      - ./data:/app/data
+
+  worker-rs-preprocessing:
+    volumes:
+      - ./app:/app/app
+      - ./data:/app/data
+
+  worker-rice-training:
+    volumes:
+      - ./app:/app/app
+      - ./data:/app/data
+
+  worker-rice-inference:
+    volumes:
+      - ./app:/app/app
+      - ./data:/app/data
+
+  worker-default:
+    volumes:
+      - ./app:/app/app
+      - ./data:/app/data
+
+
+
