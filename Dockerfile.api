@@ -1,4 +1,5 @@
-FROM python:3.10-slim
+# SNAP (GPT) Linux installer is x86_64-only; build this image as amd64.
+FROM --platform=linux/amd64 python:3.10-slim
 
 # Set working directory
 WORKDIR /app
@@ -7,6 +8,16 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y \
     gcc \
     g++ \
+    ca-certificates \
+    curl \
+    wget \
+    bash \
+    default-jre-headless \
+    fontconfig \
+    libxext6 \
+    libxrender1 \
+    libxtst6 \
+    libxi6 \
     libgdal-dev \
     gdal-bin \
     libproj-dev \
@@ -14,6 +25,26 @@ RUN apt-get update && apt-get install -y \
     proj-bin \
     libgeos-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# -----------------------------------------------------------------------------
+# ESA SNAP (Sentinel Toolbox) - headless processing via GPT
+# -----------------------------------------------------------------------------
+# Installer URL (Linux). This is installed during image build.
+# Note: Docker build requires network access to download this file.
+ARG SNAP_INSTALLER_URL="https://download.esa.int/step/snap/13.0/installers/esa-snap_sentinel_linux-13.0.0.sh"
+ARG SNAP_INSTALL_DIR="/esa-snap"
+
+RUN set -eux; \
+    wget -qO /tmp/esa-snap-installer.sh "${SNAP_INSTALLER_URL}"; \
+    chmod +x /tmp/esa-snap-installer.sh; \
+    # install4j-based installers typically support -q (quiet) and -dir for target directory
+    /tmp/esa-snap-installer.sh -q -dir "${SNAP_INSTALL_DIR}"; \
+    rm -f /tmp/esa-snap-installer.sh; \
+    test -x "${SNAP_INSTALL_DIR}/bin/gpt"
+
+ENV SNAP_HOME="${SNAP_INSTALL_DIR}"
+ENV GPT_EXE="${SNAP_INSTALL_DIR}/bin/gpt"
+ENV PATH="${SNAP_INSTALL_DIR}/bin:${PATH}"
 
 # Copy requirements first for better caching
 COPY requirements.txt .

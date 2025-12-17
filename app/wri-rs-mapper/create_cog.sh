@@ -4,7 +4,7 @@ set -ex
 
 DATA_DIR=$1
 if [[ -z $DATA_DIR ]];then
-    DATA_DIR=/home/gar305/Documents/projects/koneksi/mosaic_optical/merged_L30_S30
+    DATA_DIR=/app/mosaic_optical/merged_L30_S30
 fi
 
 frequency=$2

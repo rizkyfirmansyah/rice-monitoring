@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     
     # Paths to modules (now under app directory)
     SENTINEL_TOOLKIT_PATH: Optional[str] = None
+    RS_MAPPER_PATH: Optional[str] = None
     RICE_MAPPER_PATH: Optional[str] = None
     
     # Base directories
@@ -78,6 +79,20 @@ class Settings(BaseSettings):
             potential_path = app_dir / self.RICE_MAPPER_PATH
             if potential_path.exists():
                 self.RICE_MAPPER_PATH = str(potential_path)
+
+        # Auto-detect RS_MAPPER_PATH if not set
+        if not self.RS_MAPPER_PATH:
+            for dir_name in ["wri-rs-mapper", "wri-rs-mapper-main"]:
+                potential_path = app_dir / dir_name
+                if potential_path.exists():
+                    self.RS_MAPPER_PATH = str(potential_path)
+                    break
+            else:
+                self.RS_MAPPER_PATH = str(app_dir / "wri-rs-mapper")
+        elif self.RS_MAPPER_PATH is not None and not Path(self.RS_MAPPER_PATH).is_absolute():
+            potential_path = app_dir / self.RS_MAPPER_PATH
+            if potential_path.exists():
+                self.RS_MAPPER_PATH = str(potential_path)
 
 
 settings = Settings()

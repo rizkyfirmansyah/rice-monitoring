@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import './ConfigManager.css';
 
@@ -63,6 +63,23 @@ const ConfigManager = () => {
   const [activeGroup, setActiveGroup] = useState(null);
   const [showMobileNav, setShowMobileNav] = useState(false);
 
+  // Master pipeline UI state
+  const [pipelineRequest, setPipelineRequest] = useState({
+    include_training: false,
+    aoi: '',
+    years: '',
+    months: '',
+    sentinel_option: 'fetch',
+    sensor: 'sentinel30',
+    frequency: 30,
+    index: 'NDVI'
+  });
+  const [pipelineId, setPipelineId] = useState(null);
+  const [pipeline, setPipeline] = useState(null);
+  const [pipelineLoading, setPipelineLoading] = useState(false);
+  const [pipelineLogs, setPipelineLogs] = useState({}); // jobId -> text
+  const [inferenceOutputs, setInferenceOutputs] = useState({ exists: false, base_dir: '', items: [] });
+
   useEffect(() => {
     loadConfig();
     loadSchema();
@@ -95,8 +112,8 @@ const ConfigManager = () => {
       const categorizedKeys = Object.values(categorized).flat();
       categorized['Other'] = allKeys.filter(key => !categorizedKeys.includes(key));
       
-      // Update active group based on scroll position
-      const groups = Object.keys(categorized).filter(cat => categorized[cat].length > 0);
+      // Update active group based on scroll position (include Master Pipeline panel)
+      const groups = ['Master Pipeline', ...Object.keys(categorized).filter(cat => categorized[cat].length > 0)];
       const scrollPosition = window.pageYOffset + 150; // Offset for header
       
       for (let i = groups.length - 1; i >= 0; i--) {
@@ -255,6 +272,132 @@ const ConfigManager = () => {
     return `group-${category.replace(/\s+/g, '-').toLowerCase()}`;
   };
 
+  const parseCsvInts = (value) => {
+    if (!value || !String(value).trim()) return null;
+    const parts = String(value).split(',').map(s => s.trim()).filter(Boolean);
+    const ints = parts.map(x => parseInt(x, 10)).filter(n => Number.isFinite(n));
+    return ints.length ? ints : null;
+  };
+
+  const loadInferenceOutputs = async () => {
+    try {
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.get(`${apiUrl}/api/results/inference`, { timeout: 15000 });
+      setInferenceOutputs(resp.data || { exists: false, base_dir: '', items: [] });
+    } catch (e) {
+      // Non-fatal; show in console
+      console.error('Failed to load inference outputs:', e);
+    }
+  };
+
+  const fetchJobLogs = async (jobId) => {
+    try {
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.get(`${apiUrl}/api/jobs/${jobId}/logs`, {
+        timeout: 15000,
+        params: { limit: 200 }
+      });
+      const logs = Array.isArray(resp.data) ? resp.data : [];
+      // API returns newest-first; display oldest-first
+      const text = logs
+        .slice()
+        .reverse()
+        .map(l => `${l.timestamp} [${l.level}] ${l.module ? `${l.module}: ` : ''}${l.message}`)
+        .join('\n');
+      setPipelineLogs(prev => ({ ...prev, [jobId]: text }));
+    } catch (e) {
+      console.error(`Failed to load logs for job ${jobId}:`, e);
+    }
+  };
+
+  const startMasterPipeline = async () => {
+    try {
+      setPipelineLoading(true);
+      setMessage({ type: '', text: '' });
+
+      const apiUrl = API_BASE_URL || '';
+      const body = {
+        include_training: !!pipelineRequest.include_training,
+        aoi: pipelineRequest.aoi || null,
+        years: parseCsvInts(pipelineRequest.years),
+        months: parseCsvInts(pipelineRequest.months),
+        sentinel_option: pipelineRequest.sentinel_option || 'fetch',
+        sensor: pipelineRequest.sensor || 'sentinel30',
+        frequency: Number(pipelineRequest.frequency || 30),
+        index: pipelineRequest.index || 'NDVI',
+      };
+
+      const resp = await axios.post(`${apiUrl}/api/pipelines/master`, body, { timeout: 30000 });
+      setPipeline(resp.data);
+      setPipelineId(resp.data?.id ?? null);
+      setPipelineLogs({});
+      setMessage({ type: 'success', text: `Started master pipeline (ID: ${resp.data?.id})` });
+    } catch (e) {
+      const errorMsg = e.response
+        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        : e.code === 'ECONNABORTED'
+        ? 'Request timeout. The API may be busy starting the pipeline.'
+        : `Network error: ${e.message}`;
+      setMessage({ type: 'error', text: `Failed to start master pipeline: ${errorMsg}` });
+      console.error('startMasterPipeline error:', e);
+    } finally {
+      setPipelineLoading(false);
+    }
+  };
+
+  // Poll pipeline status when a pipeline is active
+  useEffect(() => {
+    if (!pipelineId) return;
+    let cancelled = false;
+    const apiUrl = API_BASE_URL || '';
+
+    const tick = async () => {
+      try {
+        const resp = await axios.get(`${apiUrl}/api/pipelines/${pipelineId}`, { timeout: 15000 });
+        if (cancelled) return;
+        const p = resp.data;
+        setPipeline(p);
+
+        const status = (p?.status || '').toLowerCase();
+        const results = p?.results || {};
+        const steps = Array.isArray(p?.steps) ? p.steps : [];
+        const currentStep = Number.isFinite(p?.current_step) ? p.current_step : 0;
+
+        // If we know the current step job_id, stream its logs
+        const stepName = steps[currentStep]?.name;
+        const jobId = stepName && results[stepName]?.job_id ? results[stepName].job_id : null;
+        if (jobId) {
+          fetchJobLogs(jobId);
+        }
+
+        if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+          // Load logs for all jobs once done and refresh outputs
+          const jobIds = Object.values(results)
+            .map(v => v?.job_id)
+            .filter(Boolean);
+          for (const jid of jobIds) {
+            fetchJobLogs(jid);
+          }
+          loadInferenceOutputs();
+        }
+      } catch (e) {
+        console.error('Pipeline poll error:', e);
+      }
+    };
+
+    tick();
+    const interval = setInterval(tick, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [pipelineId]);
+
+  // Load outputs once at startup (best-effort)
+  useEffect(() => {
+    loadInferenceOutputs();
+  }, []);
+
   // Categorize all variables
   const allKeys = Object.keys(editing).sort();
   const categorized = {};
@@ -268,6 +411,16 @@ const ConfigManager = () => {
   // Add uncategorized variables to "Other"
   const categorizedKeys = Object.values(categorized).flat();
   categorized['Other'] = allKeys.filter(key => !categorizedKeys.includes(key));
+
+  const pipelineSummary = useMemo(() => {
+    if (!pipeline) return null;
+    const status = pipeline.status || '';
+    const results = pipeline.results || {};
+    const steps = Array.isArray(pipeline.steps) ? pipeline.steps : [];
+    const currentStep = Number.isFinite(pipeline.current_step) ? pipeline.current_step : 0;
+    const currentName = steps[currentStep]?.name || null;
+    return { status, results, steps, currentStep, currentName };
+  }, [pipeline]);
 
   if (loading) {
     return (
@@ -319,6 +472,15 @@ const ConfigManager = () => {
             </button>
           </div>
           <ul className={`nav-list ${showMobileNav ? 'mobile-open' : ''}`}>
+            <li key="Master Pipeline">
+              <button
+                className={`nav-item ${activeGroup === 'Master Pipeline' ? 'active' : ''}`}
+                onClick={() => scrollToGroup('Master Pipeline')}
+              >
+                <span className="nav-item-name">Master Pipeline</span>
+                <span className="nav-item-count">Run</span>
+              </button>
+            </li>
             {Object.keys(categorized).map(category => {
               const keys = categorized[category];
               if (keys.length === 0) return null;
@@ -340,6 +502,186 @@ const ConfigManager = () => {
 
         {/* Main Content */}
         <div className="config-content">
+          {/* Master Pipeline Panel */}
+          <div
+            id={getGroupId('Master Pipeline')}
+            className="config-group pipeline-group"
+          >
+            <h3 className="group-title">
+              Master Pipeline
+              <span className="group-count">(download → preprocess → ML)</span>
+            </h3>
+
+            <div className="pipeline-panel">
+              <div className="pipeline-controls">
+                <div className="pipeline-control-row">
+                  <label className="pipeline-label">AOI</label>
+                  <input
+                    className="pipeline-input"
+                    value={pipelineRequest.aoi}
+                    placeholder="e.g. Tabanan"
+                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, aoi: e.target.value }))}
+                  />
+                </div>
+                <div className="pipeline-control-row">
+                  <label className="pipeline-label">Years</label>
+                  <input
+                    className="pipeline-input"
+                    value={pipelineRequest.years}
+                    placeholder="e.g. 2024,2025 (optional)"
+                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, years: e.target.value }))}
+                  />
+                </div>
+                <div className="pipeline-control-row">
+                  <label className="pipeline-label">Months</label>
+                  <input
+                    className="pipeline-input"
+                    value={pipelineRequest.months}
+                    placeholder="e.g. 1,2,3 (optional)"
+                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, months: e.target.value }))}
+                  />
+                </div>
+                <div className="pipeline-control-row">
+                  <label className="pipeline-label">Sentinel Option</label>
+                  <select
+                    className="pipeline-input"
+                    value={pipelineRequest.sentinel_option}
+                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, sentinel_option: e.target.value }))}
+                  >
+                    <option value="fetch">fetch</option>
+                    <option value="metadata">metadata</option>
+                  </select>
+                </div>
+                <div className="pipeline-control-row">
+                  <label className="pipeline-label">RS Sensor</label>
+                  <select
+                    className="pipeline-input"
+                    value={pipelineRequest.sensor}
+                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, sensor: e.target.value }))}
+                  >
+                    <option value="sentinel30">sentinel30</option>
+                    <option value="landsat30">landsat30</option>
+                  </select>
+                </div>
+                <div className="pipeline-control-row">
+                  <label className="pipeline-label">Frequency (days)</label>
+                  <input
+                    type="number"
+                    className="pipeline-input"
+                    value={pipelineRequest.frequency}
+                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, frequency: e.target.value }))}
+                  />
+                </div>
+                <div className="pipeline-control-row">
+                  <label className="pipeline-label">Index</label>
+                  <select
+                    className="pipeline-input"
+                    value={pipelineRequest.index}
+                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, index: e.target.value }))}
+                  >
+                    <option value="NDVI">NDVI</option>
+                    <option value="LSWI">LSWI</option>
+                  </select>
+                </div>
+                <div className="pipeline-control-row pipeline-checkbox">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={!!pipelineRequest.include_training}
+                      onChange={(e) => setPipelineRequest(prev => ({ ...prev, include_training: e.target.checked }))}
+                    />
+                    Include training step (optional)
+                  </label>
+                </div>
+
+                <div className="pipeline-actions">
+                  <button
+                    onClick={startMasterPipeline}
+                    className="btn btn-primary"
+                    disabled={pipelineLoading}
+                  >
+                    {pipelineLoading ? 'Starting...' : 'Run Master Pipeline'}
+                  </button>
+                  <button
+                    onClick={loadInferenceOutputs}
+                    className="btn btn-secondary"
+                  >
+                    Refresh Outputs
+                  </button>
+                </div>
+              </div>
+
+              <div className="pipeline-status">
+                <div className="pipeline-status-row">
+                  <div><strong>Pipeline ID</strong>: {pipelineId || '-'}</div>
+                  <div><strong>Status</strong>: {pipelineSummary?.status || '-'}</div>
+                </div>
+                {pipeline?.error_message && (
+                  <div className="pipeline-error">
+                    <strong>Error:</strong> {pipeline.error_message}
+                  </div>
+                )}
+
+                {pipelineSummary?.steps?.length ? (
+                  <div className="pipeline-steps">
+                    <div className="pipeline-subtitle">Steps</div>
+                    <ul className="pipeline-steps-list">
+                      {pipelineSummary.steps.map((s, idx) => {
+                        const r = pipelineSummary.results?.[s.name] || {};
+                        const jid = r.job_id;
+                        const st = r.status || (idx === pipelineSummary.currentStep ? 'running' : 'pending');
+                        return (
+                          <li key={s.name} className="pipeline-step">
+                            <div className="pipeline-step-main">
+                              <span className="pipeline-step-name">{idx + 1}. {s.name}</span>
+                              <span className={`pipeline-step-status status-${String(st).toLowerCase()}`}>{st}</span>
+                            </div>
+                            {jid && (
+                              <div className="pipeline-step-meta">
+                                Job ID: {jid}{' '}
+                                <button className="btn btn-secondary btn-mini" onClick={() => fetchJobLogs(jid)}>
+                                  Load logs
+                                </button>
+                              </div>
+                            )}
+                            {jid && pipelineLogs[jid] && (
+                              <pre className="pipeline-logs">{pipelineLogs[jid]}</pre>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ) : (
+                  <div className="pipeline-hint">
+                    Start a pipeline to see step status and logs here.
+                  </div>
+                )}
+
+                <div className="pipeline-outputs">
+                  <div className="pipeline-subtitle">Inference outputs</div>
+                  <div className="pipeline-output-path">
+                    <strong>Path:</strong> {inferenceOutputs?.base_dir || '-'}
+                  </div>
+                  {inferenceOutputs?.exists ? (
+                    <ul className="pipeline-outputs-list">
+                      {(inferenceOutputs.items || []).slice(0, 200).map((it) => (
+                        <li key={it.path} className="pipeline-output-item">
+                          <span className="pipeline-output-name">{it.is_dir ? 'DIR' : 'FILE'}: {it.path}</span>
+                          {!it.is_dir && (
+                            <span className="pipeline-output-size">{Math.round((it.size_bytes || 0) / 1024)} KB</span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <div className="pipeline-hint">No inference outputs found yet.</div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
           {Object.keys(categorized).map(category => {
             const keys = categorized[category];
             if (keys.length === 0) return null;

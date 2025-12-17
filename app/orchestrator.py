@@ -6,10 +6,12 @@ import subprocess
 import os
 import sys
 from pathlib import Path
+import runpy
 
 from app.database import Job, JobStatus, PipelineExecution
 from app.logging_handler import setup_logging
 from app.config import settings
+from dotenv import load_dotenv
 
 
 class PipelineOrchestrator:
@@ -29,9 +31,73 @@ class PipelineOrchestrator:
         self.db_session.commit()
         self.db_session.refresh(job)
         return job
+
+    def _refresh_env(self):
+        """Reload .env into process environment so UI changes apply without restart."""
+        try:
+            load_dotenv(dotenv_path=Path(".env"), override=True)
+        except Exception:
+            # Non-fatal: container may inject env directly
+            pass
+
+    def _run_python_script(self, script_path: Path, argv: List[str], cwd: Path):
+        """
+        Run a python script as __main__ in-process, but re-runnable (avoids import caching issues).
+        """
+        original_cwd = os.getcwd()
+        original_argv = sys.argv[:]
+        try:
+            os.chdir(str(cwd))
+            sys.argv = argv
+            runpy.run_path(str(script_path), run_name="__main__")
+        finally:
+            sys.argv = original_argv
+            os.chdir(original_cwd)
+
+    def _normalize_sentinel_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Sentinel toolkit test job expects UPPERCASE keys:
+        WORKDIR, BOUNDS, YEARS, MONTHS, COLLECTION, SEARCH_METHOD, OVERLAP
+        """
+        def pick(*keys, default=None):
+            for k in keys:
+                if k in config and config.get(k) not in (None, ""):
+                    return config.get(k)
+            return default
+
+        workdir = pick("WORKDIR", "workdir", default=os.getcwd())
+        bounds = pick("BOUNDS", "bounds")
+        years = pick("YEARS", "years")
+        months = pick("MONTHS", "months")
+        collection = pick("COLLECTION", "collection", "colletion")  # tolerate older typo
+        search_method = pick("SEARCH_METHOD", "search_method", default="intersect")
+        overlap = pick("OVERLAP", "overlap", default=25.0)
+
+        normalized = dict(config)
+        normalized.update(
+            {
+                "WORKDIR": workdir,
+                "BOUNDS": bounds,
+                "YEARS": years,
+                "MONTHS": months,
+                "COLLECTION": collection,
+                "SEARCH_METHOD": search_method,
+                "OVERLAP": overlap,
+                # Also provide lowercase for our own code paths
+                "workdir": workdir,
+                "bounds": bounds,
+                "years": years,
+                "months": months,
+                "collection": collection,
+                "search_method": search_method,
+                "overlap": overlap,
+            }
+        )
+        return normalized
     
     def execute_sentinel_download(self, job: Job, config: Dict[str, Any]):
         """Execute Sentinel data download and processing"""
+        self._refresh_env()
         job.status = JobStatus.RUNNING
         job.started_at = datetime.utcnow()
         self.db_session.commit()
@@ -63,6 +129,8 @@ class PipelineOrchestrator:
             import yaml
             import tempfile
             
+            config = self._normalize_sentinel_config(config)
+
             # Set working directory if specified
             workdir = config.get("workdir", os.getcwd())
             os.makedirs(workdir, exist_ok=True)
@@ -109,6 +177,7 @@ class PipelineOrchestrator:
     
     def execute_rice_training(self, job: Job, config: Dict[str, Any]):
         """Execute rice mapper training"""
+        self._refresh_env()
         job.status = JobStatus.RUNNING
         job.started_at = datetime.utcnow()
         self.db_session.commit()
@@ -144,21 +213,20 @@ class PipelineOrchestrator:
             try:
                 os.chdir(rice_path)
                 
-                # main_ML.py runs directly with argparse, so we need to mock sys.argv
-                original_argv = sys.argv
                 aoi = config.get("aoi", "Tabanan")
-                sys.argv = ["main_ML.py", "--aoi", aoi]
-                
                 try:
-                    # Import and execute main_ML (it runs on import)
-                    import main_ML
-                    # The script runs automatically when imported
+                    script_path = rice_path / "main_ML.py"
+                    self._run_python_script(
+                        script_path=script_path,
+                        argv=["main_ML.py", "--aoi", aoi],
+                        cwd=rice_path
+                    )
                     
                     job.status = JobStatus.COMPLETED
                     job.completed_at = datetime.utcnow()
                     loguru_logger.info(f"Completed rice training job {job.id}")
                 finally:
-                    sys.argv = original_argv
+                    pass
                 
             finally:
                 os.chdir(original_cwd)
@@ -176,6 +244,7 @@ class PipelineOrchestrator:
     
     def execute_rice_inference(self, job: Job, config: Dict[str, Any]):
         """Execute rice mapper inference"""
+        self._refresh_env()
         job.status = JobStatus.RUNNING
         job.started_at = datetime.utcnow()
         self.db_session.commit()
@@ -216,28 +285,38 @@ class PipelineOrchestrator:
                     step_config = step.get("config", {})
                     loguru_logger.info(f"Executing inference step: {step_name} (type: {step_type})")
                     
-                    original_argv = sys.argv
-                    
                     try:
                         # Execute step based on type
                         if step_type == "timeseries":
                             # run_timeseries_slices.py uses --index argument
                             index = step_config.get("index", 0)
                             aoi = step_config.get("aoi", env_vars.get("BALI_AOI_NAMES", "Tabanan"))
-                            sys.argv = ["run_timeseries_slices.py", "--aoi", aoi, "--index", str(index)]
-                            import run_timeseries_slices
+                            script_path = rice_path / "run_timeseries_slices.py"
+                            self._run_python_script(
+                                script_path=script_path,
+                                argv=["run_timeseries_slices.py", "--aoi", aoi, "--index", str(index)],
+                                cwd=rice_path
+                            )
                             
                         elif step_type == "inference":
                             # run_inference_slice.py uses --index argument
                             index = step_config.get("index", 0)
                             aoi = step_config.get("aoi", env_vars.get("BALI_AOI_NAMES", "Tabanan"))
-                            sys.argv = ["run_inference_slice.py", "--aoi", aoi, "--index", str(index)]
-                            import run_inference_slice
+                            script_path = rice_path / "run_inference_slice.py"
+                            self._run_python_script(
+                                script_path=script_path,
+                                argv=["run_inference_slice.py", "--aoi", aoi, "--index", str(index)],
+                                cwd=rice_path
+                            )
                             
                         elif step_type == "merge":
                             # merge_inference_to_tif.py may have arguments
-                            sys.argv = ["merge_inference_to_tif.py"] + step_config.get("args", [])
-                            import merge_inference_to_tif
+                            script_path = rice_path / "merge_inference_to_tif.py"
+                            self._run_python_script(
+                                script_path=script_path,
+                                argv=["merge_inference_to_tif.py"] + step_config.get("args", []),
+                                cwd=rice_path
+                            )
                             
                         elif step_type == "ndvi":
                             # main_ndvi.py has main(training, inference) function
@@ -263,7 +342,7 @@ class PipelineOrchestrator:
                         else:
                             loguru_logger.warning(f"Unknown step type: {step_type}")
                     finally:
-                        sys.argv = original_argv
+                        pass
                 
                 job.status = JobStatus.COMPLETED
                 job.completed_at = datetime.utcnow()
@@ -286,6 +365,7 @@ class PipelineOrchestrator:
     
     def execute_rs_preprocessing(self, job: Job, config: Dict[str, Any]):
         """Execute remote sensing preprocessing (mosaicking, indices, merging)"""
+        self._refresh_env()
         job.status = JobStatus.RUNNING
         job.started_at = datetime.utcnow()
         self.db_session.commit()
@@ -545,5 +625,69 @@ class PipelineOrchestrator:
         finally:
             self.db_session.commit()
         
+        return pipeline
+
+    def execute_full_pipeline_existing(self, pipeline_id: int, pipeline_config: Dict[str, Any]) -> Optional[PipelineExecution]:
+        """Execute a full pipeline using an existing PipelineExecution row (so UI can track it)."""
+        pipeline = self.db_session.query(PipelineExecution).filter(PipelineExecution.id == pipeline_id).first()
+        if not pipeline:
+            return None
+
+        try:
+            pipeline.status = JobStatus.RUNNING
+            pipeline.started_at = datetime.utcnow()
+            self.db_session.commit()
+
+            results: Dict[str, Any] = {}
+            for idx, step in enumerate(pipeline_config["steps"]):
+                pipeline.current_step = idx
+                self.db_session.commit()
+
+                step_type = step.get("type")
+                step_config = step.get("config", {})
+                step_name = step.get("name", f"step_{idx}")
+
+                # Pre-create job record so UI can follow logs immediately
+                job: Optional[Job] = None
+                if step_type in ("sentinel_download", "rs_preprocessing", "rice_training", "rice_inference"):
+                    job = self.create_job(step_type, step_config)
+                    results[step_name] = {"job_id": job.id, "status": job.status.value, "error": None}
+                    pipeline.results = results
+                    self.db_session.commit()
+
+                if step_type == "sentinel_download":
+                    self.execute_sentinel_download(job, step_config)  # type: ignore[arg-type]
+                elif step_type == "rs_preprocessing":
+                    self.execute_rs_preprocessing(job, step_config)  # type: ignore[arg-type]
+                elif step_type == "rice_training":
+                    self.execute_rice_training(job, step_config)  # type: ignore[arg-type]
+                elif step_type == "rice_inference":
+                    self.execute_rice_inference(job, step_config)  # type: ignore[arg-type]
+                else:
+                    results[step_name] = {"status": "skipped", "error": f"Unknown step type: {step_type}"}
+                    pipeline.results = results
+                    self.db_session.commit()
+
+                # Update results with final job status if there was a job
+                if job is not None:
+                    self.db_session.refresh(job)
+                    results[step_name] = {"job_id": job.id, "status": job.status.value, "error": job.error_message}
+                    pipeline.results = results
+                    self.db_session.commit()
+
+                if results[step_name].get("status") == JobStatus.FAILED.value or results[step_name].get("status") == "failed":
+                    raise Exception(f"Step {step_name} failed: {results[step_name].get('error')}")
+
+            pipeline.status = JobStatus.COMPLETED
+            pipeline.completed_at = datetime.utcnow()
+            pipeline.results = results
+
+        except Exception as e:
+            pipeline.status = JobStatus.FAILED
+            pipeline.error_message = str(e)
+            pipeline.completed_at = datetime.utcnow()
+        finally:
+            self.db_session.commit()
+
         return pipeline
 

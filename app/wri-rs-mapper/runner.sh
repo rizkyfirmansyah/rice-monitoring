@@ -2,8 +2,22 @@
 
 set -ex
 
-PYTHON=/home/gar305/Documents/geostack/pyinstall/envs/geostack/bin/python
-SCRIPT_PATH=/home/gar305/Documents/projects/koneksi/mosaic_optical
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Load .env if present (for local runs)
+if [[ -f "${SCRIPT_DIR}/.env" ]]; then
+  # shellcheck disable=SC1091
+  source "${SCRIPT_DIR}/load_dotenv.sh" "${SCRIPT_DIR}/.env"
+fi
+
+# If GEOSTACK_SRC is set, make it available via PYTHONPATH as well.
+if [[ -n "${GEOSTACK_SRC:-}" ]]; then
+  export PYTHONPATH="${GEOSTACK_SRC}:${PYTHONPATH:-}"
+fi
+
+# Prefer explicit PYTHON, otherwise fallback to python3.
+PYTHON="${PYTHON:-python3}"
+SCRIPT_PATH=/app/mosaic_optical
 
 frequency=$1
 if [[ -z $frequency ]];then

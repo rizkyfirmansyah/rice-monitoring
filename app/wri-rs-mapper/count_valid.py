@@ -1,9 +1,16 @@
+import os
 import sys
 import numpy as np
 from pathlib import Path
 from typing import List
 from argparse import ArgumentParser
-sys.path.append("/home/gar305/Documents/geostack/py_build/python/src")
+
+# Optional override to use a local GeoStack source build instead of a pip/conda install.
+# Example:
+#   GEOSTACK_SRC=/path/to/geostack/py_build/python/src python count_valid.py ...
+GEOSTACK_SRC = os.environ.get("GEOSTACK_SRC") or os.environ.get("GEOSTACK_PATH")
+if GEOSTACK_SRC:
+    sys.path.insert(0, GEOSTACK_SRC)
 
 from geostack.raster import Raster
 from geostack.vector import Vector
@@ -20,7 +27,7 @@ if __name__ == "__main__":
                         choices=['NDVI', 'NDWI', 'LSWI', 'mNDWI'])
 
     args = parser.parse_args()
-    dataDir = "/home/gar305/Documents/projects/koneksi/mosaic_optical/merged_L30_S30"
+    dataDir = "/app/mosaic_optical/merged_L30_S30"
     if args.overlap:
         fileList = list(Path(f"{dataDir}/overlap/{args.frequency}day/{args.year}").glob(
             f"merged_{args.index}_doy*.tif"))
@@ -29,7 +36,7 @@ if __name__ == "__main__":
             f"merged_{args.index}_doy*.tif"))
     filelist = sorted(fileList, key=lambda s: int(str(s.name).split(".")[0].split('doy')[1]))
 
-    vectorFile = "/home/gar305/Documents/projects/koneksi/remoteSensing/vectorData/sub_province.shp"
+    vectorFile = "/app/remoteSensing/vectorData/sub_province.shp"
     inpVec = Vector()
     inpVec.read(vectorFile)
     inpVec.setProjectionParameters(ProjectionParameters.from_epsg(4326))

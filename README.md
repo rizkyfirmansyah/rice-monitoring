@@ -42,7 +42,7 @@ A comprehensive middleware system for orchestrating Sentinel data processing and
 cd monitoring-rice
 
 # Copy environment file
-cp .env.example .env
+cp env.example .env
 
 # Edit .env with your configuration
 nano .env  # or use your preferred editor
@@ -83,7 +83,7 @@ cd ..
 
 - **Port**: 5432
 - **Database**: `rice_monitoring` (configurable)
-- **User**: `rice_admin` (configurable)
+- **User**: `postgres` (configurable)
 - **PostGIS**: Automatically enabled on initialization
 
 ### Redis
@@ -116,10 +116,10 @@ Key environment variables (set in `.env` file):
 
 #### Database
 ```env
-POSTGRES_USER=rice_admin
-POSTGRES_PASSWORD=rice_password
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=password
 POSTGRES_DB=rice_monitoring
-DATABASE_URL=postgresql://rice_admin:rice_password@postgres:5432/rice_monitoring
+DATABASE_URL=postgresql://postgres:password@postgres:5432/rice_monitoring
 ```
 
 #### GeoServer
@@ -262,7 +262,7 @@ monitoring-rice/
 pip install -r requirements.txt
 
 # Set up environment variables
-cp .env.example .env
+cp env.example .env
 # Edit .env
 
 # Initialize database
@@ -391,7 +391,10 @@ If you see platform mismatch warnings on Apple Silicon Macs, this is normal. Doc
 
 ## Environment Variables Reference
 
-See `.env.example` for a complete list of available environment variables.
+See `env.example` for a complete list of available environment variables.
+
+GeoStack note:
+- If you are using a GeoStack *source build*, set `GEOSTACK_SRC` (or `GEOSTACK_PATH`) to your built GeoStack Python src path (e.g. `.../py_build/python/src`).
 
 Key categories:
 - **Database**: `POSTGRES_*`, `DATABASE_URL`

@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=mosaic
-#SBATCH --chdir=/scratch3/gar305/rice_monitor
+#SBATCH --chdir=/app
 #SBATCH --output=logs/utm_%A_%a.out
 #SBATCH --error=logs/utm_%A_%a.err
 #SBATCH --account=OD-236171
@@ -12,7 +12,20 @@
 
 set -ex
 
-module load python
+# Optional HPC modules (Lmod/Environment Modules). Safe no-op locally.
+if command -v module >/dev/null 2>&1; then
+    module load python || true
+fi
+
+if ! command -v python >/dev/null 2>&1; then
+    cat >&2 <<'EOF'
+ERROR: 'python' not found.
+Install hints:
+  - macOS (Homebrew): brew install python
+  - Conda: conda install python
+EOF
+    exit 127
+fi
 
 #sensor=$1
 #dataYear=$2
@@ -25,8 +38,8 @@ if [[ -z $dataYear ]];then
     dataYear=2024
 fi
 
-workdir=/scratch3/gar305/rice_monitor
-outdir=/scratch3/gar305/rice_monitor/$sensor
+workdir=/app
+outdir=/app/$sensor
 PYTHON=$(which python)
 # PYTHON=/home/gar305/Documents/geostack/pyinstall/envs/sentinel_toolkit/bin/python
 

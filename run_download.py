@@ -38,15 +38,25 @@ def create_download_config(
     if months is None:
         months = list(range(1, 13))  # All months
     
+    # Sentinel toolkit expects UPPERCASE keys (see app/sentinel_toolkit/tests/test_sentinel_collection.py)
     config = {
+        "WORKDIR": workdir,
+        "BOUNDS": bounds,
+        "YEARS": years,
+        "MONTHS": months,
+        "COLLECTION": collection,
+        "SEARCH_METHOD": search_method,
+        "OVERLAP": overlap,
+        # Keep option for orchestrator wrapper
+        "option": option,
+        # Also provide lowercase aliases for convenience
         "workdir": workdir,
         "bounds": bounds,
         "years": years,
         "months": months,
-        "colletion": collection,
+        "collection": collection,
         "search_method": search_method,
         "overlap": overlap,
-        "option": option
     }
     
     return config
@@ -86,13 +96,13 @@ def main():
     )
     
     print("\nDownload Configuration:")
-    print(f"  Working Directory: {config['workdir']}")
-    print(f"  Bounds: {config['bounds']}")
-    print(f"  Years: {config['years']}")
-    print(f"  Months: {config['months']}")
-    print(f"  Collection: {config['collection']}")
-    print(f"  Search Method: {config['search_method']}")
-    print(f"  Overlap: {config['overlap']}%")
+    print(f"  Working Directory: {config['WORKDIR']}")
+    print(f"  Bounds: {config['BOUNDS']}")
+    print(f"  Years: {config['YEARS']}")
+    print(f"  Months: {config['MONTHS']}")
+    print(f"  Collection: {config['COLLECTION']}")
+    print(f"  Search Method: {config['SEARCH_METHOD']}")
+    print(f"  Overlap: {config['OVERLAP']}%")
     print(f"  Option: {config['option']}")
     
     # Create working directory

@@ -1,8 +1,15 @@
+import os
 import sys
 from pathlib import Path
 from typing import List
 from argparse import ArgumentParser
-sys.path.append("/home/gar305/Documents/geostack/py_build/python/src")
+
+# Optional override to use a local GeoStack source build instead of a pip/conda install.
+# Example:
+#   GEOSTACK_SRC=/path/to/geostack/py_build/python/src python merger.py ...
+GEOSTACK_SRC = os.environ.get("GEOSTACK_SRC") or os.environ.get("GEOSTACK_PATH")
+if GEOSTACK_SRC:
+    sys.path.insert(0, GEOSTACK_SRC)
 
 from geostack.core import ProjectionParameters
 from geostack.raster import Raster, RasterFile
@@ -11,7 +18,7 @@ from geostack.runner import runScript, runVectorScript
 
 
 def get_landsat_files(doy: int = 30,
-                      workdir: str = '/home/gar305/Documents/projects/koneksi',
+                      workdir: str = '/app',
                       year: int = 2024,
                       frequency: int = 10,
                       overlap: bool = False,
@@ -32,7 +39,7 @@ def get_landsat_files(doy: int = 30,
 
 
 def get_sentinel_files(doy: int = 30,
-                       workdir: str = '/home/gar305/Documents/projects/koneksi',
+                       workdir: str = '/app',
                        year: int = 2024,
                        frequency: int = 10,
                        overlap: bool = False,
@@ -64,7 +71,7 @@ if __name__ == "__main__":
                         choices=['NDVI', 'NDWI', 'LSWI', 'mNDWI'])
     args = parser.parse_args()
 
-    workdir='/home/gar305/Documents/projects/koneksi'
+    workdir='/app'
 
     vectorFile = f"{workdir}/remoteSensing/vectorData/sub_province.shp"
 

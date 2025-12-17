@@ -4,12 +4,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
-from typing import List, Optional, Dict
+from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
 from datetime import datetime
 from pathlib import Path
 
-from app.database import Base, engine, get_db, Job, PipelineExecution, LogEntry, JobStatus
+from app.database import Base, engine, get_db, SessionLocal, Job, PipelineExecution, LogEntry, JobStatus
 from app.orchestrator import PipelineOrchestrator
 from app.config import settings
 
@@ -47,6 +47,32 @@ class PipelineCreate(BaseModel):
     steps: List[dict]
 
 
+class MasterPipelineRequest(BaseModel):
+    """Optional overrides for the master pipeline run."""
+    # Sentinel download
+    bounds: Optional[List[List[float]]] = None
+    years: Optional[List[int]] = None
+    months: Optional[List[int]] = None
+    collection: str = "s1"
+    search_method: str = "intersect"
+    overlap: float = 25.0
+    sentinel_option: str = "fetch"  # fetch | metadata
+    sentinel_workdir: Optional[str] = None
+
+    # RS preprocessing
+    rs_year: Optional[int] = None
+    sensor: str = "sentinel30"
+    frequency: int = 30
+    rs_overlap: bool = False
+    index: str = "NDVI"
+    rs_steps: Optional[List[str]] = None
+
+    # Rice ML
+    include_training: bool = False
+    aoi: Optional[str] = None  # e.g. "Tabanan"
+    inference_steps: Optional[List[dict]] = None
+
+
 class JobResponse(BaseModel):
     id: int
     job_type: str
@@ -65,6 +91,7 @@ class PipelineResponse(BaseModel):
     pipeline_name: str
     status: str
     current_step: int
+    steps: Optional[List[dict]] = None
     created_at: datetime
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
@@ -154,30 +181,41 @@ def create_job(
     orchestrator = PipelineOrchestrator(db)
     job_obj = orchestrator.create_job(job.job_type, job.config)
     
+    def run_job_background(job_id: int, job_type: str, config: Dict[str, Any]):
+        """Run job in background with a fresh DB session (request session may be closed)."""
+        if SessionLocal is None:
+            return
+        bg_db = SessionLocal()
+        try:
+            orch = PipelineOrchestrator(bg_db)
+            job_row = bg_db.query(Job).filter(Job.id == job_id).first()
+            if not job_row:
+                return
+
+            if job_type == "sentinel_download":
+                orch.execute_sentinel_download(job_row, config)
+            elif job_type == "rs_preprocessing":
+                orch.execute_rs_preprocessing(job_row, config)
+            elif job_type == "rice_training":
+                orch.execute_rice_training(job_row, config)
+            elif job_type == "rice_inference":
+                orch.execute_rice_inference(job_row, config)
+            else:
+                job_row.status = JobStatus.FAILED
+                job_row.error_message = f"Unknown job type: {job_type}"
+                job_row.completed_at = datetime.utcnow()
+                bg_db.commit()
+        finally:
+            bg_db.close()
+
     # Execute in background based on job type
-    if job.job_type == "sentinel_download":
-        background_tasks.add_task(
-            orchestrator.execute_sentinel_download, 
-            job_obj, 
-            job.config
-        )
-    elif job.job_type == "rice_training":
-        background_tasks.add_task(
-            orchestrator.execute_rice_training, 
-            job_obj, 
-            job.config
-        )
-    elif job.job_type == "rice_inference":
-        background_tasks.add_task(
-            orchestrator.execute_rice_inference, 
-            job_obj, 
-            job.config
-        )
-    else:
+    if job.job_type not in ["sentinel_download", "rs_preprocessing", "rice_training", "rice_inference"]:
         raise HTTPException(
-            status_code=400, 
-            detail=f"Unknown job type: {job.job_type}. Supported types: sentinel_download, rice_training, rice_inference"
+            status_code=400,
+            detail=f"Unknown job type: {job.job_type}. Supported types: sentinel_download, rs_preprocessing, rice_training, rice_inference"
         )
+
+    background_tasks.add_task(run_job_background, job_obj.id, job.job_type, job.config)
     
     return job_obj
 
@@ -269,14 +307,6 @@ def create_pipeline(
     db: Session = Depends(get_db)
 ):
     """Create and execute a full pipeline"""
-    orchestrator = PipelineOrchestrator(db)
-    
-    # Execute pipeline in background
-    def execute_pipeline():
-        orchestrator.execute_full_pipeline(pipeline.dict())
-    
-    background_tasks.add_task(execute_pipeline)
-    
     # Create pipeline record (will be updated by background task)
     pipeline_obj = PipelineExecution(
         pipeline_name=pipeline.name,
@@ -286,8 +316,184 @@ def create_pipeline(
     db.add(pipeline_obj)
     db.commit()
     db.refresh(pipeline_obj)
-    
+
+    def run_pipeline_background(pipeline_id: int, pipeline_config: Dict[str, Any]):
+        if SessionLocal is None:
+            return
+        bg_db = SessionLocal()
+        try:
+            orch = PipelineOrchestrator(bg_db)
+            orch.execute_full_pipeline_existing(pipeline_id, pipeline_config)
+        finally:
+            bg_db.close()
+
+    # Execute pipeline in background (against the SAME pipeline row)
+    background_tasks.add_task(run_pipeline_background, pipeline_obj.id, pipeline.dict())
+
     return pipeline_obj
+
+
+@app.post("/api/pipelines/master", response_model=PipelineResponse, status_code=201)
+def start_master_pipeline(
+    req: MasterPipelineRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
+    """
+    Start the end-to-end master pipeline:
+    - Sentinel download (sentinel_toolkit)
+    - RS preprocessing (wri-rs-mapper)
+    - Rice ML (wri-rice-mapper) training(optional) + inference
+    """
+    import os
+    from dotenv import load_dotenv
+
+    # Reload .env (so changes made in config UI apply immediately to pipeline starts)
+    try:
+        load_dotenv(dotenv_path=Path(".env"), override=True)
+    except Exception:
+        pass
+
+    # Sensible defaults (Bali bounds) if nothing provided
+    default_bounds = [[114.431628, -8.061622], [115.712436, -8.849259]]
+    bounds = req.bounds or default_bounds
+    years = req.years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
+    months = req.months or list(range(1, 13))
+
+    sentinel_workdir = req.sentinel_workdir or os.environ.get("WORKDIR_SENTINEL") or str(Path(settings.DATA_BASE_DIR) / "sentinel_downloads")
+
+    rs_year = req.rs_year or years[0]
+    rs_steps = req.rs_steps or ["mosaic", "indices", "merge", "count_valid"]
+
+    # ML defaults
+    aoi = req.aoi or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
+    inference_steps = req.inference_steps or [
+        {"name": "timeseries", "type": "timeseries", "config": {"index": 0, "aoi": aoi}},
+        {"name": "inference", "type": "inference", "config": {"index": 0, "aoi": aoi}},
+        {"name": "merge", "type": "merge", "config": {"args": []}},
+    ]
+
+    steps: List[dict] = [
+        {
+            "name": "sentinel_download",
+            "type": "sentinel_download",
+            "config": {
+                # Provide BOTH uppercase (sentinel toolkit expects) and lowercase (our orchestrator may use)
+                "WORKDIR": sentinel_workdir,
+                "BOUNDS": bounds,
+                "YEARS": years,
+                "MONTHS": months,
+                "COLLECTION": req.collection,
+                "SEARCH_METHOD": req.search_method,
+                "OVERLAP": req.overlap,
+                "workdir": sentinel_workdir,
+                "bounds": bounds,
+                "years": years,
+                "months": months,
+                "collection": req.collection,
+                "search_method": req.search_method,
+                "overlap": req.overlap,
+                "option": req.sentinel_option,
+            },
+        },
+        {
+            "name": "rs_preprocessing",
+            "type": "rs_preprocessing",
+            "config": {
+                "workdir": str(Path(settings.DATA_BASE_DIR) / "optical_data"),
+                "year": rs_year,
+                "sensor": req.sensor,
+                "frequency": req.frequency,
+                "overlap": req.rs_overlap,
+                "index": req.index,
+                "steps": rs_steps,
+                "outdir": "mosaic_optical/merged_L30_S30",
+                "env": {
+                    "workdir": str(Path(settings.DATA_BASE_DIR) / "optical_data")
+                },
+            },
+        },
+    ]
+
+    if req.include_training:
+        steps.append(
+            {
+                "name": "rice_training",
+                "type": "rice_training",
+                "config": {"aoi": aoi, "env": {}},
+            }
+        )
+
+    steps.append(
+        {
+            "name": "rice_inference",
+            "type": "rice_inference",
+            "config": {"steps": inference_steps, "env": {}},
+        }
+    )
+
+    pipeline_obj = PipelineExecution(
+        pipeline_name="master_pipeline",
+        status=JobStatus.PENDING,
+        steps=steps,
+        current_step=0,
+    )
+    db.add(pipeline_obj)
+    db.commit()
+    db.refresh(pipeline_obj)
+
+    def run_pipeline_background(pipeline_id: int, pipeline_config: Dict[str, Any]):
+        if SessionLocal is None:
+            return
+        bg_db = SessionLocal()
+        try:
+            orch = PipelineOrchestrator(bg_db)
+            orch.execute_full_pipeline_existing(pipeline_id, pipeline_config)
+        finally:
+            bg_db.close()
+
+    background_tasks.add_task(
+        run_pipeline_background,
+        pipeline_obj.id,
+        {"name": "master_pipeline", "steps": steps},
+    )
+
+    return pipeline_obj
+
+
+@app.get("/api/results/inference")
+def list_inference_outputs():
+    """List inference outputs (typically under $BALI_BASE_DIR/results/inference)."""
+    import os
+
+    base_dir = os.environ.get("BALI_BASE_DIR")
+    if base_dir:
+        inference_dir = Path(base_dir) / "results" / "inference"
+    else:
+        # Fallback: project data directory
+        inference_dir = Path(settings.DATA_BASE_DIR) / "results" / "inference"
+
+    if not inference_dir.exists():
+        return {"base_dir": str(inference_dir), "exists": False, "items": []}
+
+    items = []
+    for p in sorted(inference_dir.rglob("*")):
+        if p.name.startswith("."):
+            continue
+        try:
+            st = p.stat()
+            items.append(
+                {
+                    "path": str(p.relative_to(inference_dir)),
+                    "is_dir": p.is_dir(),
+                    "size_bytes": None if p.is_dir() else st.st_size,
+                    "modified_at": datetime.fromtimestamp(st.st_mtime).isoformat(),
+                }
+            )
+        except Exception:
+            continue
+
+    return {"base_dir": str(inference_dir), "exists": True, "items": items}
 
 
 @app.get("/api/pipelines/{pipeline_id}", response_model=PipelineResponse)
@@ -553,6 +759,12 @@ def get_config_schema():
             "description": "Path to geostack library",
             "type": "string",
             "default": current_values.get("GEOSTACK_PATH", ""),
+            "required": False
+        },
+        "GPT_EXE": {
+            "description": "ESA SNAP GPT executable path (e.g., /esa-snap/bin/gpt)",
+            "type": "string",
+            "default": current_values.get("GPT_EXE", "/esa-snap/bin/gpt"),
             "required": False
         },
         

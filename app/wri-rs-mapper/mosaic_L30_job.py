@@ -64,7 +64,7 @@ def main():
     # md["fileDate"] = md["fileDateTime"].dt.date
     # target_date = pd.to_datetime(args.date_iso).date()
     sensor = args.sensor
-    workdir = "/home/gar305/Documents/projects/koneksi"
+    workdir = "/app"
     target = list(Path(workdir, sensor, args.date_doy).glob(
         f"*{args.band}*.tif"
     ))

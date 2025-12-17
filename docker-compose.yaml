@@ -45,6 +45,8 @@ services:
 
   # FastAPI Application
   api:
+    # ESA SNAP (GPT) Linux installer is x86_64-only; force amd64 on Apple Silicon.
+    platform: linux/amd64
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -65,6 +67,11 @@ services:
       - GEOSERVER_STORE_NAME=${GEOSERVER_STORE_NAME:-inference_store}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+      # GeoStack source-build path (optional). If set, code will use it to locate GeoStack.
+      - GEOSTACK_SRC=${GEOSTACK_SRC:-}
+      - GEOSTACK_PATH=${GEOSTACK_PATH:-}
+      # ESA SNAP (GPT) executable path (inside the container)
+      - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
     volumes:
       - ./app:/app/app
       - ./data:/app/data
