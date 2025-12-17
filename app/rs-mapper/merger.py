@@ -73,7 +73,7 @@ if __name__ == "__main__":
 
     workdir='/app'
 
-    vectorFile = f"{workdir}/remoteSensing/vectorData/sub_province.shp"
+    vectorFile = f"{workdir}/data/boundaries/administrative/district.shp"
 
     s30_files = get_sentinel_files(doy=args.doy,
                                    workdir=workdir,

@@ -66,14 +66,14 @@ class Settings(BaseSettings):
         # Auto-detect RICE_MAPPER_PATH if not set
         if not self.RICE_MAPPER_PATH:
             # Try different possible directory names
-            for dir_name in ["wri-rice-mapper", "wri-rice-mapper-main"]:
+            for dir_name in ["rice-mapper", "rice-mapper-main"]:
                 potential_path = app_dir / dir_name
                 if potential_path.exists():
                     self.RICE_MAPPER_PATH = str(potential_path)
                     break
             else:
-                # Default to wri-rice-mapper if not found
-                self.RICE_MAPPER_PATH = str(app_dir / "wri-rice-mapper")
+                # Default to rice-mapper if not found
+                self.RICE_MAPPER_PATH = str(app_dir / "rice-mapper")
         elif not Path(self.RICE_MAPPER_PATH).is_absolute():
             # If set but relative, make it absolute relative to app_dir
             potential_path = app_dir / self.RICE_MAPPER_PATH

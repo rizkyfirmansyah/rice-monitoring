@@ -234,8 +234,8 @@ monitoring-rice/
 │   │   ├── geoserver_client.py    # GeoServer REST client
 │   │   └── inference_manager.py   # Inference output manager
 │   ├── sentinel_toolkit/    # Sentinel data processing
-│   ├── wri-rice-mapper/     # ML inference pipeline
-│   └── wri-rs-mapper/        # Remote sensing preprocessing
+│   ├── rice-mapper/     # ML inference pipeline
+│   └── rs-mapper/        # Remote sensing preprocessing
 ├── frontend/                 # React configuration manager
 │   ├── src/
 │   │   ├── components/
@@ -439,7 +439,7 @@ Large data files (`.parquet`, `.tif`, `.geotiff`, etc.) are excluded from git vi
 - `*.parquet` - Parquet data files
 - `*.tif`, `*.tiff`, `*.geotiff` - GeoTIFF raster files
 - `*.joblib`, `*.pkl` - Model files
-- `data/dem/*` - DEM data files
+- `data/boundaries/dem/*` - DEM data files
 - `data/results/**/*` - Inference outputs
 - `data/sentinel_downloads/**/*` - Downloaded satellite data
 
@@ -463,8 +463,8 @@ If large files were already committed:
 
 ```bash
 # Remove from git cache (but keep local files)
-git rm --cached data/dem/*.parquet
-git rm --cached data/dem/*.tif
+git rm --cached data/boundaries/dem/*.parquet
+git rm --cached data/boundaries/dem/*.tif
 
 # Commit the removal
 git commit -m "Remove large data files from git"

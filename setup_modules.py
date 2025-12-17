@@ -7,18 +7,18 @@ import sys
 from pathlib import Path
 
 def move_modules():
-    """Move sentinel_toolkit-main and wri-rice-mapper-main into app/"""
+    """Move sentinel_toolkit-main and rice-mapper into app/"""
     script_dir = Path(__file__).parent
     app_dir = script_dir / "app"
     parent_dir = script_dir.parent
     
     # Source directories
     sentinel_source = parent_dir / "sentinel_toolkit-main"
-    rice_source = parent_dir / "wri-rice-mapper-main"
+    rice_source = parent_dir / "rice-mapper"
     
     # Destination directories
     sentinel_dest = app_dir / "sentinel_toolkit-main"
-    rice_dest = app_dir / "wri-rice-mapper-main"
+    rice_dest = app_dir / "rice-mapper"
     
     print("Moving modules into monitoring-rice/app/...")
     print(f"App directory: {app_dir}")
@@ -40,7 +40,7 @@ def move_modules():
     else:
         print(f"⚠ {sentinel_source} not found. Skipping.")
     
-    # Move wri-rice-mapper-main
+    # Move rice-mapper
     if rice_source.exists():
         if rice_dest.exists():
             response = input(f"{rice_dest} already exists. Overwrite? (y/n): ")

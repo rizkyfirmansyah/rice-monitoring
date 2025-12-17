@@ -36,7 +36,7 @@ if __name__ == "__main__":
             f"merged_{args.index}_doy*.tif"))
     filelist = sorted(fileList, key=lambda s: int(str(s.name).split(".")[0].split('doy')[1]))
 
-    vectorFile = "/app/remoteSensing/vectorData/sub_province.shp"
+    vectorFile = "/app/data/boundaries/administrative/district.shp"
     inpVec = Vector()
     inpVec.read(vectorFile)
     inpVec.setProjectionParameters(ProjectionParameters.from_epsg(4326))

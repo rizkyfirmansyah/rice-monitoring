@@ -5,7 +5,7 @@ if [[ -z $dataYear ]];then
     dataYear=2024
 fi
 
-DATA_DIR=/app
+DATA_DIR=/app/rs-mapper
 
 for NIR in $(find $DATA_DIR/S30/$dataYear -type f -name '*B08.tif')
 do

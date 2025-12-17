@@ -38,8 +38,8 @@ if [[ -z $dataYear ]];then
     dataYear=2024
 fi
 
-workdir=/app
-outdir=/app/$sensor
+workdir=/app/rs-mapper
+outdir=/app/rs-mapper/$sensor
 PYTHON=$(which python)
 # PYTHON=/home/gar305/Documents/geostack/pyinstall/envs/sentinel_toolkit/bin/python
 
