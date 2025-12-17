@@ -82,13 +82,13 @@ class Settings(BaseSettings):
 
         # Auto-detect RS_MAPPER_PATH if not set
         if not self.RS_MAPPER_PATH:
-            for dir_name in ["wri-rs-mapper", "wri-rs-mapper-main"]:
+            for dir_name in ["rs-mapper", "rs-mapper-main"]:
                 potential_path = app_dir / dir_name
                 if potential_path.exists():
                     self.RS_MAPPER_PATH = str(potential_path)
                     break
             else:
-                self.RS_MAPPER_PATH = str(app_dir / "wri-rs-mapper")
+                self.RS_MAPPER_PATH = str(app_dir / "rs-mapper")
         elif self.RS_MAPPER_PATH is not None and not Path(self.RS_MAPPER_PATH).is_absolute():
             potential_path = app_dir / self.RS_MAPPER_PATH
             if potential_path.exists():

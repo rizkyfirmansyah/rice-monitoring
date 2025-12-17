@@ -44,7 +44,7 @@ rasterio==1.4.3
 pyproj==3.7.1
 shapely==2.1.1
 
-# GeoStack (used by some scripts in app/wri-rs-mapper and sentinel_toolkit)
+# GeoStack (used by some scripts in app/rs-mapper and sentinel_toolkit)
 # This project typically uses a GeoStack *source build* rather than a public PyPI install.
 # Recommended:
 #   - Build GeoStack from source

@@ -342,7 +342,7 @@ def start_master_pipeline(
     """
     Start the end-to-end master pipeline:
     - Sentinel download (sentinel_toolkit)
-    - RS preprocessing (wri-rs-mapper)
+    - RS preprocessing (rs-mapper)
     - Rice ML (rice-mapper) training(optional) + inference
     """
     import os

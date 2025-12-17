@@ -61,7 +61,7 @@ def main():
     rs_path = Path(settings.RS_MAPPER_PATH)
     if not rs_path.exists():
         print(f"\n❌ ERROR: RS mapper not found at: {rs_path}")
-        print("Please ensure the wri-rs-mapper module is in the app/ directory")
+        print("Please ensure the rs-mapper module is in the app/ directory")
         sys.exit(1)
     
     print(f"\nRS Mapper Path: {rs_path}")
