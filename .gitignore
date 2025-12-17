@@ -53,3 +53,29 @@ alembic/versions/*.pyc
 .DS_Store
 Thumbs.db
 
+.env.prod
+
+data/results/**/*.tif
+data/results/**/*.parquet
+data/sentinel_downloads/**/*
+data/cache/**/*
+
+# Keep directory structure but ignore large files
+!data/**/.gitkeep
+!data/**/README.md
+
+# Model files (can be large)
+*.joblib
+*.pkl
+*.h5
+*.hdf5
+*.ckpt
+
+# Frontend build (can be regenerated)
+frontend/build/
+frontend/node_modules/
+
+# Docker volumes
+postgres_data/
+redis_data/
+geoserver_data/

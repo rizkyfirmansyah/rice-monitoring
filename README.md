@@ -426,9 +426,49 @@ For issues and questions:
 - Review logs: `docker-compose logs`
 - Check the troubleshooting section above
 
+## Git and Large Files
+
+### Large Data Files
+
+Large data files (`.parquet`, `.tif`, `.geotiff`, etc.) are excluded from git via `.gitignore` because they exceed GitHub's 100MB file size limit.
+
+**Excluded patterns:**
+- `*.parquet` - Parquet data files
+- `*.tif`, `*.tiff`, `*.geotiff` - GeoTIFF raster files
+- `*.joblib`, `*.pkl` - Model files
+- `data/dem/*` - DEM data files
+- `data/results/**/*` - Inference outputs
+- `data/sentinel_downloads/**/*` - Downloaded satellite data
+
+**To handle large files:**
+
+1. **Use Git LFS** (if needed):
+   ```bash
+   git lfs install
+   git lfs track "*.parquet"
+   git lfs track "*.tif"
+   git add .gitattributes
+   ```
+
+2. **Store data externally**: Use cloud storage (S3, Google Cloud Storage, etc.) and reference paths in configuration
+
+3. **Keep data local**: Data files should be generated/placed locally and not committed to git
+
+### Removing Large Files from Git History
+
+If large files were already committed:
+
+```bash
+# Remove from git cache (but keep local files)
+git rm --cached data/dem/*.parquet
+git rm --cached data/dem/*.tif
+
+# Commit the removal
+git commit -m "Remove large data files from git"
+
+# If already pushed, you may need to use git filter-branch or BFG Repo-Cleaner
+```
+
 ## Related Documentation
 
 - [Frontend README](frontend/README.md) - Frontend development guide
-- [Docker Setup](DOCKER_SETUP.md) - Detailed Docker setup guide (if exists)
-- [GeoServer Integration](GEOSERVER_INTEGRATION.md) - GeoServer integration guide (if exists)
-
