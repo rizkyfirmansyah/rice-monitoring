@@ -1,0 +1,187 @@
+# Docker Compose configuration for RQ Dashboard and Workers
+# This file manages RQ (Redis Queue) dashboard and worker services separately
+# from the main application stack.
+
+services:
+  # RQ Dashboard - Web UI for monitoring RQ queues and jobs
+  rq-dashboard:
+    image: python:3.10-slim
+    container_name: rice-monitoring-rq-dashboard
+    platform: linux/amd64
+    ports:
+      - "${RQ_DASHBOARD_PORT:-9181}:9181"
+    environment:
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_DB=${REDIS_DB:-0}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
+      - REDIS_URL=${REDIS_URL:-}
+    command: >
+      sh -c "
+      pip install --no-cache-dir rq-dashboard redis<=6.4.0 &&
+      if [ -n \"$$REDIS_PASSWORD\" ]; then
+        REDIS_URL=\"redis://$${REDIS_USERNAME:+$$REDIS_USERNAME:}$$REDIS_PASSWORD@$$REDIS_HOST:$$REDIS_PORT/$$REDIS_DB\"
+      else
+        REDIS_URL=\"redis://$$REDIS_HOST:$$REDIS_PORT/$$REDIS_DB\"
+      fi &&
+      rq-dashboard --host 0.0.0.0 --port 9181 --redis-url \"$$REDIS_URL\"
+      "
+    networks:
+      - rice-monitoring
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9181/ || wget -q -O - http://localhost:9181/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # RQ Worker - Default Queue
+  worker-default:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: rice-monitoring-worker-default
+    platform: linux/amd64
+    environment:
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_DB=${REDIS_DB:-0}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
+      - REDIS_URL=${REDIS_URL:-}
+      - GEOSTACK_SRC=${GEOSTACK_SRC:-}
+      - GEOSTACK_PATH=${GEOSTACK_PATH:-}
+      - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
+      - ENABLE_GPU=${ENABLE_GPU:-0}
+      - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
+      - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+    command: ["python", "worker.py", "--queue", "default"]
+    volumes:
+      - ./app:/app/app
+      - ./data:/app/data
+      - ./.env:/app/.env
+    networks:
+      - rice-monitoring
+    restart: unless-stopped
+
+  # RQ Worker - Sentinel Download Queue
+  worker-sentinel:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: rice-monitoring-worker-sentinel
+    platform: linux/amd64
+    environment:
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_DB=${REDIS_DB:-0}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
+      - REDIS_URL=${REDIS_URL:-}
+      - GEOSTACK_SRC=${GEOSTACK_SRC:-}
+      - GEOSTACK_PATH=${GEOSTACK_PATH:-}
+      - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
+      - ENABLE_GPU=${ENABLE_GPU:-0}
+      - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
+      - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+    command: ["python", "worker.py", "--queue", "sentinel_download"]
+    volumes:
+      - ./app:/app/app
+      - ./data:/app/data
+      - ./.env:/app/.env
+    networks:
+      - rice-monitoring
+    restart: unless-stopped
+
+  # RQ Worker - RS Preprocessing Queue
+  worker-rs-preprocessing:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: rice-monitoring-worker-rs-preprocessing
+    platform: linux/amd64
+    environment:
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_DB=${REDIS_DB:-0}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
+      - REDIS_URL=${REDIS_URL:-}
+      - GEOSTACK_SRC=${GEOSTACK_SRC:-}
+      - GEOSTACK_PATH=${GEOSTACK_PATH:-}
+      - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
+      - ENABLE_GPU=${ENABLE_GPU:-0}
+      - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
+      - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+    command: ["python", "worker.py", "--queue", "rs_preprocessing"]
+    volumes:
+      - ./app:/app/app
+      - ./data:/app/data
+      - ./.env:/app/.env
+    networks:
+      - rice-monitoring
+    restart: unless-stopped
+
+  # RQ Worker - Rice Training Queue
+  worker-rice-training:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: rice-monitoring-worker-rice-training
+    platform: linux/amd64
+    environment:
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_DB=${REDIS_DB:-0}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
+      - REDIS_URL=${REDIS_URL:-}
+      - GEOSTACK_SRC=${GEOSTACK_SRC:-}
+      - GEOSTACK_PATH=${GEOSTACK_PATH:-}
+      - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
+      - ENABLE_GPU=${ENABLE_GPU:-0}
+      - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
+      - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+    command: ["python", "worker.py", "--queue", "rice_training"]
+    volumes:
+      - ./app:/app/app
+      - ./data:/app/data
+      - ./.env:/app/.env
+    networks:
+      - rice-monitoring
+    restart: unless-stopped
+
+  # RQ Worker - Rice Inference Queue
+  worker-rice-inference:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: rice-monitoring-worker-rice-inference
+    platform: linux/amd64
+    environment:
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_DB=${REDIS_DB:-0}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
+      - REDIS_URL=${REDIS_URL:-}
+      - GEOSTACK_SRC=${GEOSTACK_SRC:-}
+      - GEOSTACK_PATH=${GEOSTACK_PATH:-}
+      - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
+      - ENABLE_GPU=${ENABLE_GPU:-0}
+      - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
+      - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+    command: ["python", "worker.py", "--queue", "rice_inference"]
+    volumes:
+      - ./app:/app/app
+      - ./data:/app/data
+      - ./.env:/app/.env
+    networks:
+      - rice-monitoring
+    restart: unless-stopped
+
+networks:
+  rice-monitoring:
+    external: true
+

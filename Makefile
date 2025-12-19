@@ -76,5 +76,54 @@ backup-redis: ## Backup Redis data
 	docker-compose exec redis redis-cli SAVE
 	docker cp monitoring-rice-redis:/data/dump.rdb ./redis_backup_$(shell date +%Y%m%d_%H%M%S).rdb
 
+# ============================================================================
+# RQ Dashboard and Workers (separate docker-compose file)
+# ============================================================================
+
+build-rq: ## Build RQ dashboard and worker images
+	docker-compose -f docker-compose.rq.yaml build
+
+up-rq: ## Start RQ dashboard and all workers
+	docker-compose -f docker-compose.rq.yaml up -d
+
+down-rq: ## Stop RQ dashboard and all workers
+	docker-compose -f docker-compose.rq.yaml down
+
+logs-rq: ## View logs from all RQ services
+	docker-compose -f docker-compose.rq.yaml logs -f
+
+logs-rq-dashboard: ## View RQ dashboard logs
+	docker-compose -f docker-compose.rq.yaml logs -f rq-dashboard
+
+logs-rq-workers: ## View all RQ worker logs
+	docker-compose -f docker-compose.rq.yaml logs -f worker-default worker-sentinel worker-rs-preprocessing worker-rice-training worker-rice-inference
+
+logs-rq-worker: ## View specific worker logs (usage: make logs-rq-worker QUEUE=sentinel)
+	docker-compose -f docker-compose.rq.yaml logs -f worker-$(QUEUE)
+
+restart-rq: ## Restart all RQ services
+	docker-compose -f docker-compose.rq.yaml restart
+
+restart-rq-dashboard: ## Restart RQ dashboard
+	docker-compose -f docker-compose.rq.yaml restart rq-dashboard
+
+restart-rq-workers: ## Restart all RQ workers
+	docker-compose -f docker-compose.rq.yaml restart worker-default worker-sentinel worker-rs-preprocessing worker-rice-training worker-rice-inference
+
+restart-rq-worker: ## Restart specific worker (usage: make restart-rq-worker QUEUE=sentinel)
+	docker-compose -f docker-compose.rq.yaml restart worker-$(QUEUE)
+
+ps-rq: ## Show running RQ containers
+	docker-compose -f docker-compose.rq.yaml ps
+
+scale-rq-worker: ## Scale specific RQ worker (usage: make scale-rq-worker QUEUE=sentinel COUNT=3)
+	docker-compose -f docker-compose.rq.yaml up -d --scale worker-$(QUEUE)=$(COUNT)
+
+shell-rq-worker: ## Access RQ worker container shell (usage: make shell-rq-worker QUEUE=sentinel)
+	docker-compose -f docker-compose.rq.yaml exec worker-$(QUEUE) bash
+
+rq-dashboard: ## Open RQ dashboard in browser (prints URL)
+	@echo "RQ Dashboard available at: http://localhost:$${RQ_DASHBOARD_PORT:-9181}"
+
 
 

@@ -1,4 +1,6 @@
-FROM python:3.10-slim
+# RQ Worker Dockerfile
+# Builds a worker image for processing RQ jobs from Redis queues
+FROM --platform=linux/amd64 python:3.10-slim
 
 # Set working directory
 WORKDIR /app
@@ -7,6 +9,8 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y \
     gcc \
     g++ \
+    ca-certificates \
+    curl \
     libgdal-dev \
     gdal-bin \
     libproj-dev \
@@ -15,6 +19,10 @@ RUN apt-get update && apt-get install -y \
     libgeos-dev \
     bash \
     && rm -rf /var/lib/apt/lists/*
+
+# OpenCL/GPU configuration is handled at runtime via environment variables
+# Default: ENABLE_GPU=0 (OpenCL disabled, safe for containers without GPU)
+# Set ENABLE_GPU=1 in docker-compose.yaml or .env to enable GPU acceleration
 
 # Copy requirements first for better caching
 COPY requirements.txt .
