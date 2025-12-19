@@ -26,7 +26,7 @@ def create_download_config(
 ) -> dict:
     """Create a download configuration"""
     if workdir is None:
-        workdir = str(Path(project_root) / settings.DATA_BASE_DIR / "sentinel_downloads")
+        workdir = str(Path(project_root) / settings.BALI_BASE_DIR / "sentinel_downloads")
     
     if bounds is None:
         # Default bounds for Bali, Indonesia
@@ -85,7 +85,7 @@ def main():
     # Create download configuration
     # You can customize these parameters
     config = create_download_config(
-        workdir=str(Path(project_root) / settings.DATA_BASE_DIR / "sentinel_downloads"),
+        workdir=str(Path(project_root) / settings.BALI_BASE_DIR / "sentinel_downloads"),
         bounds=[[114.431628, -8.061622], [115.712436, -8.849259]],  # Bali bounds
         years=[2025],
         months=[1, 2, 3],  # First quarter

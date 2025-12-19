@@ -17,8 +17,9 @@ from geostack.vector import Vector
 from geostack.runner import runScript
 from geostack.core import ProjectionParameters
 
-if __name__ == "__main__":
 
+def main():
+    """Main function that can be called by orchestrator or run as script"""
     parser = ArgumentParser(description="script to count valid cell for a given year")
     parser.add_argument("--year", type=int, default=2024)
     parser.add_argument("--frequency", type=int, default=10)
@@ -27,7 +28,8 @@ if __name__ == "__main__":
                         choices=['NDVI', 'NDWI', 'LSWI', 'mNDWI'])
 
     args = parser.parse_args()
-    dataDir = "/app/mosaic_optical/merged_L30_S30"
+    workdir = os.environ.get('workdir', '/app/data')
+    dataDir = f"{workdir}/mosaic_optical/merged_L30_S30"
     if args.overlap:
         fileList = list(Path(f"{dataDir}/overlap/{args.frequency}day/{args.year}").glob(
             f"merged_{args.index}_doy*.tif"))
@@ -36,7 +38,7 @@ if __name__ == "__main__":
             f"merged_{args.index}_doy*.tif"))
     filelist = sorted(fileList, key=lambda s: int(str(s.name).split(".")[0].split('doy')[1]))
 
-    vectorFile = "/app/data/boundaries/administrative/district.shp"
+    vectorFile = f"{workdir}/boundaries/administrative/district.shp"
     inpVec = Vector()
     inpVec.read(vectorFile)
     inpVec.setProjectionParameters(ProjectionParameters.from_epsg(4326))
@@ -100,3 +102,7 @@ if __name__ == "__main__":
             runScript(script, [dummy, output, raster])
             del raster
         output.write(outpath)
+
+
+if __name__ == "__main__":
+    main()

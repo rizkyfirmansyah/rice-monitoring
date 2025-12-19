@@ -28,7 +28,7 @@ if [[ -z $dataYear ]];then
 fi
 
 # Get DATA_DIR from environment variable with default
-DATA_DIR=${DATA_DIR:-${DATA_BASE_DIR:-"$PROJECT_ROOT/data"}}
+DATA_DIR=${DATA_DIR:-${BALI_BASE_DIR:-"$PROJECT_ROOT/data"}}
 
 for NIR in $(find $DATA_DIR/S30/$dataYear -type f -name '*B08.tif')
 do

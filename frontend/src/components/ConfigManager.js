@@ -12,7 +12,7 @@ const groupedVariables = {
     'DATABASE_URL', 'POSTGRES_USER', 'POSTGRES_PASSWORD', 'POSTGRES_DB', 'POSTGRES_PORT'
   ],
   'Paths & Directories': [
-    'WORKDIR_SENTINEL', 'WORKDIR', 'DATA_BASE_DIR', 'BALI_BASE_DIR',
+    'WORKDIR_SENTINEL', 'WORKDIR', 'BALI_BASE_DIR', 'BALI_BASE_DIR',
     'GEOSTACK_PATH', 'BASE_ENV_FILE'
   ],
   'Bali Configuration': [

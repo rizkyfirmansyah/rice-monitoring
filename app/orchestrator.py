@@ -393,6 +393,10 @@ class PipelineOrchestrator:
             for key, value in env_vars.items():
                 os.environ[key] = str(value)
             
+            # Disable OpenCL to avoid clGetPlatformIDs errors in containers without GPU access
+            os.environ["CPL_OPENCL"] = "NO"
+            os.environ["GDAL_DISABLE_READDIR_ON_OPEN"] = "EMPTY_DIR"
+            
             loguru_logger.info(f"Starting RS preprocessing job {job.id}")
             
             # Change to RS mapper directory
@@ -404,7 +408,7 @@ class PipelineOrchestrator:
                 steps = config.get("steps", ["mosaic", "indices", "merge"])
                 year = config.get("year", 2024)
                 sensor = config.get("sensor", "sentinel30")  # or "landsat30"
-                workdir = config.get("workdir", str(Path(settings.DATA_BASE_DIR) / "optical_data"))
+                workdir = config.get("workdir", str(Path(settings.BALI_BASE_DIR)))
                 frequency = config.get("frequency", 30)
                 overlap = config.get("overlap", False)
                 index = config.get("index", "NDVI")

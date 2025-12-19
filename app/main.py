@@ -360,7 +360,7 @@ def start_master_pipeline(
     years = req.years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
     months = req.months or list(range(1, 13))
 
-    sentinel_workdir = req.sentinel_workdir or os.environ.get("WORKDIR_SENTINEL") or str(Path(settings.DATA_BASE_DIR) / "sentinel_downloads")
+    sentinel_workdir = req.sentinel_workdir or os.environ.get("WORKDIR_SENTINEL") or str(Path(settings.BALI_BASE_DIR) / "sentinel_downloads")
 
     rs_year = req.rs_year or years[0]
     rs_steps = req.rs_steps or ["mosaic", "indices", "merge", "count_valid"]
@@ -400,16 +400,16 @@ def start_master_pipeline(
             "name": "rs_preprocessing",
             "type": "rs_preprocessing",
             "config": {
-                "workdir": str(Path(settings.DATA_BASE_DIR) / "optical_data"),
+                "workdir": str(Path(settings.BALI_BASE_DIR)),
                 "year": rs_year,
                 "sensor": req.sensor,
                 "frequency": req.frequency,
                 "overlap": req.rs_overlap,
                 "index": req.index,
                 "steps": rs_steps,
-                "outdir": "mosaic_optical/merged_L30_S30",
+                "outdir": "merged_L30_S30",
                 "env": {
-                    "workdir": str(Path(settings.DATA_BASE_DIR) / "optical_data")
+                    "workdir": str(Path(settings.BALI_BASE_DIR))
                 },
             },
         },
@@ -471,7 +471,7 @@ def list_inference_outputs():
         inference_dir = Path(base_dir) / "results" / "inference"
     else:
         # Fallback: project data directory
-        inference_dir = Path(settings.DATA_BASE_DIR) / "results" / "inference"
+        inference_dir = Path(settings.BALI_BASE_DIR) / "results" / "inference"
 
     if not inference_dir.exists():
         return {"base_dir": str(inference_dir), "exists": False, "items": []}
@@ -740,19 +740,13 @@ def get_config_schema():
         "WORKDIR_SENTINEL": {
             "description": "Base working directory for Sentinel toolkit",
             "type": "string",
-            "default": current_values.get("WORKDIR_SENTINEL", "/app"),
-            "required": False
-        },
-        "DATA_BASE_DIR": {
-            "description": "Base directory for data storage",
-            "type": "string",
-            "default": current_values.get("DATA_BASE_DIR", "data"),
+            "default": current_values.get("WORKDIR_SENTINEL", "/app/data"),
             "required": False
         },
         "BALI_BASE_DIR": {
             "description": "Base directory for Bali-specific data",
             "type": "string",
-            "default": current_values.get("BALI_BASE_DIR", "data"),
+            "default": current_values.get("BALI_BASE_DIR", "/app/data"),
             "required": False
         },
         "GEOSTACK_PATH": {
@@ -833,6 +827,32 @@ def get_config_schema():
             "type": "integer",
             "default": current_values.get("REDIS_PORT", "6379"),
             "required": False
+        },
+        "REDIS_DB": {
+            "description": "Redis database number",
+            "type": "integer",
+            "default": current_values.get("REDIS_DB", "0"),
+            "required": False
+        },
+        "REDIS_PASSWORD": {
+            "description": "Redis password (if authentication is enabled)",
+            "type": "string",
+            "default": current_values.get("REDIS_PASSWORD", ""),
+            "required": False,
+            "sensitive": True
+        },
+        "REDIS_USERNAME": {
+            "description": "Redis username (Redis 6+ ACL, optional)",
+            "type": "string",
+            "default": current_values.get("REDIS_USERNAME", ""),
+            "required": False
+        },
+        "REDIS_URL": {
+            "description": "Full Redis URL (overrides individual Redis settings)",
+            "type": "string",
+            "default": current_values.get("REDIS_URL", ""),
+            "required": False,
+            "sensitive": True
         },
         
         # Logging

@@ -17,13 +17,24 @@ class Settings(BaseSettings):
     RICE_MAPPER_PATH: Optional[str] = None
     
     # Base directories
-    DATA_BASE_DIR: str = "data"
+    BALI_BASE_DIR: str = "data"
     BALI_BASE_DIR: Optional[str] = None
     
     # API Configuration
     API_HOST: str = "0.0.0.0"
     API_PORT: int = 8000
     API_RELOAD: bool = False
+    
+    # Redis Configuration
+    REDIS_HOST: str = "localhost"
+    REDIS_PORT: int = 6379
+    REDIS_DB: int = 0
+    REDIS_PASSWORD: Optional[str] = None
+    REDIS_USERNAME: Optional[str] = None  # Redis 6+ ACL username (optional)
+    REDIS_URL: Optional[str] = None  # Alternative: full Redis URL (overrides individual settings)
+    
+    # RQ Queue Configuration
+    RQ_QUEUE_NAME: str = "default"
     
     # Logging
     LOG_LEVEL: str = "INFO"

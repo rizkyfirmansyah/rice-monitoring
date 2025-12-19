@@ -59,7 +59,8 @@ def get_sentinel_files(doy: int = 30,
     return pruned
 
 
-if __name__ == "__main__":
+def main():
+    """Main function that can be called by orchestrator or run as script"""
     parser = ArgumentParser(description="script to merge raster")
     parser.add_argument('--doy', type=int, default=30)
     parser.add_argument('--year', type=int, default=2024)
@@ -71,9 +72,9 @@ if __name__ == "__main__":
                         choices=['NDVI', 'NDWI', 'LSWI', 'mNDWI'])
     args = parser.parse_args()
 
-    workdir='/app'
+    workdir = os.environ.get('workdir', '/app/data')
 
-    vectorFile = f"{workdir}/data/boundaries/administrative/district.shp"
+    vectorFile = f"{workdir}/boundaries/administrative/district.shp"
 
     s30_files = get_sentinel_files(doy=args.doy,
                                    workdir=workdir,
@@ -140,3 +141,7 @@ if __name__ == "__main__":
         outpath.mkdir(exist_ok=True, parents=True)
         outfile = Path(outpath, f"merged_{args.index}_doy{args.doy:03d}.tif")
         rasterised.write(str(outfile))
+
+
+if __name__ == "__main__":
+    main()

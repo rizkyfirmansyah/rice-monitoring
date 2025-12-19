@@ -19,13 +19,21 @@ def get_redis_client() -> Redis:
                 decode_responses=True
             )
         else:
-            _redis_client = Redis(
-                host=settings.REDIS_HOST,
-                port=settings.REDIS_PORT,
-                db=settings.REDIS_DB,
-                password=settings.REDIS_PASSWORD,
-                decode_responses=True
-            )
+            # Build connection kwargs
+            conn_kwargs = {
+                "host": settings.REDIS_HOST,
+                "port": settings.REDIS_PORT,
+                "db": settings.REDIS_DB,
+                "decode_responses": True
+            }
+            # Add password if provided
+            if settings.REDIS_PASSWORD:
+                conn_kwargs["password"] = settings.REDIS_PASSWORD
+            # Add username if provided (Redis 6+ ACL)
+            if settings.REDIS_USERNAME:
+                conn_kwargs["username"] = settings.REDIS_USERNAME
+            
+            _redis_client = Redis(**conn_kwargs)
     
     return _redis_client
 

@@ -134,7 +134,7 @@ GEOSERVER_STORE_NAME=inference_store
 #### Data Directories
 ```env
 BALI_BASE_DIR=data
-DATA_BASE_DIR=data
+BALI_BASE_DIR=data
 WORKDIR_SENTINEL=/app
 ```
 

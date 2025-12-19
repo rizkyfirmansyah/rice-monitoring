@@ -24,7 +24,7 @@ def create_preprocessing_config(
 ) -> dict:
     """Create a preprocessing configuration"""
     if workdir is None:
-        workdir = str(Path(project_root) / settings.DATA_BASE_DIR / "optical_data")
+        workdir = str(Path(project_root) / settings.BALI_BASE_DIR )
     
     if steps is None:
         steps = ["mosaic", "indices", "merge", "count_valid"]
@@ -37,7 +37,7 @@ def create_preprocessing_config(
         "overlap": overlap,
         "index": index,
         "steps": steps,
-        "outdir": "mosaic_optical/merged_L30_S30",
+        "outdir": "merged_L30_S30",
         "env": {
             "workdir": workdir
         }
@@ -69,7 +69,7 @@ def main():
     # Create preprocessing configuration
     # You can customize these parameters
     config = create_preprocessing_config(
-        workdir=str(Path(project_root) / settings.DATA_BASE_DIR / "optical_data"),
+        workdir=str(Path(project_root) / settings.BALI_BASE_DIR),
         year=2024,
         sensor="sentinel30",  # or "landsat30"
         frequency=30,

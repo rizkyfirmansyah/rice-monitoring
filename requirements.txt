@@ -45,13 +45,10 @@ pyproj==3.7.1
 shapely==2.1.1
 
 # GeoStack (used by some scripts in app/rs-mapper and sentinel_toolkit)
-# This project typically uses a GeoStack *source build* rather than a public PyPI install.
-# Recommended:
-#   - Build GeoStack from source
-#   - Set GEOSTACK_SRC=/path/to/geostack/py_build/python/src (or export PYTHONPATH)
-#   - See env.example
-# If you have an internal wheel / index that provides 'geostack', you can add it back here.
-# geostack
+# Install GeoStack as a normal Python package.
+# package index (pip --extra-index-url ...) or switch back to the source-build approach (GEOSTACK_SRC).
+geostack
+geostack-py==0.4.8
 
 # NetCDF support (for Landsat data)
 netcdf4==1.7.2
@@ -96,7 +93,6 @@ paramiko==3.5.1
 # ----------------------------------------------------------------------------
 # Configuration and Utilities
 # ----------------------------------------------------------------------------
-# Configuration management
 python-dotenv==1.2.1
 pyyaml==6.0.2
 

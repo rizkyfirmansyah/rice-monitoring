@@ -2,8 +2,6 @@ services:
   # PostgreSQL Database with PostGIS
   postgres:
     image: postgis/postgis:16-3.4
-    # Note: For Apple Silicon (M1/M2/M3), Docker will use Rosetta 2 emulation
-    # If you prefer native ARM64, you can remove platform or use: platform: linux/arm64
     platform: linux/amd64
     container_name: rice-monitoring-postgres
     environment:
@@ -29,16 +27,32 @@ services:
   redis:
     image: redis:7-alpine
     container_name: rice-monitoring-redis
-    command: redis-server --appendonly yes
+    command: >
+      sh -c "
+      if [ -n \"$$REDIS_PASSWORD\" ]; then
+        redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\"
+      else
+        redis-server --appendonly yes
+      fi
+      "
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: >
+        sh -c "
+        if [ -n \"$$REDIS_PASSWORD\" ]; then
+          redis-cli -a \"$$REDIS_PASSWORD\" ping
+        else
+          redis-cli ping
+        fi
+        "
       interval: 10s
       timeout: 5s
       retries: 5
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
     networks:
       - rice-monitoring
     restart: unless-stopped
@@ -55,9 +69,12 @@ services:
       - "${API_PORT:-8000}:8000"
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-rice_admin}:${POSTGRES_PASSWORD:-rice_password}@postgres:5432/${POSTGRES_DB:-rice_monitoring}
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_DB=0
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_DB=${REDIS_DB:-0}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
+      - REDIS_URL=${REDIS_URL:-}
       - API_HOST=0.0.0.0
       - API_PORT=8000
       - GEOSERVER_URL=http://geoserver:8080/geoserver
@@ -66,16 +83,19 @@ services:
       - GEOSERVER_WORKSPACE=${GEOSERVER_WORKSPACE:-rice_monitoring}
       - GEOSERVER_STORE_NAME=${GEOSERVER_STORE_NAME:-inference_store}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
-      - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
-      # GeoStack source-build path (optional). If set, code will use it to locate GeoStack.
+      - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - GEOSTACK_SRC=${GEOSTACK_SRC:-}
       - GEOSTACK_PATH=${GEOSTACK_PATH:-}
       # ESA SNAP (GPT) executable path (inside the container)
       - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
+      # Disable OpenCL to avoid clGetPlatformIDs errors in containers without GPU access
+      - CPL_OPENCL=NO
+      - GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR
     volumes:
       - ./app:/app/app
       - ./data:/app/data
       - ./.env:/app/.env
+      - ./.env:/app/app/rice-mapper/.env:ro
       - ./frontend/build:/app/frontend/build
     depends_on:
       postgres:
@@ -96,9 +116,6 @@ services:
   # GeoServer
   geoserver:
     image: oscarfonts/geoserver:latest
-    # Note: For Apple Silicon (M1/M2/M3), Docker will use Rosetta 2 emulation
-    # GeoServer runs on Java which works well with emulation
-    # Java is already included in the GeoServer Docker image - no need to install separately
     platform: linux/amd64
     container_name: rice-monitoring-geoserver
     ports:

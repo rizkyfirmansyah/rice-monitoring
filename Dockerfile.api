@@ -46,6 +46,10 @@ ENV SNAP_HOME="${SNAP_INSTALL_DIR}"
 ENV GPT_EXE="${SNAP_INSTALL_DIR}/bin/gpt"
 ENV PATH="${SNAP_INSTALL_DIR}/bin:${PATH}"
 
+# Disable OpenCL to avoid clGetPlatformIDs errors in containers without GPU access
+ENV CPL_OPENCL=NO
+ENV GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR
+
 # Copy requirements first for better caching
 COPY requirements.txt .
 
