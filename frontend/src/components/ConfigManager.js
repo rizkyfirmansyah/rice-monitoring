@@ -66,7 +66,7 @@ const ConfigManager = () => {
   // Master pipeline UI state
   const [pipelineRequest, setPipelineRequest] = useState({
     include_training: false,
-    aoi: '',
+    aoi: [],  // Changed to array for multiselect
     years: '',
     months: '',
     sentinel_option: 'fetch',
@@ -79,11 +79,27 @@ const ConfigManager = () => {
   const [pipelineLoading, setPipelineLoading] = useState(false);
   const [pipelineLogs, setPipelineLogs] = useState({}); // jobId -> text
   const [inferenceOutputs, setInferenceOutputs] = useState({ exists: false, base_dir: '', items: [] });
+  const [districts, setDistricts] = useState([]);
+  const [districtsLoading, setDistrictsLoading] = useState(false);
 
   useEffect(() => {
     loadConfig();
     loadSchema();
+    loadDistricts();
   }, []);
+
+  const loadDistricts = async () => {
+    setDistrictsLoading(true);
+    try {
+      const response = await axios.get(`${API_BASE_URL}/api/districts`);
+      setDistricts(response.data.districts || []);
+    } catch (error) {
+      console.error('Failed to load districts:', error);
+      setMessage({ type: 'error', text: 'Failed to load districts from shapefile' });
+    } finally {
+      setDistrictsLoading(false);
+    }
+  };
 
   // Set up scroll handler after data loads
   useEffect(() => {
@@ -318,7 +334,7 @@ const ConfigManager = () => {
       const apiUrl = API_BASE_URL || '';
       const body = {
         include_training: !!pipelineRequest.include_training,
-        aoi: pipelineRequest.aoi || null,
+        aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
         years: parseCsvInts(pipelineRequest.years),
         months: parseCsvInts(pipelineRequest.months),
         sentinel_option: pipelineRequest.sentinel_option || 'fetch',
@@ -515,13 +531,36 @@ const ConfigManager = () => {
             <div className="pipeline-panel">
               <div className="pipeline-controls">
                 <div className="pipeline-control-row">
-                  <label className="pipeline-label">AOI</label>
-                  <input
+                  <label className="pipeline-label">AOI (Area of Interest)</label>
+                  <select
                     className="pipeline-input"
-                    value={pipelineRequest.aoi}
-                    placeholder="e.g. Tabanan"
-                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, aoi: e.target.value }))}
-                  />
+                    multiple
+                    size={Math.min(districts.length, 8)}
+                    value={pipelineRequest.aoi || []}
+                    onChange={(e) => {
+                      const selected = Array.from(e.target.selectedOptions, option => option.value);
+                      setPipelineRequest(prev => ({ ...prev, aoi: selected }));
+                    }}
+                    disabled={districtsLoading}
+                    style={{ minHeight: '120px', padding: '8px' }}
+                  >
+                    {districtsLoading ? (
+                      <option>Loading districts...</option>
+                    ) : districts.length === 0 ? (
+                      <option>No districts found</option>
+                    ) : (
+                      districts.map(district => (
+                        <option key={district} value={district}>
+                          {district}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  {pipelineRequest.aoi && pipelineRequest.aoi.length > 0 && (
+                    <div style={{ fontSize: '0.85em', color: '#666', marginTop: '4px' }}>
+                      Selected: {pipelineRequest.aoi.join(', ')}
+                    </div>
+                  )}
                 </div>
                 <div className="pipeline-control-row">
                   <label className="pipeline-label">Years</label>

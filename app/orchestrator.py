@@ -214,6 +214,11 @@ class PipelineOrchestrator:
                 os.chdir(rice_path)
                 
                 aoi = config.get("aoi", "Tabanan")
+                # Handle aoi as list (from multiselect) or string
+                if isinstance(aoi, list):
+                    aoi = ",".join(aoi) if aoi else "Tabanan"
+                elif not aoi:
+                    aoi = "Tabanan"
                 try:
                     script_path = rice_path / "main_ML.py"
                     self._run_python_script(
@@ -291,23 +296,43 @@ class PipelineOrchestrator:
                             # run_timeseries_slices.py uses --index argument
                             index = step_config.get("index", 0)
                             aoi = step_config.get("aoi", env_vars.get("BALI_AOI_NAMES", "Tabanan"))
-                            script_path = rice_path / "run_timeseries_slices.py"
-                            self._run_python_script(
-                                script_path=script_path,
-                                argv=["run_timeseries_slices.py", "--aoi", aoi, "--index", str(index)],
-                                cwd=rice_path
-                            )
+                            # Handle aoi as list (from multiselect), comma-separated string, or single string
+                            if isinstance(aoi, list):
+                                aoi_list = aoi if aoi else ["Tabanan"]
+                            elif isinstance(aoi, str) and "," in aoi:
+                                aoi_list = [a.strip() for a in aoi.split(",")]
+                            else:
+                                aoi_list = [aoi] if aoi else ["Tabanan"]
+                            
+                            for aoi_item in aoi_list:
+                                loguru_logger.info(f"Processing AOI: {aoi_item}")
+                                script_path = rice_path / "run_timeseries_slices.py"
+                                self._run_python_script(
+                                    script_path=script_path,
+                                    argv=["run_timeseries_slices.py", "--aoi", aoi_item, "--index", str(index)],
+                                    cwd=rice_path
+                                )
                             
                         elif step_type == "inference":
                             # run_inference_slice.py uses --index argument
                             index = step_config.get("index", 0)
                             aoi = step_config.get("aoi", env_vars.get("BALI_AOI_NAMES", "Tabanan"))
-                            script_path = rice_path / "run_inference_slice.py"
-                            self._run_python_script(
-                                script_path=script_path,
-                                argv=["run_inference_slice.py", "--aoi", aoi, "--index", str(index)],
-                                cwd=rice_path
-                            )
+                            # Handle aoi as list (from multiselect), comma-separated string, or single string
+                            if isinstance(aoi, list):
+                                aoi_list = aoi if aoi else ["Tabanan"]
+                            elif isinstance(aoi, str) and "," in aoi:
+                                aoi_list = [a.strip() for a in aoi.split(",")]
+                            else:
+                                aoi_list = [aoi] if aoi else ["Tabanan"]
+                            
+                            for aoi_item in aoi_list:
+                                loguru_logger.info(f"Processing AOI: {aoi_item}")
+                                script_path = rice_path / "run_inference_slice.py"
+                                self._run_python_script(
+                                    script_path=script_path,
+                                    argv=["run_inference_slice.py", "--aoi", aoi_item, "--index", str(index)],
+                                    cwd=rice_path
+                                )
                             
                         elif step_type == "merge":
                             # merge_inference_to_tif.py may have arguments

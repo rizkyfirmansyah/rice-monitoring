@@ -69,7 +69,7 @@ class MasterPipelineRequest(BaseModel):
 
     # Rice ML
     include_training: bool = False
-    aoi: Optional[str] = None  # e.g. "Tabanan"
+    aoi: Optional[List[str]] = None  # e.g. ["Tabanan", "Gianyar"] - list of district names
     inference_steps: Optional[List[dict]] = None
 
 
@@ -681,6 +681,69 @@ def update_config(updates: dict):
         raise HTTPException(
             status_code=500,
             detail=f"Failed to update configuration: {str(e)}"
+        )
+@app.get("/api/districts")
+async def get_districts(
+    shp_path: Optional[str] = None,
+    field_name: str = "district",
+    db: Session = Depends(get_db)
+):
+    """
+    Fetch unique district names from district.shp shapefile.
+    
+    Args:
+        shp_path: Optional path to district.shp (defaults to data/boundaries/administrative/district.shp)
+        field_name: Attribute field name to extract (default: "district")
+    
+    Returns:
+        List of unique district names
+    """
+    try:
+        import geopandas as gpd
+        from pathlib import Path
+        
+        # Determine shapefile path
+        if shp_path is None:
+            # Default path relative to data directory
+            base_dir = Path(settings.DATA_BASE_DIR or "app/data")
+            shp_path = base_dir / "boundaries" / "administrative" / "district.shp"
+            
+        else:
+            shp_path = Path(shp_path)
+        
+        if not shp_path.exists():
+            raise HTTPException(
+                status_code=404,
+                detail=f"Shapefile not found: {shp_path}"
+            )
+        
+        # Read shapefile
+        gdf = gpd.read_file(shp_path)
+        
+        # Check if field exists
+        if field_name not in gdf.columns:
+            available_fields = ", ".join(gdf.columns.tolist())
+            raise HTTPException(
+                status_code=400,
+                detail=f"Field '{field_name}' not found in shapefile. Available fields: {available_fields}"
+            )
+        
+        # Get unique district names, sorted, excluding null/empty values
+        districts = gdf[field_name].dropna().astype(str).str.strip()
+        districts = districts[districts != ""].unique().tolist()
+        districts.sort()
+        
+        return {"districts": districts, "count": len(districts)}
+    
+    except ImportError:
+        raise HTTPException(
+            status_code=500,
+            detail="geopandas is not installed. Install with: pip install geopandas"
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error reading shapefile: {str(e)}"
         )
 
 

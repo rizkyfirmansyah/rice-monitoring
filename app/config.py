@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     RICE_MAPPER_PATH: Optional[str] = None
     
     # Base directories
+    DATA_BASE_DIR: str = "/app/data"
     BALI_BASE_DIR: str = "data"
     BALI_BASE_DIR: Optional[str] = None
     

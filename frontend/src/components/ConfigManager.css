@@ -297,6 +297,26 @@
   font-size: 0.9rem;
 }
 
+.pipeline-input[multiple] {
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  background-color: white;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.pipeline-input[multiple]:focus {
+  outline: 2px solid #4CAF50;
+  outline-offset: 2px;
+  border-color: #4CAF50;
+}
+
+.pipeline-input[multiple]:disabled {
+  background-color: #f5f5f5;
+  cursor: not-allowed;
+}
+
 .pipeline-input {
   width: 100%;
   padding: 0.55rem 0.6rem;
