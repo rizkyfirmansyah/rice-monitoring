@@ -7,11 +7,13 @@ from argparse import ArgumentParser
 
 def configure_gdal_opencl():
     """
-    Configure GDAL OpenCL based on GPU availability and environment settings.
+    Configure GDAL/GeoStack OpenCL based on GPU availability and environment settings.
     
     - If ENABLE_GPU=1 (or YES/TRUE), OpenCL is enabled (GPU acceleration)
     - If ENABLE_GPU=0 (or unset), OpenCL is disabled (safe default, prevents clGetPlatformIDs errors)
     - If CPL_OPENCL is explicitly set, that value is respected
+    
+    This must be called BEFORE importing GeoStack or GDAL libraries.
     """
     # Check if explicitly set via CPL_OPENCL environment variable
     if "CPL_OPENCL" in os.environ:
@@ -25,11 +27,16 @@ def configure_gdal_opencl():
     
     if not enable_gpu:
         # GPU not enabled, disable OpenCL to prevent clGetPlatformIDs errors
+        # Set multiple environment variables to ensure OpenCL is disabled
         os.environ["CPL_OPENCL"] = "NO"
         os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+        # Additional OpenCL disable flags for GeoStack/other libraries
+        os.environ.setdefault("OPENCL_DEVICE", "OFF")
+        os.environ.setdefault("OPENCL_DRIVER", "OFF")
     # else: OpenCL enabled, let GDAL use GPU acceleration
 
-# Configure OpenCL before importing GDAL-dependent libraries
+# Configure OpenCL BEFORE importing ANY GDAL or GeoStack libraries
+# This is critical - OpenCL initialization happens at import time
 configure_gdal_opencl()
 
 # Optional override to use a local GeoStack source build instead of a pip/conda install.
@@ -39,10 +46,26 @@ GEOSTACK_SRC = os.environ.get("GEOSTACK_SRC") or os.environ.get("GEOSTACK_PATH")
 if GEOSTACK_SRC:
     sys.path.insert(0, GEOSTACK_SRC)
 
-from geostack.raster import Raster
-from geostack.vector import Vector
-from geostack.runner import runScript
-from geostack.core import ProjectionParameters
+# Import GeoStack with OpenCL error handling
+# Some GeoStack versions try to initialize OpenCL at import time
+try:
+    from geostack.raster import Raster
+    from geostack.vector import Vector
+    from geostack.runner import runScript
+    from geostack.core import ProjectionParameters
+except Exception as e:
+    if "OpenCL" in str(e) or "opencl" in str(e).lower() or "clGetPlatformIDs" in str(e):
+        # OpenCL initialization error - ensure it's disabled and retry
+        os.environ["CPL_OPENCL"] = "NO"
+        os.environ["OPENCL_DEVICE"] = "OFF"
+        os.environ["OPENCL_DRIVER"] = "OFF"
+        # Retry import
+        from geostack.raster import Raster
+        from geostack.vector import Vector
+        from geostack.runner import runScript
+        from geostack.core import ProjectionParameters
+    else:
+        raise
 
 
 def main():

@@ -56,6 +56,9 @@ services:
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+      # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
+      - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
+      - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
     command: ["python", "worker.py", "--queue", "default"]
     volumes:
       - ./app:/app/app
@@ -85,6 +88,9 @@ services:
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+      # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
+      - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
+      - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
     command: ["python", "worker.py", "--queue", "sentinel_download"]
     volumes:
       - ./app:/app/app
@@ -114,6 +120,9 @@ services:
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+      # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
+      - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
+      - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
     command: ["python", "worker.py", "--queue", "rs_preprocessing"]
     volumes:
       - ./app:/app/app
@@ -143,6 +152,9 @@ services:
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+      # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
+      - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
+      - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
     command: ["python", "worker.py", "--queue", "rice_training"]
     volumes:
       - ./app:/app/app
@@ -172,6 +184,9 @@ services:
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+      # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
+      - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
+      - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
     command: ["python", "worker.py", "--queue", "rice_inference"]
     volumes:
       - ./app:/app/app

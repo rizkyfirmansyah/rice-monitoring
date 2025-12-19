@@ -104,6 +104,9 @@ services:
       - ENABLE_GPU=${ENABLE_GPU:-0}
       # CPL_OPENCL is now configured automatically by Python scripts based on ENABLE_GPU
       # You can still override it explicitly if needed: CPL_OPENCL=NO or CPL_OPENCL=YES
+      # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
+      - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
+      - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
     volumes:
       - ./app:/app/app
       - ./data:/app/data

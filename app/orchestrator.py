@@ -411,6 +411,18 @@ class PipelineOrchestrator:
             if not rs_path.exists():
                 raise FileNotFoundError(f"RS mapper path not found: {rs_path}")
             
+            # CRITICAL: Disable OpenCL BEFORE adding to sys.path or importing anything
+            # This must happen before any GeoStack/GDAL imports to prevent OpenCL initialization errors
+            if "CPL_OPENCL" not in os.environ:
+                enable_gpu = os.environ.get("ENABLE_GPU", "0").upper() in ("1", "YES", "TRUE")
+                if not enable_gpu:
+                    # Disable OpenCL to prevent initialization errors
+                    os.environ["CPL_OPENCL"] = "NO"
+                    os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+                    # Additional OpenCL disable flags for GeoStack
+                    os.environ.setdefault("OPENCL_DEVICE", "OFF")
+                    os.environ.setdefault("OPENCL_DRIVER", "OFF")
+            
             sys.path.insert(0, str(rs_path))
             
             # Set environment variables
@@ -418,14 +430,14 @@ class PipelineOrchestrator:
             for key, value in env_vars.items():
                 os.environ[key] = str(value)
             
-            # Conditionally configure OpenCL based on ENABLE_GPU environment variable
-            # If ENABLE_GPU=1, OpenCL is enabled (GPU acceleration)
-            # If ENABLE_GPU=0 or unset, OpenCL is disabled (safe default, prevents clGetPlatformIDs errors)
-            if "CPL_OPENCL" not in os.environ:
+            # Ensure OpenCL is still disabled after setting env vars (in case env vars override it)
+            if "CPL_OPENCL" not in os.environ or os.environ.get("CPL_OPENCL", "").upper() != "NO":
                 enable_gpu = os.environ.get("ENABLE_GPU", "0").upper() in ("1", "YES", "TRUE")
                 if not enable_gpu:
                     os.environ["CPL_OPENCL"] = "NO"
                     os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+                    os.environ.setdefault("OPENCL_DEVICE", "OFF")
+                    os.environ.setdefault("OPENCL_DRIVER", "OFF")
             
             loguru_logger.info(f"Starting RS preprocessing job {job.id}")
             

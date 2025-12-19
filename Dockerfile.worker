@@ -20,7 +20,12 @@ RUN apt-get update && apt-get install -y \
     bash \
     && rm -rf /var/lib/apt/lists/*
 
-# OpenCL/GPU configuration is handled at runtime via environment variables
+# Prevent OpenCL init failures in containers (OpenCV T-API)
+# OpenCV-specific env vars: disable OpenCL runtime/device so it won't call clGetPlatformIDs
+ENV OPENCV_OPENCL_RUNTIME=disabled
+ENV OPENCV_OPENCL_DEVICE=disabled
+
+# GDAL/GeoStack OpenCL configuration (handled at runtime via ENABLE_GPU)
 # Default: ENABLE_GPU=0 (OpenCL disabled, safe for containers without GPU)
 # Set ENABLE_GPU=1 in docker-compose.yaml or .env to enable GPU acceleration
 
