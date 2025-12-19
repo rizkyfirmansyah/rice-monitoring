@@ -418,9 +418,14 @@ class PipelineOrchestrator:
             for key, value in env_vars.items():
                 os.environ[key] = str(value)
             
-            # Disable OpenCL to avoid clGetPlatformIDs errors in containers without GPU access
-            os.environ["CPL_OPENCL"] = "NO"
-            os.environ["GDAL_DISABLE_READDIR_ON_OPEN"] = "EMPTY_DIR"
+            # Conditionally configure OpenCL based on ENABLE_GPU environment variable
+            # If ENABLE_GPU=1, OpenCL is enabled (GPU acceleration)
+            # If ENABLE_GPU=0 or unset, OpenCL is disabled (safe default, prevents clGetPlatformIDs errors)
+            if "CPL_OPENCL" not in os.environ:
+                enable_gpu = os.environ.get("ENABLE_GPU", "0").upper() in ("1", "YES", "TRUE")
+                if not enable_gpu:
+                    os.environ["CPL_OPENCL"] = "NO"
+                    os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
             
             loguru_logger.info(f"Starting RS preprocessing job {job.id}")
             

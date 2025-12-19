@@ -65,6 +65,15 @@ services:
       context: .
       dockerfile: Dockerfile.api
     container_name: rice-monitoring-api
+    # GPU support (NVIDIA Docker runtime)
+    # Uncomment the following section if you have NVIDIA Docker runtime installed and want GPU acceleration
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
     ports:
       - "${API_PORT:-8000}:8000"
     environment:
@@ -88,9 +97,13 @@ services:
       - GEOSTACK_PATH=${GEOSTACK_PATH:-}
       # ESA SNAP (GPT) executable path (inside the container)
       - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
-      # Disable OpenCL to avoid clGetPlatformIDs errors in containers without GPU access
-      - CPL_OPENCL=NO
-      - GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR
+      # GPU/OpenCL configuration
+      # Set ENABLE_GPU=1 to enable GPU acceleration (requires NVIDIA Docker runtime and GPU access)
+      # Set ENABLE_GPU=0 or leave unset to disable (safe default, prevents clGetPlatformIDs errors)
+      # The Python scripts will automatically configure CPL_OPENCL based on this value
+      - ENABLE_GPU=${ENABLE_GPU:-0}
+      # CPL_OPENCL is now configured automatically by Python scripts based on ENABLE_GPU
+      # You can still override it explicitly if needed: CPL_OPENCL=NO or CPL_OPENCL=YES
     volumes:
       - ./app:/app/app
       - ./data:/app/data

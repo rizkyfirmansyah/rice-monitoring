@@ -43,6 +43,7 @@ geopandas==1.1.0
 rasterio==1.4.3
 pyproj==3.7.1
 shapely==2.1.1
+matplotlib
 
 # GeoStack (used by some scripts in app/rs-mapper and sentinel_toolkit)
 # Install GeoStack as a normal Python package.

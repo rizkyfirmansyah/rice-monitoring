@@ -5,6 +5,33 @@ from pathlib import Path
 from typing import List
 from argparse import ArgumentParser
 
+def configure_gdal_opencl():
+    """
+    Configure GDAL OpenCL based on GPU availability and environment settings.
+    
+    - If ENABLE_GPU=1 (or YES/TRUE), OpenCL is enabled (GPU acceleration)
+    - If ENABLE_GPU=0 (or unset), OpenCL is disabled (safe default, prevents clGetPlatformIDs errors)
+    - If CPL_OPENCL is explicitly set, that value is respected
+    """
+    # Check if explicitly set via CPL_OPENCL environment variable
+    if "CPL_OPENCL" in os.environ:
+        # User has explicitly set it, respect that
+        if os.environ["CPL_OPENCL"].upper() == "NO":
+            os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+        return
+    
+    # Check ENABLE_GPU environment variable
+    enable_gpu = os.environ.get("ENABLE_GPU", "0").upper() in ("1", "YES", "TRUE")
+    
+    if not enable_gpu:
+        # GPU not enabled, disable OpenCL to prevent clGetPlatformIDs errors
+        os.environ["CPL_OPENCL"] = "NO"
+        os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+    # else: OpenCL enabled, let GDAL use GPU acceleration
+
+# Configure OpenCL before importing GDAL-dependent libraries
+configure_gdal_opencl()
+
 # Optional override to use a local GeoStack source build instead of a pip/conda install.
 # Example:
 #   GEOSTACK_SRC=/path/to/geostack/py_build/python/src python count_valid.py ...
