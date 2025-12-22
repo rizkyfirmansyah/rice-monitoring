@@ -2,35 +2,34 @@ name: rice-monitoring
 channels:
   - conda-forge
   - geostack
-channel_priority: flexible
+channel_priority: strict
 dependencies:
-  - python>=3.10,<3.11
+  - python>=3.10,<=3.11
   # Core scientific computing
-  - numpy>=2.2.0,<2.3.0
-  - scipy>=1.15.0,<1.16.0
-  - pandas>=2.2.0,<2.3.0
+  - numpy==2.2.6
+  - scipy==1.15.2
+  - pandas==2.2.3
   # Geospatial libraries
-  - rasterio>=1.4.0,<1.5.0
+  - rasterio==1.4.3
   - geopandas>=1.1.0,<1.2.0
-  - gdal>=3.10.0,<3.11.0
-  - pyproj>=3.7.0,<3.8.0
-  - shapely>=2.1.0,<2.2.0
+  - gdal==3.10.3
+  - pyproj==3.7.1
+  - shapely==2.1.1
   # Click constraint for rasterio compatibility (rasterio requires !=8.2.*)
   - click>=8.0.0,!=8.2.*,<9.0.0
-  - pyarrow>=22.0.0,<23.0.0
+  - pyarrow==22.0.0
   # Machine Learning
-  - scikit-learn>=1.4.0,<1.5.0
-  - joblib>=1.4.0,<1.5.0
-  - xgboost>=2.0.0,<2.1.0
-  - scikit-image>=0.25.0,<0.26.0
+  - scikit-learn==1.4.2
+  - joblib==1.4.0
+  - xgboost==2.0.3
+  - scikit-image==0.25.2
   # GeoStack
-  - geostack>=0.4.8
+  - geostack==0.4.8
   - pocl-cpu>=6.0
   # Configuration and utilities
   - python-dotenv>=1.2.0
   - loguru>=0.7.0
-  - netcdf4>=1.7.0,<1.8.0
-  - libnetcdf==4.9.2
+  - netcdf4==1.7.2
   - earthaccess==0.12.0
   - pystac-client==0.8.6
   - odc-stac==0.4.0

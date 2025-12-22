@@ -326,6 +326,116 @@
   font-size: 0.9rem;
 }
 
+/* React-Select styles to match pipeline-input design */
+.select__control {
+  border: 1px solid #ddd !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+  min-height: 38px !important;
+}
+
+.select__control:hover {
+  border-color: #bbb !important;
+}
+
+.select__control--is-focused {
+  border-color: #4CAF50 !important;
+  box-shadow: 0 0 0 2px rgba(76, 175, 80, 0.2) !important;
+}
+
+.select__control--is-disabled {
+  background-color: #f5f5f5 !important;
+  cursor: not-allowed !important;
+}
+
+.select__value-container {
+  padding: 0.55rem 0.6rem !important;
+}
+
+.select__input-container {
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.select__single-value {
+  font-size: 0.9rem !important;
+  color: #333 !important;
+}
+
+.select__multi-value {
+  background-color: #667eea !important;
+  border-radius: 4px !important;
+}
+
+.select__multi-value__label {
+  color: white !important;
+  font-size: 0.85rem !important;
+  padding: 2px 6px !important;
+}
+
+.select__multi-value__remove {
+  color: white !important;
+  cursor: pointer !important;
+}
+
+.select__multi-value__remove:hover {
+  background-color: rgba(255, 255, 255, 0.2) !important;
+  color: white !important;
+}
+
+.select__placeholder {
+  color: #999 !important;
+  font-size: 0.9rem !important;
+}
+
+.select__menu {
+  z-index: 9999 !important;
+  border: 1px solid #ddd !important;
+  border-radius: 6px !important;
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1) !important;
+}
+
+.select__menu-list {
+  padding: 4px !important;
+}
+
+.select__option {
+  padding: 0.5rem 0.75rem !important;
+  font-size: 0.9rem !important;
+  cursor: pointer !important;
+}
+
+.select__option--is-focused {
+  background-color: #f0f0f0 !important;
+}
+
+.select__option--is-selected {
+  background-color: #667eea !important;
+  color: white !important;
+}
+
+.select__indicator-separator {
+  display: none !important;
+}
+
+.select__dropdown-indicator {
+  color: #666 !important;
+  padding: 4px !important;
+}
+
+.select__dropdown-indicator:hover {
+  color: #333 !important;
+}
+
+.select__clear-indicator {
+  color: #666 !important;
+  padding: 4px !important;
+}
+
+.select__clear-indicator:hover {
+  color: #333 !important;
+}
+
 .pipeline-actions {
   display: flex;
   gap: 0.5rem;

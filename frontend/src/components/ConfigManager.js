@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
+import Select from 'react-select';
 import './ConfigManager.css';
 
 // Use relative URL in development (proxy) or absolute URL in production
@@ -72,7 +73,9 @@ const ConfigManager = () => {
     sentinel_option: 'fetch',
     sensor: 'sentinel30',
     frequency: 30,
-    index: 'NDVI'
+    index: 'NDVI',
+    collection: 's1', // Collection type: s1, s2, HLSS30, HLSL30, etc.
+    time_bounds: null // For HLS collections: [startDate, endDate]
   });
   const [pipelineId, setPipelineId] = useState(null);
   const [pipeline, setPipeline] = useState(null);
@@ -311,6 +314,56 @@ const ConfigManager = () => {
       const apiUrl = API_BASE_URL || '';
       const resp = await axios.get(`${apiUrl}/api/results/inference`, { timeout: 15000 });
       setInferenceOutputs(resp.data || { exists: false, base_dir: '', items: [] });
+      
+      // Also refresh pipeline statuses for sequential steps to enable buttons
+      try {
+        // Fetch latest pipelines for each step
+        const pipelinesResp = await axios.get(`${apiUrl}/api/pipelines`, { 
+          timeout: 15000,
+          params: { limit: 50 } // Get recent pipelines
+        });
+        
+        const pipelines = Array.isArray(pipelinesResp.data) ? pipelinesResp.data : [];
+        
+        // Find the most recent pipeline for each step
+        const step1Pipelines = pipelines.filter(p => 
+          p.pipeline_name === 'step1_sentinel_download' || 
+          (p.steps && Array.isArray(p.steps) && p.steps.some(s => s.type === 'sentinel_download'))
+        );
+        const step2Pipelines = pipelines.filter(p => 
+          p.pipeline_name === 'step2_rs_preprocessing' || 
+          (p.steps && Array.isArray(p.steps) && p.steps.some(s => s.type === 'rs_preprocessing'))
+        );
+        const step3Pipelines = pipelines.filter(p => 
+          p.pipeline_name === 'step3_rice_inference' || 
+          (p.steps && Array.isArray(p.steps) && p.steps.some(s => s.type === 'rice_inference'))
+        );
+        
+        // Update with most recent pipeline for each step (if exists)
+        if (step1Pipelines.length > 0) {
+          const latestStep1 = step1Pipelines.sort((a, b) => 
+            new Date(b.created_at) - new Date(a.created_at)
+          )[0];
+          setStep1Pipeline(latestStep1);
+        }
+        
+        if (step2Pipelines.length > 0) {
+          const latestStep2 = step2Pipelines.sort((a, b) => 
+            new Date(b.created_at) - new Date(a.created_at)
+          )[0];
+          setStep2Pipeline(latestStep2);
+        }
+        
+        if (step3Pipelines.length > 0) {
+          const latestStep3 = step3Pipelines.sort((a, b) => 
+            new Date(b.created_at) - new Date(a.created_at)
+          )[0];
+          setStep3Pipeline(latestStep3);
+        }
+      } catch (e) {
+        // Non-fatal; just log the error
+        console.error('Failed to refresh pipeline statuses:', e);
+      }
     } catch (e) {
       // Non-fatal; show in console
       console.error('Failed to load inference outputs:', e);
@@ -351,35 +404,81 @@ const ConfigManager = () => {
       
       const apiUrl = API_BASE_URL || '';
       const defaultBounds = [[114.431628, -8.061622], [115.712436, -8.849259]];
-      const years = parseCsvInts(pipelineRequest.years) || [2024];
-      const months = parseCsvInts(pipelineRequest.months) || Array.from({length: 12}, (_, i) => i + 1);
+      const collection = pipelineRequest.collection || 's1';
+      const isHLS = ['HLSS30', 'HLSL30', 'ECO_L2T_STARS'].includes(collection.toUpperCase());
       
-      const body = {
-        name: "step1_sentinel_download",
-        steps: [
-          {
-            name: "sentinel_download",
-            type: "sentinel_download",
-            config: {
-              workdir: "sentinel_downloads",
-              bounds: defaultBounds,
-              years: years,
-              months: months,
-              collection: "s1",
-              search_method: "intersect",
-              overlap: 25.0,
-              option: pipelineRequest.sentinel_option || 'fetch',
+      let body;
+      if (isHLS) {
+        // HLS config format
+        const years = parseCsvInts(pipelineRequest.years) || [2024];
+        const months = parseCsvInts(pipelineRequest.months) || Array.from({length: 12}, (_, i) => i + 1);
+        
+        // Construct TIME_BOUNDS from years/months if not explicitly provided
+        let timeBounds = pipelineRequest.time_bounds;
+        if (!timeBounds && years.length > 0 && months.length > 0) {
+          const startMonth = months[0];
+          const endMonth = months[months.length - 1];
+          const startYear = years[0];
+          const endYear = years[years.length - 1];
+          
+          // Format: "YYYY-MM-DD HH:MM:SS"
+          const startDate = `${startYear}-${String(startMonth).padStart(2, '0')}-01 00:00:00`;
+          const endDate = `${endYear}-${String(endMonth).padStart(2, '0')}-28 23:59:59`;
+          timeBounds = [startDate, endDate];
+        }
+        
+        body = {
+          name: "step1_sentinel_download",
+          steps: [
+            {
+              name: "sentinel_download",
+              type: "sentinel_download",
+              config: {
+                workdir: "sentinel_downloads",
+                bounds: defaultBounds,
+                collection: collection,
+                TIME_BOUNDS: timeBounds,
+                OUTDIR: `sentinel_downloads/hls/${years[0]}`,
+                // Also provide years/months for fallback
+                years: years,
+                months: months,
+              }
             }
-          }
-        ]
-      };
+          ]
+        };
+      } else {
+        // Sentinel-1/2/Landsat config format (existing)
+        const years = parseCsvInts(pipelineRequest.years) || [2024];
+        const months = parseCsvInts(pipelineRequest.months) || Array.from({length: 12}, (_, i) => i + 1);
+        
+        body = {
+          name: "step1_sentinel_download",
+          steps: [
+            {
+              name: "sentinel_download",
+              type: "sentinel_download",
+              config: {
+                workdir: "sentinel_downloads",
+                bounds: defaultBounds,
+                years: years,
+                months: months,
+                collection: collection,
+                search_method: "intersect",
+                overlap: 25.0,
+                option: pipelineRequest.sentinel_option || 'fetch',
+              }
+            }
+          ]
+        };
+      }
       
       const resp = await axios.post(`${apiUrl}/api/pipelines`, body, { timeout: 60000 });
       setStep1Pipeline(resp.data);
-      setMessage({ type: 'success', text: `Step 1 (Sentinel Download) started (Pipeline ID: ${resp.data?.id})` });
+      const collectionName = isHLS ? 'HLS' : 'Sentinel';
+      setMessage({ type: 'success', text: `Step 1 (${collectionName} Download) started (Pipeline ID: ${resp.data?.id})` });
       
       // Poll for completion
-      pollPipelineStatus(resp.data?.id, setStep1Pipeline, 'Step 1 (Sentinel Download)');
+      pollPipelineStatus(resp.data?.id, setStep1Pipeline, `Step 1 (${collectionName} Download)`);
       
     } catch (e) {
       const errorMsg = e.response
@@ -621,6 +720,7 @@ const ConfigManager = () => {
         sensor: pipelineRequest.sensor || 'sentinel30',
         frequency: Number(pipelineRequest.frequency || 30),
         index: pipelineRequest.index || 'NDVI',
+        collection: pipelineRequest.collection || 's1',
       };
 
       const resp = await axios.post(`${apiUrl}/api/pipelines/master`, body, { timeout: 30000 });
@@ -729,10 +829,14 @@ const ConfigManager = () => {
   const step2Completed = step2Pipeline?.status === 'completed';
   const step3Completed = step3Pipeline?.status === 'completed';
   
-  // For sequential steps: step2 requires step1, step3 requires step2, geoserver requires step3
-  const step2Enabled = step1Completed;
-  const step3Enabled = step2Completed;
-  const geoserverEnabled = step3Completed;
+  // Check if outputs exist (allows enabling buttons even if pipelines aren't tracked)
+  const hasInferenceOutputs = inferenceOutputs?.exists && inferenceOutputs?.items && inferenceOutputs.items.length > 0;
+  
+  // For sequential steps: step2 requires step1 OR outputs exist, step3 requires step2 OR outputs exist, geoserver requires step3 OR outputs exist
+  // This allows buttons to be enabled when outputs are refreshed, enabling independent step execution
+  const step2Enabled = step1Completed || hasInferenceOutputs;
+  const step3Enabled = step2Completed || hasInferenceOutputs;
+  const geoserverEnabled = step3Completed || hasInferenceOutputs;
 
   if (loading) {
     return (
@@ -828,33 +932,66 @@ const ConfigManager = () => {
               <div className="pipeline-controls">
                 <div className="pipeline-control-row">
                   <label className="pipeline-label">AOI (Area of Interest)</label>
-                  <select
-                    className="pipeline-input"
-                    multiple
-                    size={Math.min(districts.length, 8)}
-                    value={pipelineRequest.aoi || []}
-                    onChange={(e) => {
-                      const selected = Array.from(e.target.selectedOptions, option => option.value);
-                      setPipelineRequest(prev => ({ ...prev, aoi: selected }));
+                  <Select
+                    isMulti
+                    isDisabled={districtsLoading}
+                    isLoading={districtsLoading}
+                    options={districts.map(district => ({ value: district, label: district }))}
+                    value={(pipelineRequest.aoi || []).map(aoi => ({ value: aoi, label: aoi }))}
+                    onChange={(selected) => {
+                      const values = selected ? selected.map(option => option.value) : [];
+                      setPipelineRequest(prev => ({ ...prev, aoi: values }));
                     }}
-                    disabled={districtsLoading}
-                    style={{ minHeight: '120px', padding: '8px' }}
-                  >
-                    {districtsLoading ? (
-                      <option>Loading districts...</option>
-                    ) : districts.length === 0 ? (
-                      <option>No districts found</option>
-                    ) : (
-                      districts.map(district => (
-                        <option key={district} value={district}>
-                          {district}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                  {pipelineRequest.aoi && pipelineRequest.aoi.length > 0 && (
+                    placeholder={districtsLoading ? "Loading districts..." : districts.length === 0 ? "No districts found" : "Select districts..."}
+                    className="pipeline-input"
+                    classNamePrefix="select"
+                    styles={{
+                      control: (base) => ({
+                        ...base,
+                        minHeight: '38px',
+                      }),
+                      menu: (base) => ({
+                        ...base,
+                        zIndex: 9999,
+                      }),
+                    }}
+                  />
+                </div>
+                <div className="pipeline-control-row">
+                  <label className="pipeline-label">Collection</label>
+                  <Select
+                    value={{ value: pipelineRequest.collection, label: 
+                      pipelineRequest.collection === 's1' ? 'Sentinel-1 (S1)' :
+                      pipelineRequest.collection === 's2' ? 'Sentinel-2 (S2)' :
+                      pipelineRequest.collection === 'HLSS30' ? 'HLS Sentinel-30 (HLSS30)' :
+                      pipelineRequest.collection === 'HLSL30' ? 'HLS Landsat-30 (HLSL30)' :
+                      pipelineRequest.collection === 'ECO_L2T_STARS' ? 'ECOSTRESS (ECO_L2T_STARS)' :
+                      'Sentinel-1 (S1)'
+                    }}
+                    onChange={(option) => setPipelineRequest(prev => ({ ...prev, collection: option.value }))}
+                    options={[
+                      { value: 's1', label: 'Sentinel-1 (S1)' },
+                      { value: 's2', label: 'Sentinel-2 (S2)' },
+                      { value: 'HLSS30', label: 'HLS Sentinel-30 (HLSS30)' },
+                      { value: 'HLSL30', label: 'HLS Landsat-30 (HLSL30)' },
+                      { value: 'ECO_L2T_STARS', label: 'ECOSTRESS (ECO_L2T_STARS)' },
+                    ]}
+                    className="pipeline-input"
+                    classNamePrefix="select"
+                    styles={{
+                      control: (base) => ({
+                        ...base,
+                        minHeight: '38px',
+                      }),
+                      menu: (base) => ({
+                        ...base,
+                        zIndex: 9999,
+                      }),
+                    }}
+                  />
+                  {['HLSS30', 'HLSL30', 'ECO_L2T_STARS'].includes(pipelineRequest.collection?.toUpperCase()) && (
                     <div style={{ fontSize: '0.85em', color: '#666', marginTop: '4px' }}>
-                      Selected: {pipelineRequest.aoi.join(', ')}
+                      HLS collections use TIME_BOUNDS (derived from Years/Months if not specified)
                     </div>
                   )}
                 </div>
@@ -878,25 +1015,49 @@ const ConfigManager = () => {
                 </div>
                 <div className="pipeline-control-row">
                   <label className="pipeline-label">Sentinel Option</label>
-                  <select
+                  <Select
+                    value={{ value: pipelineRequest.sentinel_option, label: pipelineRequest.sentinel_option }}
+                    onChange={(option) => setPipelineRequest(prev => ({ ...prev, sentinel_option: option.value }))}
+                    options={[
+                      { value: 'fetch', label: 'fetch' },
+                      { value: 'metadata', label: 'metadata' },
+                    ]}
                     className="pipeline-input"
-                    value={pipelineRequest.sentinel_option}
-                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, sentinel_option: e.target.value }))}
-                  >
-                    <option value="fetch">fetch</option>
-                    <option value="metadata">metadata</option>
-                  </select>
+                    classNamePrefix="select"
+                    styles={{
+                      control: (base) => ({
+                        ...base,
+                        minHeight: '38px',
+                      }),
+                      menu: (base) => ({
+                        ...base,
+                        zIndex: 9999,
+                      }),
+                    }}
+                  />
                 </div>
                 <div className="pipeline-control-row">
                   <label className="pipeline-label">RS Sensor</label>
-                  <select
+                  <Select
+                    value={{ value: pipelineRequest.sensor, label: pipelineRequest.sensor }}
+                    onChange={(option) => setPipelineRequest(prev => ({ ...prev, sensor: option.value }))}
+                    options={[
+                      { value: 'sentinel30', label: 'sentinel30' },
+                      { value: 'landsat30', label: 'landsat30' },
+                    ]}
                     className="pipeline-input"
-                    value={pipelineRequest.sensor}
-                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, sensor: e.target.value }))}
-                  >
-                    <option value="sentinel30">sentinel30</option>
-                    <option value="landsat30">landsat30</option>
-                  </select>
+                    classNamePrefix="select"
+                    styles={{
+                      control: (base) => ({
+                        ...base,
+                        minHeight: '38px',
+                      }),
+                      menu: (base) => ({
+                        ...base,
+                        zIndex: 9999,
+                      }),
+                    }}
+                  />
                 </div>
                 <div className="pipeline-control-row">
                   <label className="pipeline-label">Frequency (days)</label>
@@ -909,14 +1070,26 @@ const ConfigManager = () => {
                 </div>
                 <div className="pipeline-control-row">
                   <label className="pipeline-label">Index</label>
-                  <select
+                  <Select
+                    value={{ value: pipelineRequest.index, label: pipelineRequest.index }}
+                    onChange={(option) => setPipelineRequest(prev => ({ ...prev, index: option.value }))}
+                    options={[
+                      { value: 'NDVI', label: 'NDVI' },
+                      { value: 'LSWI', label: 'LSWI' },
+                    ]}
                     className="pipeline-input"
-                    value={pipelineRequest.index}
-                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, index: e.target.value }))}
-                  >
-                    <option value="NDVI">NDVI</option>
-                    <option value="LSWI">LSWI</option>
-                  </select>
+                    classNamePrefix="select"
+                    styles={{
+                      control: (base) => ({
+                        ...base,
+                        minHeight: '38px',
+                      }),
+                      menu: (base) => ({
+                        ...base,
+                        zIndex: 9999,
+                      }),
+                    }}
+                  />
                 </div>
                 <div className="pipeline-control-row pipeline-checkbox">
                   <label>
@@ -963,9 +1136,10 @@ const ConfigManager = () => {
                       <button
                         onClick={runStep1}
                         className="btn btn-primary btn-step"
-                        disabled={step1Loading || step1Completed}
+                        disabled={step1Loading}
+                        title={step1Completed ? 'Click to re-run Step 1' : 'Run Sentinel download'}
                       >
-                        {step1Loading ? 'Running...' : step1Completed ? '✓ Completed' : 'Run Step 1'}
+                        {step1Loading ? 'Running...' : step1Completed ? '✓ Completed (Re-run)' : 'Run Step 1'}
                       </button>
                     </div>
 
@@ -982,14 +1156,14 @@ const ConfigManager = () => {
                       <button
                         onClick={runStep2}
                         className="btn btn-primary btn-step"
-                        disabled={step2Loading || !step2Enabled || step2Completed}
-                        title={!step2Enabled ? 'Complete Step 1 first' : 'Run RS preprocessing'}
+                        disabled={step2Loading || !step2Enabled}
+                        title={!step2Enabled ? 'Complete Step 1 first or refresh outputs' : step2Completed ? 'Click to re-run Step 2' : 'Run RS preprocessing'}
                         style={{
                           opacity: step2Enabled ? 1 : 0.5,
                           cursor: step2Enabled ? 'pointer' : 'not-allowed'
                         }}
                       >
-                        {step2Loading ? 'Running...' : step2Completed ? '✓ Completed' : 'Run Step 2'}
+                        {step2Loading ? 'Running...' : step2Completed ? '✓ Completed (Re-run)' : 'Run Step 2'}
                       </button>
                     </div>
 
@@ -1006,14 +1180,14 @@ const ConfigManager = () => {
                       <button
                         onClick={runStep3}
                         className="btn btn-primary btn-step"
-                        disabled={step3Loading || !step3Enabled || step3Completed}
-                        title={!step3Enabled ? 'Complete Step 2 first' : 'Run rice inference'}
+                        disabled={step3Loading || !step3Enabled}
+                        title={!step3Enabled ? 'Complete Step 2 first or refresh outputs' : step3Completed ? 'Click to re-run Step 3' : 'Run rice inference'}
                         style={{
                           opacity: step3Enabled ? 1 : 0.5,
                           cursor: step3Enabled ? 'pointer' : 'not-allowed'
                         }}
                       >
-                        {step3Loading ? 'Running...' : step3Completed ? '✓ Completed' : 'Run Step 3'}
+                        {step3Loading ? 'Running...' : step3Completed ? '✓ Completed (Re-run)' : 'Run Step 3'}
                       </button>
                     </div>
 
@@ -1026,7 +1200,7 @@ const ConfigManager = () => {
                         onClick={publishToGeoServer}
                         className="btn btn-primary btn-step"
                         disabled={geoserverPublishing || !geoserverEnabled}
-                        title={!geoserverEnabled ? 'Complete Step 3 first' : 'Publish inference results to GeoServer'}
+                        title={!geoserverEnabled ? 'Complete Step 3 first or refresh outputs' : 'Publish inference results to GeoServer'}
                         style={{
                           opacity: geoserverEnabled ? 1 : 0.5,
                           cursor: geoserverEnabled ? 'pointer' : 'not-allowed'

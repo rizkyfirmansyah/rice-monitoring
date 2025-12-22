@@ -122,92 +122,191 @@ class PipelineOrchestrator:
             sys.path.insert(0, str(sentinel_path))
             sys.path.insert(0, str(sentinel_path / "tests"))
             
-            # Import sentinel toolkit modules
-            from tests.test_sentinel_collection import job as sentinel_job
+            # Check if this is an HLS collection
+            collection = config.get("COLLECTION") or config.get("collection", "s1")
+            is_hls = collection.upper() in ["HLSS30", "HLSL30", "ECO_L2T_STARS"]
             
             # Prepare config file
             import yaml
             import tempfile
             
-            config = self._normalize_sentinel_config(config)
-
             # Set working directory if specified
-            workdir = config.get("workdir", os.getcwd())
+            workdir = config.get("WORKDIR") or config.get("workdir", os.getcwd())
             os.makedirs(workdir, exist_ok=True)
             original_cwd = os.getcwd()
+            config_path = None
             
             try:
                 os.chdir(workdir)
                 
-                with tempfile.NamedTemporaryFile(mode='w', suffix='.yml', delete=False) as f:
-                    yaml.dump(config, f)
-                    config_path = f.name
-                
-                # Verify .netrc authentication file exists
-                netrc_path = Path.home() / ".netrc"
-                if not netrc_path.exists():
-                    loguru_logger.warning(f".netrc file not found at {netrc_path}. Sentinel downloads may fail without authentication.")
-                    loguru_logger.warning("Ensure .netrc is mounted in Docker container at /root/.netrc")
-                else:
-                    # Verify .netrc can be read and contains required hosts
-                    try:
-                        from netrc import netrc
-                        rc_file = netrc()
-                        required_hosts = ["catalogue.copernicus.gov.au", "urs.earthdata.nasa.gov"]
-                        missing_hosts = []
-                        for host in required_hosts:
-                            if host not in rc_file.hosts:
-                                missing_hosts.append(host)
-                        if missing_hosts:
-                            loguru_logger.warning(f".netrc missing entries for: {missing_hosts}")
-                        else:
-                            loguru_logger.info(".netrc authentication file verified - contains required hosts")
-                    except Exception as e:
-                        loguru_logger.warning(f"Could not verify .netrc file: {e}")
-                
-                # Execute
-                std_logger.info(f"Starting Sentinel download job {job.id}")
-                std_logger.info(f"Config: {config}")
-                
-                # Run the job
-                sentinel_job(config=config_path, option=config.get("option", "fetch"))
-                
-                # Verify all images have been downloaded before marking as completed
-                loguru_logger.info("Verifying downloaded images...")
-                verification_result = self._verify_sentinel_downloads(config, workdir, loguru_logger)
-                
-                # Only mark as completed if verification passes and we have processed files
-                if not verification_result["success"]:
-                    error_msg = verification_result.get("error", "Verification failed")
-                    loguru_logger.error(f"Download verification failed: {error_msg}")
-                    loguru_logger.error(f"Verification details: {verification_result.get('summary', 'N/A')}")
+                if is_hls:
+                    # Use HLS fetcher
+                    from tests.test_hls import job as hls_job
                     
-                    # If strict mode (no files at all), fail the job
-                    if verification_result.get("strict", False):
-                        raise Exception(f"Download verification failed: {error_msg}. Details: {verification_result.get('summary', 'N/A')}")
+                    # Normalize HLS config
+                    bounds = config.get("BOUNDS") or config.get("bounds")
+                    if not bounds:
+                        raise ValueError("BOUNDS must be provided for HLS downloads")
+                    
+                    # HLS config needs TIME_BOUNDS, OUTDIR, BOUNDS, COLLECTION
+                    hls_config = {
+                        "WORKDIR": workdir,
+                        "OUTDIR": config.get("OUTDIR") or config.get("outdir", str(Path(workdir) / "hls")),
+                        "BOUNDS": bounds,
+                        "COLLECTION": collection,
+                    }
+                    
+                    # If TIME_BOUNDS not provided, construct from YEARS/MONTHS
+                    time_bounds = config.get("TIME_BOUNDS") or config.get("time_bounds")
+                    if not time_bounds:
+                        years = config.get("YEARS") or config.get("years")
+                        months = config.get("MONTHS") or config.get("months")
+                        if years and months:
+                            if isinstance(years, (int, str)):
+                                years = [int(years)]
+                            elif isinstance(years, list):
+                                years = [int(y) for y in years]
+                            else:
+                                years = [2024]
+                            
+                            if isinstance(months, (int, str)):
+                                months = [int(months)]
+                            elif isinstance(months, list):
+                                months = [int(m) for m in months]
+                            else:
+                                months = list(range(1, 13))
+                            
+                            # Use first year/month for start, last year/month for end
+                            start_date = datetime(int(years[0]), int(months[0]), 1)
+                            # Get last month, assume 28 days for safety
+                            end_month = int(months[-1])
+                            end_year = int(years[-1])
+                            # Handle year rollover if needed
+                            if len(months) > 1 and months[-1] < months[0]:
+                                end_year = int(years[-1]) if len(years) > 1 else int(years[0])
+                            
+                            end_date = datetime(end_year, end_month, 28)
+                            hls_config["TIME_BOUNDS"] = [
+                                start_date.strftime("%Y-%m-%d %H:%M:%S"),
+                                end_date.strftime("%Y-%m-%d %H:%M:%S")
+                            ]
+                        else:
+                            raise ValueError("Either TIME_BOUNDS or YEARS/MONTHS must be provided for HLS downloads")
                     else:
-                        # Some files missing but we have some - log warning but continue
-                        loguru_logger.warning(f"Some files may be missing, but proceeding with available files")
-                
-                # Double-check: Only mark as completed if we have processed files
-                processed_count = verification_result.get("processed_count", 0)
-                if processed_count == 0:
-                    raise Exception("No processed images found. Cannot proceed to next step. Please check download logs.")
-                
-                job.status = JobStatus.COMPLETED
-                job.completed_at = datetime.utcnow()
-                job.job_metadata = {
-                    "config_file": config_path,
-                    "verification": verification_result
-                }
-                loguru_logger.info(f"Completed Sentinel download job {job.id}")
-                loguru_logger.info(f"Verification passed: {verification_result.get('summary', 'N/A')}")
-                loguru_logger.info(f"Processed files count: {processed_count}")
+                        hls_config["TIME_BOUNDS"] = time_bounds
+                    
+                    with tempfile.NamedTemporaryFile(mode='w', suffix='.yml', delete=False) as f:
+                        yaml.dump(hls_config, f)
+                        config_path = f.name
+                    
+                    # Verify .netrc authentication file exists (HLS uses earthaccess)
+                    netrc_path = Path.home() / ".netrc"
+                    if not netrc_path.exists():
+                        loguru_logger.warning(f".netrc file not found at {netrc_path}. HLS downloads require NASA Earthdata authentication.")
+                        loguru_logger.warning("Ensure .netrc is mounted in Docker container at /root/.netrc with NASA Earthdata credentials")
+                    else:
+                        try:
+                            from netrc import netrc
+                            rc_file = netrc()
+                            if "urs.earthdata.nasa.gov" not in rc_file.hosts:
+                                loguru_logger.warning(".netrc missing entry for urs.earthdata.nasa.gov (required for HLS downloads)")
+                            else:
+                                loguru_logger.info(".netrc authentication file verified - contains NASA Earthdata credentials")
+                        except Exception as e:
+                            loguru_logger.warning(f"Could not verify .netrc file: {e}")
+                    
+                    # Execute HLS download
+                    std_logger.info(f"Starting HLS download job {job.id}")
+                    std_logger.info(f"Collection: {collection}")
+                    std_logger.info(f"Config: {hls_config}")
+                    
+                    # Run HLS job
+                    hls_job(config=config_path)
+                    
+                    loguru_logger.info(f"Completed HLS download job {job.id}")
+                    job.status = JobStatus.COMPLETED
+                    job.completed_at = datetime.utcnow()
+                    job.job_metadata = {
+                        "config_file": config_path,
+                        "collection": collection,
+                        "type": "hls"
+                    }
+                    
+                else:
+                    # Original Sentinel-1/2/Landsat logic
+                    from tests.test_sentinel_collection import job as sentinel_job
+                    
+                    config = self._normalize_sentinel_config(config)
+                    
+                    with tempfile.NamedTemporaryFile(mode='w', suffix='.yml', delete=False) as f:
+                        yaml.dump(config, f)
+                        config_path = f.name
+                    
+                    # Verify .netrc authentication file exists
+                    netrc_path = Path.home() / ".netrc"
+                    if not netrc_path.exists():
+                        loguru_logger.warning(f".netrc file not found at {netrc_path}. Sentinel downloads may fail without authentication.")
+                        loguru_logger.warning("Ensure .netrc is mounted in Docker container at /root/.netrc")
+                    else:
+                        # Verify .netrc can be read and contains required hosts
+                        try:
+                            from netrc import netrc
+                            rc_file = netrc()
+                            required_hosts = ["catalogue.copernicus.gov.au", "urs.earthdata.nasa.gov"]
+                            missing_hosts = []
+                            for host in required_hosts:
+                                if host not in rc_file.hosts:
+                                    missing_hosts.append(host)
+                            if missing_hosts:
+                                loguru_logger.warning(f".netrc missing entries for: {missing_hosts}")
+                            else:
+                                loguru_logger.info(".netrc authentication file verified - contains required hosts")
+                        except Exception as e:
+                            loguru_logger.warning(f"Could not verify .netrc file: {e}")
+                    
+                    # Execute
+                    std_logger.info(f"Starting Sentinel download job {job.id}")
+                    std_logger.info(f"Config: {config}")
+                    
+                    # Run the job
+                    sentinel_job(config=config_path, option=config.get("option", "fetch"))
+                    
+                    # Verify all images have been downloaded before marking as completed
+                    loguru_logger.info("Verifying downloaded images...")
+                    verification_result = self._verify_sentinel_downloads(config, workdir, loguru_logger)
+                    
+                    # Only mark as completed if verification passes and we have processed files
+                    if not verification_result["success"]:
+                        error_msg = verification_result.get("error", "Verification failed")
+                        loguru_logger.error(f"Download verification failed: {error_msg}")
+                        loguru_logger.error(f"Verification details: {verification_result.get('summary', 'N/A')}")
+                        
+                        # If strict mode (no files at all), fail the job
+                        if verification_result.get("strict", False):
+                            raise Exception(f"Download verification failed: {error_msg}. Details: {verification_result.get('summary', 'N/A')}")
+                        else:
+                            # Some files missing but we have some - log warning but continue
+                            loguru_logger.warning(f"Some files may be missing, but proceeding with available files")
+                    
+                    # Double-check: Only mark as completed if we have processed files
+                    processed_count = verification_result.get("processed_count", 0)
+                    if processed_count == 0:
+                        raise Exception("No processed images found. Cannot proceed to next step. Please check download logs.")
+                    
+                    job.status = JobStatus.COMPLETED
+                    job.completed_at = datetime.utcnow()
+                    job.job_metadata = {
+                        "config_file": config_path,
+                        "verification": verification_result
+                    }
+                    loguru_logger.info(f"Completed Sentinel download job {job.id}")
+                    loguru_logger.info(f"Verification passed: {verification_result.get('summary', 'N/A')}")
+                    loguru_logger.info(f"Processed files count: {processed_count}")
                 
             finally:
                 os.chdir(original_cwd)
                 # Clean up temp config file
-                if os.path.exists(config_path):
+                if config_path and os.path.exists(config_path):
                     try:
                         os.remove(config_path)
                     except Exception:

@@ -18,7 +18,8 @@ class Settings(BaseSettings):
     
     # Base directories
     DATA_BASE_DIR: str = "/app/data"
-    BALI_BASE_DIR: str = "data"
+    BALI_BASE_DIR: str = "/app/data"
+    SENTINEL_DOWNLOADS_DIR: str = "/app/data/sentinel_downloads"
     BALI_BASE_DIR: Optional[str] = None
     
     # API Configuration
