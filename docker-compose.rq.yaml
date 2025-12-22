@@ -19,13 +19,13 @@ services:
       - REDIS_URL=${REDIS_URL:-}
     command: >
       sh -c "
-      pip install --no-cache-dir rq-dashboard redis<=6.4.0 &&
+      pip install --no-cache-dir rq-dashboard 'redis<=6.4.0' &&
       if [ -n \"$$REDIS_PASSWORD\" ]; then
         REDIS_URL=\"redis://$${REDIS_USERNAME:+$$REDIS_USERNAME:}$$REDIS_PASSWORD@$$REDIS_HOST:$$REDIS_PORT/$$REDIS_DB\"
       else
         REDIS_URL=\"redis://$$REDIS_HOST:$$REDIS_PORT/$$REDIS_DB\"
       fi &&
-      rq-dashboard --host 0.0.0.0 --port 9181 --redis-url \"$$REDIS_URL\"
+      rq-dashboard --port 9181 --redis-url \"$$REDIS_URL\"
       "
     networks:
       - rice-monitoring
@@ -64,9 +64,10 @@ services:
       - CONDA_HOME=/opt/conda/envs/rice-monitoring/etc/OpenCL/vendors
       # Ensure HOME is set for .netrc location
       - HOME=/root
-    command: ["/opt/conda/envs/rice-monitoring/bin/python", "worker.py", "--queue", "default"]
+    command: ["python", "worker.py", "--queue", "default"]
     volumes:
       - ./app:/app/app
+      - ./worker.py:/app/worker.py
       - ./data:/app/data
       - ./.env:/app/.env
       # Mount .netrc for Sentinel data authentication
@@ -99,9 +100,15 @@ services:
       # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
       - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
       - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
+      # Conda environment variables
+      - CONDA_PREFIX=/opt/conda/envs/rice-monitoring
+      - CONDA_HOME=/opt/conda/envs/rice-monitoring/etc/OpenCL/vendors
+      # Ensure HOME is set for .netrc location
+      - HOME=/root
     command: ["python", "worker.py", "--queue", "sentinel_download"]
     volumes:
       - ./app:/app/app
+      - ./worker.py:/app/worker.py
       - ./data:/app/data
       - ./.env:/app/.env
       # Mount .netrc for Sentinel data authentication
@@ -133,9 +140,15 @@ services:
       # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
       - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
       - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
+      # Conda environment variables
+      - CONDA_PREFIX=/opt/conda/envs/rice-monitoring
+      - CONDA_HOME=/opt/conda/envs/rice-monitoring/etc/OpenCL/vendors
+      # Ensure HOME is set for .netrc location
+      - HOME=/root
     command: ["python", "worker.py", "--queue", "rs_preprocessing"]
     volumes:
       - ./app:/app/app
+      - ./worker.py:/app/worker.py
       - ./data:/app/data
       - ./.env:/app/.env
       # Mount .netrc for Sentinel data authentication
@@ -167,9 +180,15 @@ services:
       # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
       - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
       - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
+      # Conda environment variables
+      - CONDA_PREFIX=/opt/conda/envs/rice-monitoring
+      - CONDA_HOME=/opt/conda/envs/rice-monitoring/etc/OpenCL/vendors
+      # Ensure HOME is set for .netrc location
+      - HOME=/root
     command: ["python", "worker.py", "--queue", "rice_training"]
     volumes:
       - ./app:/app/app
+      - ./worker.py:/app/worker.py
       - ./data:/app/data
       - ./.env:/app/.env
       # Mount .netrc for Sentinel data authentication
@@ -201,9 +220,15 @@ services:
       # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
       - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
       - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
+      # Conda environment variables
+      - CONDA_PREFIX=/opt/conda/envs/rice-monitoring
+      - CONDA_HOME=/opt/conda/envs/rice-monitoring/etc/OpenCL/vendors
+      # Ensure HOME is set for .netrc location
+      - HOME=/root
     command: ["python", "worker.py", "--queue", "rice_inference"]
     volumes:
       - ./app:/app/app
+      - ./worker.py:/app/worker.py
       - ./data:/app/data
       - ./.env:/app/.env
       # Mount .netrc for Sentinel data authentication

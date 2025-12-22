@@ -14,8 +14,9 @@ RUN apt-get update && apt-get install -y \
     bash \
     && rm -rf /var/lib/apt/lists/*
 
-# Initialize conda
-RUN conda init bash
+# Initialize conda and install mamba (faster, better dependency solver)
+RUN conda init bash && \
+    conda install -n base -c conda-forge mamba -y
 SHELL ["/bin/bash", "-c"]
 
 # Prevent OpenCL init failures in containers (OpenCV T-API)
@@ -33,9 +34,9 @@ ENV HOME=/root
 # Copy conda environment file
 COPY environment.yml .
 
-# Create conda environment and install packages
-RUN conda env create -f environment.yml && \
-    conda clean -afy && \
+# Create conda environment using mamba (better dependency solver)
+RUN mamba env create -f environment.yml && \
+    mamba clean -afy && \
     echo "conda activate rice-monitoring" >> ~/.bashrc
 
 # Make conda environment available in PATH

@@ -37,6 +37,7 @@ dependencies:
   - siphon==0.10.0
   - fsspec==2025.5.1
   - pyyaml==6.0.2
+  - psutil
   - pip
   - pip:
     # Web Framework
@@ -60,3 +61,5 @@ dependencies:
     - redis<=6.4.0
     - rq>=2.6.1
     - rq-dashboard>=0.8.6
+    - drb-driver-http
+    - pygssearch

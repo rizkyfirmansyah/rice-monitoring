@@ -24,7 +24,7 @@ if app_dir.exists():
     sys.path.insert(0, str(app_dir))
 
 from app.redis_client import get_redis_client, get_queue
-from rq import Worker, Connection
+from rq import Worker
 
 
 def main():

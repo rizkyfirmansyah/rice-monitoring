@@ -220,8 +220,14 @@ class PipelineOrchestrator:
                     std_logger.info(f"Collection: {collection}")
                     std_logger.info(f"Config: {hls_config}")
                     
-                    # Run HLS job
-                    hls_job(config=config_path)
+                    # Run HLS job using subprocess to avoid Click invocation issues
+                    script_path = sentinel_path / "tests" / "test_hls.py"
+                    result = subprocess.run(
+                        [sys.executable, str(script_path), '--config', config_path],
+                        cwd=workdir,
+                        capture_output=False,
+                        check=True
+                    )
                     
                     loguru_logger.info(f"Completed HLS download job {job.id}")
                     job.status = JobStatus.COMPLETED
@@ -268,8 +274,15 @@ class PipelineOrchestrator:
                     std_logger.info(f"Starting Sentinel download job {job.id}")
                     std_logger.info(f"Config: {config}")
                     
-                    # Run the job
-                    sentinel_job(config=config_path, option=config.get("option", "fetch"))
+                    # Run the job using subprocess to avoid Click invocation issues
+                    script_path = sentinel_path / "tests" / "test_sentinel_collection.py"
+                    option_value = config.get("option", "fetch")
+                    result = subprocess.run(
+                        [sys.executable, str(script_path), '--config', config_path, '--option', option_value],
+                        cwd=workdir,
+                        capture_output=False,
+                        check=True
+                    )
                     
                     # Verify all images have been downloaded before marking as completed
                     loguru_logger.info("Verifying downloaded images...")
