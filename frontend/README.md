@@ -106,3 +106,4 @@ Variables are automatically grouped into categories:
 - Values are only saved when you click "Save Configuration"
 - Changes are written directly to the `.env` file
 
+

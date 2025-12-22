@@ -59,11 +59,19 @@ services:
       # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
       - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
       - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
-    command: ["python", "worker.py", "--queue", "default"]
+      # Conda environment variables
+      - CONDA_PREFIX=/opt/conda/envs/rice-monitoring
+      - CONDA_HOME=/opt/conda/envs/rice-monitoring/etc/OpenCL/vendors
+      # Ensure HOME is set for .netrc location
+      - HOME=/root
+    command: ["/opt/conda/envs/rice-monitoring/bin/python", "worker.py", "--queue", "default"]
     volumes:
       - ./app:/app/app
       - ./data:/app/data
       - ./.env:/app/.env
+      # Mount .netrc for Sentinel data authentication
+      # Python's netrc module looks for .netrc in HOME directory (/root/.netrc)
+      - ./.netrc:/root/.netrc:ro
     networks:
       - rice-monitoring
     restart: unless-stopped
@@ -96,6 +104,8 @@ services:
       - ./app:/app/app
       - ./data:/app/data
       - ./.env:/app/.env
+      # Mount .netrc for Sentinel data authentication
+      - ./.netrc:/root/.netrc:ro
     networks:
       - rice-monitoring
     restart: unless-stopped
@@ -128,6 +138,8 @@ services:
       - ./app:/app/app
       - ./data:/app/data
       - ./.env:/app/.env
+      # Mount .netrc for Sentinel data authentication
+      - ./.netrc:/root/.netrc:ro
     networks:
       - rice-monitoring
     restart: unless-stopped
@@ -160,6 +172,8 @@ services:
       - ./app:/app/app
       - ./data:/app/data
       - ./.env:/app/.env
+      # Mount .netrc for Sentinel data authentication
+      - ./.netrc:/root/.netrc:ro
     networks:
       - rice-monitoring
     restart: unless-stopped
@@ -192,6 +206,8 @@ services:
       - ./app:/app/app
       - ./data:/app/data
       - ./.env:/app/.env
+      # Mount .netrc for Sentinel data authentication
+      - ./.netrc:/root/.netrc:ro
     networks:
       - rice-monitoring
     restart: unless-stopped

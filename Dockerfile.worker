@@ -1,6 +1,6 @@
 # RQ Worker Dockerfile
 # Builds a worker image for processing RQ jobs from Redis queues
-FROM --platform=linux/amd64 python:3.10-slim
+FROM --platform=linux/amd64 continuumio/miniconda3:latest
 
 # Set working directory
 WORKDIR /app
@@ -11,14 +11,12 @@ RUN apt-get update && apt-get install -y \
     g++ \
     ca-certificates \
     curl \
-    libgdal-dev \
-    gdal-bin \
-    libproj-dev \
-    proj-data \
-    proj-bin \
-    libgeos-dev \
     bash \
     && rm -rf /var/lib/apt/lists/*
+
+# Initialize conda
+RUN conda init bash
+SHELL ["/bin/bash", "-c"]
 
 # Prevent OpenCL init failures in containers (OpenCV T-API)
 # OpenCV-specific env vars: disable OpenCL runtime/device so it won't call clGetPlatformIDs
@@ -29,17 +27,38 @@ ENV OPENCV_OPENCL_DEVICE=disabled
 # Default: ENABLE_GPU=0 (OpenCL disabled, safe for containers without GPU)
 # Set ENABLE_GPU=1 in docker-compose.yaml or .env to enable GPU acceleration
 
-# Copy requirements first for better caching
-COPY requirements.txt .
+# Set HOME to /root (where .netrc will be mounted for Sentinel data authentication)
+ENV HOME=/root
 
-# Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+# Copy conda environment file
+COPY environment.yml .
+
+# Create conda environment and install packages
+RUN conda env create -f environment.yml && \
+    conda clean -afy && \
+    echo "conda activate rice-monitoring" >> ~/.bashrc
+
+# Make conda environment available in PATH
+ENV PATH="/opt/conda/envs/rice-monitoring/bin:$PATH"
+ENV CONDA_DEFAULT_ENV=rice-monitoring
+ENV CONDA_PREFIX="/opt/conda/envs/rice-monitoring"
+ENV CONDA_HOME="$CONDA_PREFIX/etc/OpenCL/vendors"
 
 # Copy application code
 COPY . .
 
+# Ensure .netrc is available in home directory
+# Create .netrc placeholder if it doesn't exist (will be overridden by docker-compose mount)
+RUN touch /root/.netrc && chmod 600 /root/.netrc || true
+
+# Verify .netrc location and permissions
+RUN echo "HOME directory: $HOME" && \
+    echo ".netrc location: $HOME/.netrc" && \
+    ls -la $HOME/.netrc 2>/dev/null || echo ".netrc will be mounted at runtime"
+
 # Default command (can be overridden in docker-compose)
-CMD ["python", "worker.py", "--queue", "default"]
+# Use conda environment's Python
+CMD ["/opt/conda/envs/rice-monitoring/bin/python", "worker.py", "--queue", "default"]
 
 
 

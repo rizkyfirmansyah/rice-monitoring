@@ -84,6 +84,14 @@ const ConfigManager = () => {
   const [geoserverPublishing, setGeoserverPublishing] = useState(false);
   const [geoserverUrl, setGeoserverUrl] = useState(null);
   const [geoserverLayers, setGeoserverLayers] = useState([]);
+  
+  // Individual step pipelines
+  const [step1Pipeline, setStep1Pipeline] = useState(null);
+  const [step2Pipeline, setStep2Pipeline] = useState(null);
+  const [step3Pipeline, setStep3Pipeline] = useState(null);
+  const [step1Loading, setStep1Loading] = useState(false);
+  const [step2Loading, setStep2Loading] = useState(false);
+  const [step3Loading, setStep3Loading] = useState(false);
 
   useEffect(() => {
     loadConfig();
@@ -306,6 +314,176 @@ const ConfigManager = () => {
     } catch (e) {
       // Non-fatal; show in console
       console.error('Failed to load inference outputs:', e);
+    }
+  };
+
+  const pollPipelineStatus = (pipelineId, setPipelineState, stepName) => {
+    if (!pipelineId) return;
+    
+    const pollInterval = setInterval(async () => {
+      try {
+        const apiUrl = API_BASE_URL || '';
+        const resp = await axios.get(`${apiUrl}/api/pipelines/${pipelineId}`, { timeout: 15000 });
+        const status = resp.data?.status;
+        
+        setPipelineState(resp.data);
+        
+        if (status === 'completed') {
+          clearInterval(pollInterval);
+          setMessage({ type: 'success', text: `${stepName} completed successfully!` });
+        } else if (status === 'failed') {
+          clearInterval(pollInterval);
+          setMessage({ type: 'error', text: `${stepName} failed: ${resp.data?.error_message || 'Unknown error'}` });
+        }
+      } catch (e) {
+        console.error(`Error polling ${stepName} status:`, e);
+      }
+    }, 5000);
+    
+    // Clear interval after 30 minutes
+    setTimeout(() => clearInterval(pollInterval), 1800000);
+  };
+
+  const runStep1 = async () => {
+    try {
+      setStep1Loading(true);
+      setMessage({ type: '', text: '' });
+      
+      const apiUrl = API_BASE_URL || '';
+      const defaultBounds = [[114.431628, -8.061622], [115.712436, -8.849259]];
+      const years = parseCsvInts(pipelineRequest.years) || [2024];
+      const months = parseCsvInts(pipelineRequest.months) || Array.from({length: 12}, (_, i) => i + 1);
+      
+      const body = {
+        name: "step1_sentinel_download",
+        steps: [
+          {
+            name: "sentinel_download",
+            type: "sentinel_download",
+            config: {
+              workdir: "sentinel_downloads",
+              bounds: defaultBounds,
+              years: years,
+              months: months,
+              collection: "s1",
+              search_method: "intersect",
+              overlap: 25.0,
+              option: pipelineRequest.sentinel_option || 'fetch',
+            }
+          }
+        ]
+      };
+      
+      const resp = await axios.post(`${apiUrl}/api/pipelines`, body, { timeout: 60000 });
+      setStep1Pipeline(resp.data);
+      setMessage({ type: 'success', text: `Step 1 (Sentinel Download) started (Pipeline ID: ${resp.data?.id})` });
+      
+      // Poll for completion
+      pollPipelineStatus(resp.data?.id, setStep1Pipeline, 'Step 1 (Sentinel Download)');
+      
+    } catch (e) {
+      const errorMsg = e.response
+        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        : e.message;
+      setMessage({ type: 'error', text: `Failed to start Step 1: ${errorMsg}` });
+      console.error('runStep1 error:', e);
+    } finally {
+      setStep1Loading(false);
+    }
+  };
+
+  const runStep2 = async () => {
+    try {
+      setStep2Loading(true);
+      setMessage({ type: '', text: '' });
+      
+      const apiUrl = API_BASE_URL || '';
+      const years = parseCsvInts(pipelineRequest.years) || [2024];
+      const rs_year = years[0];
+      
+      const body = {
+        name: "step2_rs_preprocessing",
+        steps: [
+          {
+            name: "rs_preprocessing",
+            type: "rs_preprocessing",
+            config: {
+              workdir: "data",
+              year: rs_year,
+              sensor: pipelineRequest.sensor || 'sentinel30',
+              frequency: Number(pipelineRequest.frequency || 30),
+              overlap: false,
+              index: pipelineRequest.index || 'NDVI',
+              steps: ["mosaic", "indices", "merge", "count_valid"],
+              outdir: "merged_L30_S30",
+            }
+          }
+        ]
+      };
+      
+      const resp = await axios.post(`${apiUrl}/api/pipelines`, body, { timeout: 60000 });
+      setStep2Pipeline(resp.data);
+      setMessage({ type: 'success', text: `Step 2 (RS Preprocessing) started (Pipeline ID: ${resp.data?.id})` });
+      
+      // Poll for completion
+      pollPipelineStatus(resp.data?.id, setStep2Pipeline, 'Step 2 (RS Preprocessing)');
+      
+    } catch (e) {
+      const errorMsg = e.response
+        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        : e.message;
+      setMessage({ type: 'error', text: `Failed to start Step 2: ${errorMsg}` });
+      console.error('runStep2 error:', e);
+    } finally {
+      setStep2Loading(false);
+    }
+  };
+
+  const runStep3 = async () => {
+    try {
+      setStep3Loading(true);
+      setMessage({ type: '', text: '' });
+      
+      const apiUrl = API_BASE_URL || '';
+      const aoi = pipelineRequest.aoi && pipelineRequest.aoi.length > 0 
+        ? (Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi[0] : pipelineRequest.aoi)
+        : 'Tabanan';
+      
+      const inference_steps = [
+        {"name": "timeseries", "type": "timeseries", "config": {"index": 0, "aoi": aoi}},
+        {"name": "inference", "type": "inference", "config": {"index": 0, "aoi": aoi}},
+        {"name": "merge", "type": "merge", "config": {"args": []}},
+      ];
+      
+      const body = {
+        name: "step3_rice_inference",
+        steps: [
+          {
+            name: "rice_inference",
+            type: "rice_inference",
+            config: {
+              steps: inference_steps,
+              env: {}
+            }
+          }
+        ]
+      };
+      
+      const resp = await axios.post(`${apiUrl}/api/pipelines`, body, { timeout: 60000 });
+      setStep3Pipeline(resp.data);
+      setMessage({ type: 'success', text: `Step 3 (Rice Inference) started (Pipeline ID: ${resp.data?.id})` });
+      
+      // Poll for completion
+      pollPipelineStatus(resp.data?.id, setStep3Pipeline, 'Step 3 (Rice Inference)');
+      
+    } catch (e) {
+      const errorMsg = e.response
+        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        : e.message;
+      setMessage({ type: 'error', text: `Failed to start Step 3: ${errorMsg}` });
+      console.error('runStep3 error:', e);
+    } finally {
+      setStep3Loading(false);
     }
   };
 
@@ -546,6 +724,16 @@ const ConfigManager = () => {
     return { status, results, steps, currentStep, currentName, riceInferenceCompleted };
   }, [pipeline]);
 
+  // Check individual step completion status
+  const step1Completed = step1Pipeline?.status === 'completed';
+  const step2Completed = step2Pipeline?.status === 'completed';
+  const step3Completed = step3Pipeline?.status === 'completed';
+  
+  // For sequential steps: step2 requires step1, step3 requires step2, geoserver requires step3
+  const step2Enabled = step1Completed;
+  const step3Enabled = step2Completed;
+  const geoserverEnabled = step3Completed;
+
   if (loading) {
     return (
       <div className="loading-container">
@@ -755,18 +943,99 @@ const ConfigManager = () => {
                   >
                     Refresh Outputs
                   </button>
-                  <button
-                    onClick={publishToGeoServer}
-                    className="btn btn-primary"
-                    disabled={geoserverPublishing || !pipelineSummary?.riceInferenceCompleted}
-                    title={!pipelineSummary?.riceInferenceCompleted ? 'Complete rice_inference step first' : 'Publish inference results to GeoServer'}
-                    style={{
-                      opacity: pipelineSummary?.riceInferenceCompleted ? 1 : 0.5,
-                      cursor: pipelineSummary?.riceInferenceCompleted ? 'pointer' : 'not-allowed'
-                    }}
-                  >
-                    {geoserverPublishing ? 'Publishing...' : 'Publish to GeoServer'}
-                  </button>
+                </div>
+
+                <div className="pipeline-steps-sequential">
+                  <div className="pipeline-subtitle" style={{ marginTop: '0', marginBottom: '0.75rem' }}>
+                    Sequential Pipeline Steps
+                  </div>
+                  <div className="sequential-steps-container">
+                    <div className="sequential-step">
+                      <div className="step-header">
+                        <span className="step-number">1</span>
+                        <span className="step-name">Sentinel Download</span>
+                        {step1Pipeline && (
+                          <span className={`step-status status-${step1Pipeline.status?.toLowerCase() || 'pending'}`}>
+                            {step1Pipeline.status || 'pending'}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        onClick={runStep1}
+                        className="btn btn-primary btn-step"
+                        disabled={step1Loading || step1Completed}
+                      >
+                        {step1Loading ? 'Running...' : step1Completed ? '✓ Completed' : 'Run Step 1'}
+                      </button>
+                    </div>
+
+                    <div className="sequential-step">
+                      <div className="step-header">
+                        <span className="step-number">2</span>
+                        <span className="step-name">RS Preprocessing</span>
+                        {step2Pipeline && (
+                          <span className={`step-status status-${step2Pipeline.status?.toLowerCase() || 'pending'}`}>
+                            {step2Pipeline.status || 'pending'}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        onClick={runStep2}
+                        className="btn btn-primary btn-step"
+                        disabled={step2Loading || !step2Enabled || step2Completed}
+                        title={!step2Enabled ? 'Complete Step 1 first' : 'Run RS preprocessing'}
+                        style={{
+                          opacity: step2Enabled ? 1 : 0.5,
+                          cursor: step2Enabled ? 'pointer' : 'not-allowed'
+                        }}
+                      >
+                        {step2Loading ? 'Running...' : step2Completed ? '✓ Completed' : 'Run Step 2'}
+                      </button>
+                    </div>
+
+                    <div className="sequential-step">
+                      <div className="step-header">
+                        <span className="step-number">3</span>
+                        <span className="step-name">Rice Inference</span>
+                        {step3Pipeline && (
+                          <span className={`step-status status-${step3Pipeline.status?.toLowerCase() || 'pending'}`}>
+                            {step3Pipeline.status || 'pending'}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        onClick={runStep3}
+                        className="btn btn-primary btn-step"
+                        disabled={step3Loading || !step3Enabled || step3Completed}
+                        title={!step3Enabled ? 'Complete Step 2 first' : 'Run rice inference'}
+                        style={{
+                          opacity: step3Enabled ? 1 : 0.5,
+                          cursor: step3Enabled ? 'pointer' : 'not-allowed'
+                        }}
+                      >
+                        {step3Loading ? 'Running...' : step3Completed ? '✓ Completed' : 'Run Step 3'}
+                      </button>
+                    </div>
+
+                    <div className="sequential-step">
+                      <div className="step-header">
+                        <span className="step-number">4</span>
+                        <span className="step-name">Publish to GeoServer</span>
+                      </div>
+                      <button
+                        onClick={publishToGeoServer}
+                        className="btn btn-primary btn-step"
+                        disabled={geoserverPublishing || !geoserverEnabled}
+                        title={!geoserverEnabled ? 'Complete Step 3 first' : 'Publish inference results to GeoServer'}
+                        style={{
+                          opacity: geoserverEnabled ? 1 : 0.5,
+                          cursor: geoserverEnabled ? 'pointer' : 'not-allowed'
+                        }}
+                      >
+                        {geoserverPublishing ? 'Publishing...' : 'Publish to GeoServer'}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
 

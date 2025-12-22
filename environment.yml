@@ -1,0 +1,63 @@
+name: rice-monitoring
+channels:
+  - conda-forge
+  - geostack
+channel_priority: flexible
+dependencies:
+  - python>=3.10,<3.11
+  # Core scientific computing
+  - numpy>=2.2.0,<2.3.0
+  - scipy>=1.15.0,<1.16.0
+  - pandas>=2.2.0,<2.3.0
+  # Geospatial libraries
+  - rasterio>=1.4.0,<1.5.0
+  - geopandas>=1.1.0,<1.2.0
+  - gdal>=3.10.0,<3.11.0
+  - pyproj>=3.7.0,<3.8.0
+  - shapely>=2.1.0,<2.2.0
+  # Click constraint for rasterio compatibility (rasterio requires !=8.2.*)
+  - click>=8.0.0,!=8.2.*,<9.0.0
+  - pyarrow>=22.0.0,<23.0.0
+  # Machine Learning
+  - scikit-learn>=1.4.0,<1.5.0
+  - joblib>=1.4.0,<1.5.0
+  - xgboost>=2.0.0,<2.1.0
+  - scikit-image>=0.25.0,<0.26.0
+  # GeoStack
+  - geostack>=0.4.8
+  - pocl-cpu>=6.0
+  # Configuration and utilities
+  - python-dotenv>=1.2.0
+  - loguru>=0.7.0
+  - netcdf4>=1.7.0,<1.8.0
+  - libnetcdf==4.9.2
+  - earthaccess==0.12.0
+  - pystac-client==0.8.6
+  - odc-stac==0.4.0
+  - paramiko==3.5.1
+  - siphon==0.10.0
+  - fsspec==2025.5.1
+  - pyyaml==6.0.2
+  - pip
+  - pip:
+    # Web Framework
+    - Flask>=3.0.0,<=3.1.2
+    - fastapi>=0.104.1,<=0.124.4
+    - uvicorn>=0.24.0,<=0.40.0
+    - pydantic>=2.5.0
+    - pydantic-settings>=2.1.0
+    # HTTP clients
+    - httpx>=0.25.1
+    - aiohttp>=3.12.6
+    - requests>=2.32.3
+    # Database
+    - sqlalchemy>=2.0.23
+    - psycopg2-binary>=2.9.9
+    - alembic>=1.12.1
+    # Utilities
+    - tqdm>=4.67.1
+    - xsdata>=25.4
+    # Job Queue (pip-only packages)
+    - redis<=6.4.0
+    - rq>=2.6.1
+    - rq-dashboard>=0.8.6

@@ -143,6 +143,28 @@ class PipelineOrchestrator:
                     yaml.dump(config, f)
                     config_path = f.name
                 
+                # Verify .netrc authentication file exists
+                netrc_path = Path.home() / ".netrc"
+                if not netrc_path.exists():
+                    loguru_logger.warning(f".netrc file not found at {netrc_path}. Sentinel downloads may fail without authentication.")
+                    loguru_logger.warning("Ensure .netrc is mounted in Docker container at /root/.netrc")
+                else:
+                    # Verify .netrc can be read and contains required hosts
+                    try:
+                        from netrc import netrc
+                        rc_file = netrc()
+                        required_hosts = ["catalogue.copernicus.gov.au", "urs.earthdata.nasa.gov"]
+                        missing_hosts = []
+                        for host in required_hosts:
+                            if host not in rc_file.hosts:
+                                missing_hosts.append(host)
+                        if missing_hosts:
+                            loguru_logger.warning(f".netrc missing entries for: {missing_hosts}")
+                        else:
+                            loguru_logger.info(".netrc authentication file verified - contains required hosts")
+                    except Exception as e:
+                        loguru_logger.warning(f"Could not verify .netrc file: {e}")
+                
                 # Execute
                 std_logger.info(f"Starting Sentinel download job {job.id}")
                 std_logger.info(f"Config: {config}")
@@ -150,10 +172,37 @@ class PipelineOrchestrator:
                 # Run the job
                 sentinel_job(config=config_path, option=config.get("option", "fetch"))
                 
+                # Verify all images have been downloaded before marking as completed
+                loguru_logger.info("Verifying downloaded images...")
+                verification_result = self._verify_sentinel_downloads(config, workdir, loguru_logger)
+                
+                # Only mark as completed if verification passes and we have processed files
+                if not verification_result["success"]:
+                    error_msg = verification_result.get("error", "Verification failed")
+                    loguru_logger.error(f"Download verification failed: {error_msg}")
+                    loguru_logger.error(f"Verification details: {verification_result.get('summary', 'N/A')}")
+                    
+                    # If strict mode (no files at all), fail the job
+                    if verification_result.get("strict", False):
+                        raise Exception(f"Download verification failed: {error_msg}. Details: {verification_result.get('summary', 'N/A')}")
+                    else:
+                        # Some files missing but we have some - log warning but continue
+                        loguru_logger.warning(f"Some files may be missing, but proceeding with available files")
+                
+                # Double-check: Only mark as completed if we have processed files
+                processed_count = verification_result.get("processed_count", 0)
+                if processed_count == 0:
+                    raise Exception("No processed images found. Cannot proceed to next step. Please check download logs.")
+                
                 job.status = JobStatus.COMPLETED
                 job.completed_at = datetime.utcnow()
-                job.job_metadata = {"config_file": config_path}
-                std_logger.info(f"Completed Sentinel download job {job.id}")
+                job.job_metadata = {
+                    "config_file": config_path,
+                    "verification": verification_result
+                }
+                loguru_logger.info(f"Completed Sentinel download job {job.id}")
+                loguru_logger.info(f"Verification passed: {verification_result.get('summary', 'N/A')}")
+                loguru_logger.info(f"Processed files count: {processed_count}")
                 
             finally:
                 os.chdir(original_cwd)
@@ -174,6 +223,155 @@ class PipelineOrchestrator:
                 print(f"Failed Sentinel download job {job.id}: {e}")
         finally:
             self.db_session.commit()
+    
+    def _verify_sentinel_downloads(self, config: Dict[str, Any], workdir: str, logger) -> Dict[str, Any]:
+        """
+        Verify that all expected Sentinel images have been downloaded and processed.
+        
+        Args:
+            config: Sentinel download configuration
+            workdir: Working directory where downloads are stored
+            logger: Logger instance
+            
+        Returns:
+            Dictionary with verification results:
+            {
+                "success": bool,
+                "summary": str,
+                "expected_count": int,
+                "downloaded_count": int,
+                "processed_count": int,
+                "missing_files": List[str],
+                "error": str (if failed)
+            }
+        """
+        try:
+            years = config.get("YEARS") or config.get("years") or []
+            months = config.get("MONTHS") or config.get("months") or []
+            collection = config.get("COLLECTION") or config.get("collection", "s1")
+            
+            workdir_path = Path(workdir)
+            total_expected = 0
+            total_downloaded = 0
+            total_processed = 0
+            missing_files = []
+            
+            # Check job summary files to get expected counts
+            for year in years:
+                job_summary_file = workdir_path / f"job_summary_{year}.csv"
+                expected_for_year = 0
+                downloaded_for_year = 0
+                processed_for_year = 0
+                
+                if job_summary_file.exists():
+                    import pandas as pd
+                    try:
+                        df = pd.read_csv(job_summary_file)
+                        expected_for_year = len(df)
+                        total_expected += expected_for_year
+                        
+                        # Count downloaded files (check for .zip or .tif files)
+                        for _, row in df.iterrows():
+                            filename = row.get("filename", "")
+                            if not filename:
+                                continue
+                            
+                            # Check for processed .tif file
+                            tif_filename = filename.replace(".zip", ".tif")
+                            year_dir = workdir_path / str(year)
+                            
+                            if (year_dir / tif_filename).exists():
+                                processed_for_year += 1
+                                total_processed += 1
+                            elif (year_dir / filename).exists():
+                                downloaded_for_year += 1
+                                total_downloaded += 1
+                            else:
+                                missing_files.append(f"{year}/{filename}")
+                    except Exception as e:
+                        logger.warning(f"Error reading job_summary_{year}.csv: {e}")
+                
+                # Also check directory directly for .tif files
+                year_dir = workdir_path / str(year)
+                if year_dir.exists():
+                    tif_files = list(year_dir.glob("*.tif"))
+                    processed_count = len(tif_files)
+                    if processed_count > processed_for_year:
+                        processed_for_year = processed_count
+                        total_processed = max(total_processed, processed_for_year)
+                
+                logger.info(f"Year {year}: Expected={expected_for_year}, Downloaded={downloaded_for_year}, Processed={processed_for_year}")
+            
+            # Re-count processed files directly from directories (most reliable)
+            # This ensures we have accurate count regardless of job_summary file
+            total_processed = 0
+            for year in years:
+                year_dir = workdir_path / str(year)
+                if year_dir.exists():
+                    tif_files = list(year_dir.glob("*.tif"))
+                    total_processed += len(tif_files)
+                    logger.info(f"Year {year} directory: Found {len(tif_files)} .tif files")
+            
+            # Determine success criteria
+            # STRICT: Only mark as completed if processed files exist
+            success = True
+            summary_parts = []
+            
+            if total_processed == 0:
+                # No processed files found - this is a failure
+                success = False
+                summary_parts.append("No processed images (.tif files) found in output directory")
+                result = {
+                    "success": False,
+                    "summary": "; ".join(summary_parts),
+                    "expected_count": total_expected,
+                    "downloaded_count": total_downloaded,
+                    "processed_count": 0,
+                    "missing_files": missing_files[:10],
+                    "error": "No processed images found in output directory",
+                    "strict": True  # Fail the job - no files at all
+                }
+                return result
+            
+            # We have some processed files
+            if total_expected > 0:
+                # We have expected count from job summary
+                if total_processed < total_expected:
+                    # Some files missing, but we have some - warn but don't fail
+                    success = True  # Still mark as completed if we have files
+                    summary_parts.append(f"Processed {total_processed}/{total_expected} expected files")
+                    logger.warning(f"Some files may be missing: {total_processed}/{total_expected} processed")
+                else:
+                    summary_parts.append(f"All {total_processed} expected files processed")
+            else:
+                # No job summary, but we found files - that's good
+                summary_parts.append(f"Found {total_processed} processed files")
+            
+            summary = "; ".join(summary_parts) if summary_parts else f"Found {total_processed} processed files"
+            
+            result = {
+                "success": True,  # Always True if we have processed files
+                "summary": summary,
+                "expected_count": total_expected,
+                "downloaded_count": total_downloaded,
+                "processed_count": total_processed,
+                "missing_files": missing_files[:10] if missing_files else [],
+            }
+            
+            return result
+            
+        except Exception as e:
+            logger.error(f"Error during download verification: {e}", exc_info=True)
+            return {
+                "success": False,
+                "summary": f"Verification error: {str(e)}",
+                "error": str(e),
+                "expected_count": 0,
+                "downloaded_count": 0,
+                "processed_count": 0,
+                "missing_files": [],
+                "strict": False  # Don't fail job on verification error
+            }
     
     def execute_rice_training(self, job: Job, config: Dict[str, Any]):
         """Execute rice mapper training"""

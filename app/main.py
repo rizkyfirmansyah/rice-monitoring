@@ -357,8 +357,49 @@ def start_master_pipeline(
     # Sensible defaults (Bali bounds) if nothing provided
     default_bounds = [[114.431628, -8.061622], [115.712436, -8.849259]]
     bounds = req.bounds or default_bounds
-    years = req.years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
-    months = req.months or list(range(1, 13))
+    
+    # Calculate past 6 months if not explicitly provided
+    if req.months is None:
+        from datetime import datetime
+        
+        # Get current date
+        now = datetime.now()
+        current_year = now.year
+        current_month = now.month
+        
+        # Calculate past 6 months (including current month)
+        months_list = []
+        years_set = set()
+        
+        # Start from 6 months ago and go to current month
+        for i in range(6):
+            # Calculate month and year
+            month_offset = current_month - i
+            year = current_year
+            
+            # Handle year rollover
+            while month_offset <= 0:
+                month_offset += 12
+                year -= 1
+            
+            months_list.append(month_offset)
+            years_set.add(year)
+        
+        # Reverse to get chronological order (oldest to newest)
+        months_list.reverse()
+        
+        # Default to past 6 months
+        months = months_list
+        # Default years to span of past 6 months (could be current year and/or previous year)
+        if req.years is None:
+            years = sorted(list(years_set))
+        else:
+            years = req.years
+    else:
+        # Months explicitly provided - use them as-is
+        months = req.months
+        # Use provided years or default to current year from env
+        years = req.years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
 
     sentinel_workdir = req.sentinel_workdir or os.environ.get("WORKDIR_SENTINEL") or str(Path(settings.BALI_BASE_DIR) / "sentinel_downloads")
 
@@ -704,10 +745,7 @@ async def get_districts(
         
         # Determine shapefile path
         if shp_path is None:
-            # Default path relative to data directory
-            base_dir = Path(settings.DATA_BASE_DIR or "app/data")
-            shp_path = base_dir / "boundaries" / "administrative" / "district.shp"
-            
+            shp_path = Path("/app/data") / "boundaries" / "administrative" / "district.shp"
         else:
             shp_path = Path(shp_path)
         

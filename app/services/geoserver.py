@@ -191,6 +191,7 @@ class GeoServerClient:
         """Create a style (SLD) in GeoServer"""
         workspace_name = self.workspace
         
+        
         try:
             # Check if style exists
             try:

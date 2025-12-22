@@ -517,6 +517,89 @@
   word-break: break-all;
 }
 
+.pipeline-steps-sequential {
+  margin-top: 1.5rem;
+  padding: 1rem;
+  background: #f8f9fa;
+  border-radius: 6px;
+  border: 1px solid #e0e0e0;
+}
+
+.sequential-steps-container {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-top: 0.75rem;
+}
+
+.sequential-step {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  background: white;
+  border-radius: 6px;
+  border: 1px solid #ddd;
+}
+
+.step-header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-weight: 600;
+}
+
+.step-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  background: #4CAF50;
+  color: white;
+  border-radius: 50%;
+  font-size: 0.9rem;
+  font-weight: bold;
+}
+
+.step-name {
+  flex: 1;
+  color: #333;
+}
+
+.step-status {
+  font-size: 0.85em;
+  padding: 0.25rem 0.5rem;
+  border-radius: 4px;
+  font-weight: normal;
+}
+
+.step-status.status-completed {
+  background: #d4edda;
+  color: #155724;
+}
+
+.step-status.status-running {
+  background: #fff3cd;
+  color: #856404;
+}
+
+.step-status.status-failed {
+  background: #f8d7da;
+  color: #721c24;
+}
+
+.step-status.status-pending {
+  background: #e9ecef;
+  color: #6c757d;
+}
+
+.btn-step {
+  width: 100%;
+  padding: 0.6rem 1rem;
+  font-size: 0.95rem;
+}
+
 .group-count {
   font-size: 0.9rem;
   color: #666;

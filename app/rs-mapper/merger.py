@@ -126,7 +126,7 @@ def main():
 
     workdir = os.environ.get('workdir', '/app/data')
 
-    vectorFile = f"{workdir}/boundaries/administrative/district.shp"
+    vectorFile = f"/app/data/boundaries/administrative/district.shp"
 
     s30_files = get_sentinel_files(doy=args.doy,
                                    workdir=workdir,
