@@ -15,11 +15,13 @@ def configure_gdal_opencl():
     
     This must be called BEFORE importing GeoStack or GDAL libraries.
     """
+    # Ensure OpenCV OpenCL is disabled (prevents "Cannot initialise OpenCL" errors)
+    os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")
+    os.environ.setdefault("OPENCV_OPENCL_DEVICE", "disabled")
+    
     # Check if explicitly set via CPL_OPENCL environment variable
-    if "CPL_OPENCL" in os.environ:
-        # User has explicitly set it, respect that
-        if os.environ["CPL_OPENCL"].upper() == "NO":
-            os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+    if "CPL_OPENCL" in os.environ and os.environ["CPL_OPENCL"].upper() != "NO":
+        # User has explicitly enabled it (ENABLE_GPU=1), respect that
         return
     
     # Check ENABLE_GPU environment variable

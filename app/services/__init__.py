@@ -1,2 +1,1 @@
-"""Service modules"""
-
+"""Services module for external integrations"""

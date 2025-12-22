@@ -3,7 +3,7 @@ FROM --platform=linux/amd64 python:3.10-slim
 
 WORKDIR /app
 
-# Install system dependencies + OpenCL runtime (prevents clGetPlatformIDs failures)
+# Install system dependencies
 RUN apt-get update && apt-get install -y \
     gcc \
     g++ \
@@ -23,12 +23,6 @@ RUN apt-get update && apt-get install -y \
     proj-data \
     proj-bin \
     libgeos-dev \
-    \
-    # --- OpenCL: ICD loader + CPU fallback platform ---
-    ocl-icd-libopencl1 \
-    mesa-opencl-icd \
-    clinfo \
-    && mkdir -p /etc/OpenCL/vendors \
     && rm -rf /var/lib/apt/lists/*
 
 # -----------------------------------------------------------------------------
@@ -48,21 +42,21 @@ ENV SNAP_HOME="${SNAP_INSTALL_DIR}"
 ENV GPT_EXE="${SNAP_INSTALL_DIR}/bin/gpt"
 ENV PATH="${SNAP_INSTALL_DIR}/bin:${PATH}"
 
-# Prevent OpenCL init failures in containers (OpenCV T-API)
-# OpenCV-specific env vars: disable OpenCL runtime/device so it won't call clGetPlatformIDs
+# Prevent OpenCL init failures in containers
+# OpenCV-specific: disable OpenCL runtime/device so it won't call clGetPlatformIDs
 ENV OPENCV_OPENCL_RUNTIME=disabled
 ENV OPENCV_OPENCL_DEVICE=disabled
 
-# GDAL/GeoStack OpenCL configuration (handled at runtime via ENABLE_GPU)
-# Default: disabled to prevent clGetPlatformIDs errors without GPU access
+# GDAL/GeoStack: explicitly disable OpenCL to prevent clGetPlatformIDs errors
+# This is the default for containers without GPU access
 # Set ENABLE_GPU=1 in docker-compose.yaml or .env to enable GPU acceleration
-# The Python scripts will configure CPL_OPENCL based on ENABLE_GPU value
+ENV CPL_OPENCL=NO
+ENV GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR
+ENV OPENCL_DEVICE=OFF
+ENV OPENCL_DRIVER=OFF
 
-# (Optional) Make ICD discovery explicit (helps in some base images)
-ENV OPENCL_VENDOR_PATH=/etc/OpenCL/vendors
-
-# Optional: quick visibility check during build (won't fail build if no platform found)
-# RUN clinfo || true
+# Default ENABLE_GPU=0 (disabled) - can be overridden at runtime
+ENV ENABLE_GPU=0
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

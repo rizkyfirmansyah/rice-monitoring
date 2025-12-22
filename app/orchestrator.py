@@ -412,8 +412,14 @@ class PipelineOrchestrator:
                 raise FileNotFoundError(f"RS mapper path not found: {rs_path}")
             
             # CRITICAL: Disable OpenCL BEFORE adding to sys.path or importing anything
-            # This must happen before any GeoStack/GDAL imports to prevent OpenCL initialization errors
-            if "CPL_OPENCL" not in os.environ:
+            # This must happen before any GeoStack/GDAL/OpenCV imports to prevent OpenCL initialization errors
+            
+            # Always disable OpenCV OpenCL first (prevents "Cannot initialise OpenCL" errors)
+            os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")
+            os.environ.setdefault("OPENCV_OPENCL_DEVICE", "disabled")
+            
+            # Disable GDAL/GeoStack OpenCL unless explicitly enabled
+            if "CPL_OPENCL" not in os.environ or os.environ.get("CPL_OPENCL", "").upper() == "NO":
                 enable_gpu = os.environ.get("ENABLE_GPU", "0").upper() in ("1", "YES", "TRUE")
                 if not enable_gpu:
                     # Disable OpenCL to prevent initialization errors
@@ -431,7 +437,11 @@ class PipelineOrchestrator:
                 os.environ[key] = str(value)
             
             # Ensure OpenCL is still disabled after setting env vars (in case env vars override it)
-            if "CPL_OPENCL" not in os.environ or os.environ.get("CPL_OPENCL", "").upper() != "NO":
+            # Re-check and enforce OpenCV OpenCL disable
+            os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")
+            os.environ.setdefault("OPENCV_OPENCL_DEVICE", "disabled")
+            
+            if os.environ.get("CPL_OPENCL", "").upper() != "NO":
                 enable_gpu = os.environ.get("ENABLE_GPU", "0").upper() in ("1", "YES", "TRUE")
                 if not enable_gpu:
                     os.environ["CPL_OPENCL"] = "NO"
@@ -589,6 +599,84 @@ class PipelineOrchestrator:
         finally:
             self.db_session.commit()
     
+    def execute_geoserver_publish(self, job: Job, config: Dict[str, Any]):
+        """Execute GeoServer publishing step - convert inference TIFs to GeoServer layers"""
+        self._refresh_env()
+        job.status = JobStatus.RUNNING
+        job.started_at = datetime.utcnow()
+        self.db_session.commit()
+        
+        std_logger = None
+        loguru_logger = None
+        
+        try:
+            std_logger, loguru_logger = setup_logging(
+                self.db_session,
+                "geoserver_publish",
+                job.id,
+                settings.LOG_LEVEL
+            )
+            
+            loguru_logger.info(f"Starting GeoServer publish job {job.id}")
+            
+            # Get configuration
+            input_dir = config.get("input_dir", "results/inference")
+            output_format = config.get("output_format", "vector")  # "vector" or "raster"
+            output_dir = config.get("output_dir")
+            class_value = config.get("class_value", 1)  # 1 = rice, 0 = non-rice
+            pattern = config.get("pattern", "*_class_xgb.tif")
+            
+            # Resolve paths
+            base_dir = Path(settings.DATA_BASE_DIR or settings.BALI_BASE_DIR or "data")
+            input_path = base_dir / input_dir if not Path(input_dir).is_absolute() else Path(input_dir)
+            
+            if not input_path.exists():
+                raise FileNotFoundError(f"Input directory not found: {input_path}")
+            
+            output_path = None
+            if output_dir:
+                output_path = base_dir / output_dir if not Path(output_dir).is_absolute() else Path(output_dir)
+            
+            loguru_logger.info(f"Processing inference files from: {input_path}")
+            loguru_logger.info(f"Output format: {output_format}")
+            
+            # Import and run publish script
+            from app.services.publish_inference import process_inference_results
+            
+            results = process_inference_results(
+                input_dir=input_path,
+                output_format=output_format,
+                output_dir=output_path,
+                class_value=class_value,
+                pattern=pattern
+            )
+            
+            loguru_logger.info(f"Processing complete: {len(results['processed'])}/{results['total']} files processed")
+            
+            if results["failed"]:
+                loguru_logger.warning(f"Failed to process {len(results['failed'])} files: {results['failed']}")
+            
+            job.status = JobStatus.COMPLETED
+            job.completed_at = datetime.utcnow()
+            job.job_metadata = {
+                "total": results["total"],
+                "processed": len(results["processed"]),
+                "failed": len(results["failed"]),
+                "output_format": output_format
+            }
+            loguru_logger.info(f"Completed GeoServer publish job {job.id}")
+            
+        except Exception as e:
+            job.status = JobStatus.FAILED
+            job.error_message = str(e)
+            job.completed_at = datetime.utcnow()
+            if loguru_logger:
+                loguru_logger.error(f"Failed GeoServer publish job {job.id}: {e}")
+            else:
+                print(f"Failed GeoServer publish job {job.id}: {e}")
+        finally:
+            self.db_session.commit()
+    
     def execute_full_pipeline(self, pipeline_config: Dict[str, Any]) -> PipelineExecution:
         """Execute a full pipeline with multiple steps"""
         pipeline = PipelineExecution(
@@ -649,6 +737,15 @@ class PipelineOrchestrator:
                         "status": job.status.value,
                         "error": job.error_message
                     }
+                    
+                elif step_type == "geoserver_publish":
+                    job = self.create_job("geoserver_publish", step_config)
+                    self.execute_geoserver_publish(job, step_config)
+                    results[step_name] = {
+                        "job_id": job.id, 
+                        "status": job.status.value,
+                        "error": job.error_message
+                    }
                 else:
                     results[step_name] = {
                         "status": "skipped",
@@ -695,7 +792,7 @@ class PipelineOrchestrator:
 
                 # Pre-create job record so UI can follow logs immediately
                 job: Optional[Job] = None
-                if step_type in ("sentinel_download", "rs_preprocessing", "rice_training", "rice_inference"):
+                if step_type in ("sentinel_download", "rs_preprocessing", "rice_training", "rice_inference", "geoserver_publish"):
                     job = self.create_job(step_type, step_config)
                     results[step_name] = {"job_id": job.id, "status": job.status.value, "error": None}
                     pipeline.results = results
@@ -709,6 +806,8 @@ class PipelineOrchestrator:
                     self.execute_rice_training(job, step_config)  # type: ignore[arg-type]
                 elif step_type == "rice_inference":
                     self.execute_rice_inference(job, step_config)  # type: ignore[arg-type]
+                elif step_type == "geoserver_publish":
+                    self.execute_geoserver_publish(job, step_config)  # type: ignore[arg-type]
                 else:
                     results[step_name] = {"status": "skipped", "error": f"Unknown step type: {step_type}"}
                     pipeline.results = results

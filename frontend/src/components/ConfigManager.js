@@ -81,6 +81,9 @@ const ConfigManager = () => {
   const [inferenceOutputs, setInferenceOutputs] = useState({ exists: false, base_dir: '', items: [] });
   const [districts, setDistricts] = useState([]);
   const [districtsLoading, setDistrictsLoading] = useState(false);
+  const [geoserverPublishing, setGeoserverPublishing] = useState(false);
+  const [geoserverUrl, setGeoserverUrl] = useState(null);
+  const [geoserverLayers, setGeoserverLayers] = useState([]);
 
   useEffect(() => {
     loadConfig();
@@ -306,6 +309,105 @@ const ConfigManager = () => {
     }
   };
 
+  const publishToGeoServer = async () => {
+    try {
+      setGeoserverPublishing(true);
+      setMessage({ type: '', text: '' });
+      
+      const apiUrl = API_BASE_URL || '';
+      
+      // Get GeoServer URL from config
+      const geoserverUrl = variables.GEOSERVER_URL || 'http://geoserver:8080/geoserver';
+      const workspace = variables.GEOSERVER_WORKSPACE || 'rice_monitoring';
+      
+      // Create a pipeline step to publish to GeoServer
+      const body = {
+        name: "publish_to_geoserver",
+        steps: [
+          {
+            name: "geoserver_publish",
+            type: "geoserver_publish",
+            config: {
+              input_dir: "results/inference",
+              output_format: "vector",
+              output_dir: "results/inference/vectors",
+              class_value: 1,
+              pattern: "*_class_xgb.tif"
+            }
+          }
+        ]
+      };
+      
+      const resp = await axios.post(`${apiUrl}/api/pipelines`, body, { timeout: 60000 });
+      
+      // Construct GeoServer URLs
+      const baseUrl = geoserverUrl.replace(/\/$/, '');
+      const wmsUrl = `${baseUrl}/${workspace}/wms`;
+      const wfsUrl = `${baseUrl}/${workspace}/wfs`;
+      const restUrl = `${baseUrl}/rest/layers/${workspace}`;
+      
+      setGeoserverUrl({
+        base: baseUrl,
+        workspace: workspace,
+        wms: wmsUrl,
+        wfs: wfsUrl,
+        rest: restUrl
+      });
+      
+      setMessage({ 
+        type: 'success', 
+        text: `GeoServer publishing started (Pipeline ID: ${resp.data?.id}). Layers will be available at the URLs below once processing completes.` 
+      });
+      
+      // Poll for completion
+      const pipelineId = resp.data?.id;
+      if (pipelineId) {
+        const pollInterval = setInterval(async () => {
+          try {
+            const statusResp = await axios.get(`${apiUrl}/api/pipelines/${pipelineId}`, { timeout: 15000 });
+            const status = statusResp.data?.status;
+            
+            if (status === 'completed') {
+              clearInterval(pollInterval);
+              setMessage({ 
+                type: 'success', 
+                text: 'GeoServer publishing completed! Layers are now available.' 
+              });
+              
+              // Try to get list of published layers
+              try {
+                // This would require a new API endpoint to list GeoServer layers
+                // For now, we'll just show the base URLs
+              } catch (e) {
+                console.error('Failed to fetch layer list:', e);
+              }
+            } else if (status === 'failed') {
+              clearInterval(pollInterval);
+              setMessage({ 
+                type: 'error', 
+                text: `GeoServer publishing failed: ${statusResp.data?.error_message || 'Unknown error'}` 
+              });
+            }
+          } catch (e) {
+            console.error('Error polling pipeline status:', e);
+          }
+        }, 5000);
+        
+        // Clear interval after 5 minutes
+        setTimeout(() => clearInterval(pollInterval), 300000);
+      }
+      
+    } catch (e) {
+      const errorMsg = e.response
+        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        : e.message;
+      setMessage({ type: 'error', text: `Failed to publish to GeoServer: ${errorMsg}` });
+      console.error('publishToGeoServer error:', e);
+    } finally {
+      setGeoserverPublishing(false);
+    }
+  };
+
   const fetchJobLogs = async (jobId) => {
     try {
       const apiUrl = API_BASE_URL || '';
@@ -435,7 +537,13 @@ const ConfigManager = () => {
     const steps = Array.isArray(pipeline.steps) ? pipeline.steps : [];
     const currentStep = Number.isFinite(pipeline.current_step) ? pipeline.current_step : 0;
     const currentName = steps[currentStep]?.name || null;
-    return { status, results, steps, currentStep, currentName };
+    
+    // Check if rice_inference step is completed
+    const riceInferenceStep = steps.find(s => s.name === 'rice_inference' || s.type === 'rice_inference');
+    const riceInferenceResult = riceInferenceStep ? results[riceInferenceStep.name] : null;
+    const riceInferenceCompleted = riceInferenceResult?.status === 'completed';
+    
+    return { status, results, steps, currentStep, currentName, riceInferenceCompleted };
   }, [pipeline]);
 
   if (loading) {
@@ -647,6 +755,18 @@ const ConfigManager = () => {
                   >
                     Refresh Outputs
                   </button>
+                  <button
+                    onClick={publishToGeoServer}
+                    className="btn btn-primary"
+                    disabled={geoserverPublishing || !pipelineSummary?.riceInferenceCompleted}
+                    title={!pipelineSummary?.riceInferenceCompleted ? 'Complete rice_inference step first' : 'Publish inference results to GeoServer'}
+                    style={{
+                      opacity: pipelineSummary?.riceInferenceCompleted ? 1 : 0.5,
+                      cursor: pipelineSummary?.riceInferenceCompleted ? 'pointer' : 'not-allowed'
+                    }}
+                  >
+                    {geoserverPublishing ? 'Publishing...' : 'Publish to GeoServer'}
+                  </button>
                 </div>
               </div>
 
@@ -717,6 +837,46 @@ const ConfigManager = () => {
                     <div className="pipeline-hint">No inference outputs found yet.</div>
                   )}
                 </div>
+
+                {geoserverUrl && (
+                  <div className="pipeline-geoserver">
+                    <div className="pipeline-subtitle">GeoServer REST Service URLs</div>
+                    <div className="geoserver-urls">
+                      <div className="geoserver-url-item">
+                        <strong>Base URL:</strong>{' '}
+                        <a href={geoserverUrl.base} target="_blank" rel="noopener noreferrer">
+                          {geoserverUrl.base}
+                        </a>
+                      </div>
+                      <div className="geoserver-url-item">
+                        <strong>Workspace:</strong> {geoserverUrl.workspace}
+                      </div>
+                      <div className="geoserver-url-item">
+                        <strong>WMS Service:</strong>{' '}
+                        <a href={geoserverUrl.wms} target="_blank" rel="noopener noreferrer">
+                          {geoserverUrl.wms}
+                        </a>
+                      </div>
+                      <div className="geoserver-url-item">
+                        <strong>WFS Service:</strong>{' '}
+                        <a href={geoserverUrl.wfs} target="_blank" rel="noopener noreferrer">
+                          {geoserverUrl.wfs}
+                        </a>
+                      </div>
+                      <div className="geoserver-url-item">
+                        <strong>REST API:</strong>{' '}
+                        <a href={geoserverUrl.rest} target="_blank" rel="noopener noreferrer">
+                          {geoserverUrl.rest}
+                        </a>
+                      </div>
+                      <div className="geoserver-url-hint">
+                        <small>
+                          Example layer URL: {geoserverUrl.base}/{geoserverUrl.workspace}/wms?service=WMS&version=1.1.0&request=GetMap&layers={geoserverUrl.workspace}:Gianyar&...
+                        </small>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

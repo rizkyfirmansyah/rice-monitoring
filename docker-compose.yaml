@@ -100,10 +100,12 @@ services:
       # GPU/OpenCL configuration
       # Set ENABLE_GPU=1 to enable GPU acceleration (requires NVIDIA Docker runtime and GPU access)
       # Set ENABLE_GPU=0 or leave unset to disable (safe default, prevents clGetPlatformIDs errors)
-      # The Python scripts will automatically configure CPL_OPENCL based on this value
       - ENABLE_GPU=${ENABLE_GPU:-0}
-      # CPL_OPENCL is now configured automatically by Python scripts based on ENABLE_GPU
-      # You can still override it explicitly if needed: CPL_OPENCL=NO or CPL_OPENCL=YES
+      # OpenCL disabled by default (set in Dockerfile) - override only if ENABLE_GPU=1
+      - CPL_OPENCL=${CPL_OPENCL:-NO}
+      - GDAL_DISABLE_READDIR_ON_OPEN=${GDAL_DISABLE_READDIR_ON_OPEN:-EMPTY_DIR}
+      - OPENCL_DEVICE=${OPENCL_DEVICE:-OFF}
+      - OPENCL_DRIVER=${OPENCL_DRIVER:-OFF}
       # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
       - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
       - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
