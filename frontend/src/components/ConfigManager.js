@@ -74,7 +74,7 @@ const ConfigManager = () => {
     sensor: 'sentinel30',
     frequency: 30,
     index: 'NDVI',
-    collection: 's1', // Collection type: s1, s2, HLSS30, HLSL30, etc.
+    collection: ['s1'], // Collection type: s1, s2, HLSS30, HLSL30, etc. (array for multiselect)
     time_bounds: null // For HLS collections: [startDate, endDate]
   });
   const [pipelineId, setPipelineId] = useState(null);
@@ -426,7 +426,12 @@ const ConfigManager = () => {
       
       const apiUrl = API_BASE_URL || '';
       const defaultBounds = [[114.431628, -8.061622], [115.712436, -8.849259]];
-      const collection = pipelineRequest.collection || 's1';
+      // Handle collection as array (multiselect) or single value (backward compatibility)
+      const collections = Array.isArray(pipelineRequest.collection) 
+        ? (pipelineRequest.collection.length > 0 ? pipelineRequest.collection : ['s1'])
+        : [pipelineRequest.collection || 's1'];
+      // For Step 1, we'll process the first collection (can be extended to handle multiple)
+      const collection = collections[0];
       const isHLS = ['HLSS30', 'HLSL30', 'ECO_L2T_STARS'].includes(collection.toUpperCase());
 
       // Prefer absolute workdirs inside containers to avoid cwd resolution issues.
@@ -462,7 +467,7 @@ const ConfigManager = () => {
               config: {
                 workdir: sentinelWorkdir,
                 bounds: defaultBounds,
-                collection: collection,
+                collection: collections.length === 1 ? collections[0] : collections,
                 TIME_BOUNDS: timeBounds,
                 OUTDIR: `${sentinelWorkdir}/hls/${years[0]}`,
                 // Also provide years/months for fallback
@@ -488,7 +493,7 @@ const ConfigManager = () => {
                 bounds: defaultBounds,
                 years: years,
                 months: months,
-                collection: collection,
+                collection: collections.length === 1 ? collections[0] : collections,
                 search_method: "intersect",
                 overlap: 25.0,
                 option: pipelineRequest.sentinel_option || 'fetch',
@@ -746,7 +751,9 @@ const ConfigManager = () => {
         sensor: pipelineRequest.sensor || 'sentinel30',
         frequency: Number(pipelineRequest.frequency || 30),
         index: pipelineRequest.index || 'NDVI',
-        collection: pipelineRequest.collection || 's1',
+        collection: Array.isArray(pipelineRequest.collection) 
+          ? (pipelineRequest.collection.length > 0 ? pipelineRequest.collection : ['s1'])
+          : [pipelineRequest.collection || 's1'],
       };
 
       const resp = await axios.post(`${apiUrl}/api/pipelines/master`, body, { timeout: 30000 });
@@ -998,15 +1005,23 @@ const ConfigManager = () => {
                 <div className="pipeline-control-row">
                   <label className="pipeline-label">Collection</label>
                   <Select
-                    value={{ value: pipelineRequest.collection, label: 
-                      pipelineRequest.collection === 's1' ? 'Sentinel-1 (S1)' :
-                      pipelineRequest.collection === 's2' ? 'Sentinel-2 (S2)' :
-                      pipelineRequest.collection === 'HLSS30' ? 'HLS Sentinel-30 (HLSS30)' :
-                      pipelineRequest.collection === 'HLSL30' ? 'HLS Landsat-30 (HLSL30)' :
-                      pipelineRequest.collection === 'ECO_L2T_STARS' ? 'ECOSTRESS (ECO_L2T_STARS)' :
-                      'Sentinel-1 (S1)'
+                    isMulti
+                    value={Array.isArray(pipelineRequest.collection) 
+                      ? pipelineRequest.collection.map(c => ({
+                          value: c,
+                          label: c === 's1' ? 'Sentinel-1 (S1)' :
+                                 c === 's2' ? 'Sentinel-2 (S2)' :
+                                 c === 'HLSS30' ? 'HLS Sentinel-30 (HLSS30)' :
+                                 c === 'HLSL30' ? 'HLS Landsat-30 (HLSL30)' :
+                                 c === 'ECO_L2T_STARS' ? 'ECOSTRESS (ECO_L2T_STARS)' :
+                                 c
+                        }))
+                      : [{ value: pipelineRequest.collection || 's1', label: 'Sentinel-1 (S1)' }]
+                    }
+                    onChange={(selectedOptions) => {
+                      const values = selectedOptions ? selectedOptions.map(opt => opt.value) : ['s1'];
+                      setPipelineRequest(prev => ({ ...prev, collection: values }));
                     }}
-                    onChange={(option) => setPipelineRequest(prev => ({ ...prev, collection: option.value }))}
                     options={[
                       { value: 's1', label: 'Sentinel-1 (S1)' },
                       { value: 's2', label: 'Sentinel-2 (S2)' },
@@ -1027,7 +1042,8 @@ const ConfigManager = () => {
                       }),
                     }}
                   />
-                  {['HLSS30', 'HLSL30', 'ECO_L2T_STARS'].includes(pipelineRequest.collection?.toUpperCase()) && (
+                  {Array.isArray(pipelineRequest.collection) && 
+                   pipelineRequest.collection.some(c => ['HLSS30', 'HLSL30', 'ECO_L2T_STARS'].includes(c?.toUpperCase())) && (
                     <div style={{ fontSize: '0.85em', color: '#666', marginTop: '4px' }}>
                       HLS collections use TIME_BOUNDS (derived from Years/Months if not specified)
                     </div>
@@ -1035,11 +1051,39 @@ const ConfigManager = () => {
                 </div>
                 <div className="pipeline-control-row">
                   <label className="pipeline-label">Years</label>
-                  <input
+                  <Select
+                    value={(() => {
+                      const yearsArray = parseCsvInts(pipelineRequest.years) || [];
+                      const currentYear = new Date().getFullYear();
+                      const firstYear = yearsArray.find(y => y >= 2017 && y <= currentYear);
+                      return firstYear ? { value: String(firstYear), label: String(firstYear) } : null;
+                    })()}
+                    onChange={(selectedOption) => {
+                      const yearValue = selectedOption ? selectedOption.value : '';
+                      setPipelineRequest(prev => ({ ...prev, years: yearValue }));
+                    }}
+                    options={(() => {
+                      const currentYear = new Date().getFullYear();
+                      const years = [];
+                      for (let year = currentYear; year >= 2017; year--) {
+                        years.push({ value: String(year), label: String(year) });
+                      }
+                      return years;
+                    })()}
                     className="pipeline-input"
-                    value={pipelineRequest.years}
-                    placeholder="e.g. 2024,2025 (optional)"
-                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, years: e.target.value }))}
+                    classNamePrefix="select"
+                    placeholder="Select year (optional)"
+                    isClearable
+                    styles={{
+                      control: (base) => ({
+                        ...base,
+                        minHeight: '38px',
+                      }),
+                      menu: (base) => ({
+                        ...base,
+                        zIndex: 9999,
+                      }),
+                    }}
                   />
                 </div>
                 <div className="pipeline-control-row">
