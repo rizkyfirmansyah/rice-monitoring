@@ -91,7 +91,6 @@ services:
       - GEOSERVER_WORKSPACE=${GEOSERVER_WORKSPACE:-rice_monitoring}
       - GEOSERVER_STORE_NAME=${GEOSERVER_STORE_NAME:-inference_store}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
-      - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - GEOSTACK_SRC=${GEOSTACK_SRC:-}
       - GEOSTACK_PATH=${GEOSTACK_PATH:-}
       # ESA SNAP (GPT) executable path (inside the container)
