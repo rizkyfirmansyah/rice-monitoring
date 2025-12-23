@@ -266,10 +266,7 @@
 }
 
 .pipeline-panel {
-  display: grid;
-  grid-template-columns: 360px 1fr;
-  gap: 1rem;
-  align-items: start;
+  display: block;
 }
 
 .pipeline-controls {
@@ -611,19 +608,54 @@
   list-style: none;
   padding: 0;
   margin: 0.5rem 0 0 0;
-  display: grid;
-  gap: 0.4rem;
+  display: block;
 }
 
 .pipeline-output-item {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.75rem;
   padding: 0.4rem 0.5rem;
   border: 1px solid #e0e0e0;
   border-radius: 6px;
   background: #fafafa;
   font-size: 0.9rem;
+  margin-bottom: 0.4rem;
+}
+
+.pipeline-output-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  align-items: center;
+  user-select: none;
+  transition: background-color 0.2s;
+}
+
+.pipeline-output-header:hover {
+  background: #f0f0f0;
+  border-radius: 4px;
+  padding: 0.2rem 0.3rem;
+  margin: -0.2rem -0.3rem;
+}
+
+.pipeline-output-details {
+  padding: 0.5rem;
+  background: #f8f9fa;
+  border-left: 3px solid #667eea;
+  border-radius: 4px;
+  margin-top: 0.5rem;
+}
+
+.pipeline-output-path {
+  padding: 0.75rem;
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+  background: #f8f9fa;
+  transition: background-color 0.2s, border-color 0.2s;
+  margin-bottom: 1rem;
+}
+
+.pipeline-output-path:hover {
+  background: #f0f0f0;
+  border-color: #667eea;
 }
 
 .pipeline-output-name {

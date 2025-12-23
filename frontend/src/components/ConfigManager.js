@@ -95,6 +95,17 @@ const ConfigManager = () => {
   const [step1Loading, setStep1Loading] = useState(false);
   const [step2Loading, setStep2Loading] = useState(false);
   const [step3Loading, setStep3Loading] = useState(false);
+  
+  // Job ID selection for steps 2 and 3
+  const [availableStep1JobIds, setAvailableStep1JobIds] = useState([]);
+  const [availableStep2JobIds, setAvailableStep2JobIds] = useState([]);
+  const [selectedStep1JobId, setSelectedStep1JobId] = useState(null);
+  const [selectedStep2JobId, setSelectedStep2JobId] = useState(null);
+  
+  // Toggle state for pipeline output items
+  const [expandedOutputItems, setExpandedOutputItems] = useState(new Set());
+  // Toggle state for pipeline outputs section
+  const [isOutputsExpanded, setIsOutputsExpanded] = useState(false);
 
   useEffect(() => {
     loadConfig();
@@ -349,12 +360,79 @@ const ConfigManager = () => {
           (p.steps && Array.isArray(p.steps) && p.steps.some(s => s.type === 'rice_inference'))
         );
         
+        // Extract job IDs from completed Step 1 pipelines
+        const completedStep1Pipelines = step1Pipelines
+          .filter(p => p.status?.toLowerCase() === 'completed')
+          .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+        
+        const step1JobIds = [];
+        completedStep1Pipelines.forEach(p => {
+          // Extract job IDs from pipeline results
+          if (p.results) {
+            Object.entries(p.results).forEach(([stepName, result]) => {
+              if (result.job_id) {
+                step1JobIds.push({
+                  value: result.job_id,
+                  label: `Job ${result.job_id} - ${stepName} (Pipeline ${p.id}, ${new Date(p.created_at).toLocaleDateString()})`
+                });
+              }
+            });
+          }
+          // Also add pipeline ID as an option (most recent first)
+          if (p.id && !step1JobIds.some(j => j.value === `pipeline_${p.id}`)) {
+            step1JobIds.push({
+              value: `pipeline_${p.id}`,
+              label: `Pipeline ${p.id} - All jobs (${new Date(p.created_at).toLocaleDateString()})`
+            });
+          }
+        });
+        // Remove duplicates based on value
+        const uniqueStep1JobIds = step1JobIds.filter((job, index, self) =>
+          index === self.findIndex(j => j.value === job.value)
+        );
+        setAvailableStep1JobIds(uniqueStep1JobIds);
+        
+        // Extract job IDs from completed Step 2 pipelines
+        const completedStep2Pipelines = step2Pipelines
+          .filter(p => p.status?.toLowerCase() === 'completed')
+          .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+        
+        const step2JobIds = [];
+        completedStep2Pipelines.forEach(p => {
+          if (p.results) {
+            Object.entries(p.results).forEach(([stepName, result]) => {
+              if (result.job_id) {
+                step2JobIds.push({
+                  value: result.job_id,
+                  label: `Job ${result.job_id} - ${stepName} (Pipeline ${p.id}, ${new Date(p.created_at).toLocaleDateString()})`
+                });
+              }
+            });
+          }
+          // Also add pipeline ID as an option (most recent first)
+          if (p.id && !step2JobIds.some(j => j.value === `pipeline_${p.id}`)) {
+            step2JobIds.push({
+              value: `pipeline_${p.id}`,
+              label: `Pipeline ${p.id} - All jobs (${new Date(p.created_at).toLocaleDateString()})`
+            });
+          }
+        });
+        // Remove duplicates based on value
+        const uniqueStep2JobIds = step2JobIds.filter((job, index, self) =>
+          index === self.findIndex(j => j.value === job.value)
+        );
+        setAvailableStep2JobIds(uniqueStep2JobIds);
+        
         // Update with most recent pipeline for each step (if exists)
         if (step1Pipelines.length > 0) {
           const latestStep1 = step1Pipelines.sort((a, b) => 
             new Date(b.created_at) - new Date(a.created_at)
           )[0];
           setStep1Pipeline(latestStep1);
+          // Auto-select latest completed Step 1 job ID if available
+          if (step1JobIds.length > 0 && !selectedStep1JobId) {
+            setSelectedStep1JobId(step1JobIds[0].value);
+          }
           // Restart polling if this step is running
           if (latestStep1.status?.toLowerCase() === 'running' && latestStep1.id) {
             pollPipelineStatus(latestStep1.id, setStep1Pipeline, 'Step 1');
@@ -366,6 +444,10 @@ const ConfigManager = () => {
             new Date(b.created_at) - new Date(a.created_at)
           )[0];
           setStep2Pipeline(latestStep2);
+          // Auto-select latest completed Step 2 job ID if available
+          if (step2JobIds.length > 0 && !selectedStep2JobId) {
+            setSelectedStep2JobId(step2JobIds[0].value);
+          }
           // Restart polling if this step is running
           if (latestStep2.status?.toLowerCase() === 'running' && latestStep2.id) {
             pollPipelineStatus(latestStep2.id, setStep2Pipeline, 'Step 2');
@@ -527,6 +609,13 @@ const ConfigManager = () => {
       setStep2Loading(true);
       setMessage({ type: '', text: '' });
       
+      // Check if job ID selection is required and provided
+      if (availableStep1JobIds.length > 0 && !selectedStep1JobId) {
+        setMessage({ type: 'error', text: 'Please select a Step 1 job ID to proceed' });
+        setStep2Loading(false);
+        return;
+      }
+      
       const apiUrl = API_BASE_URL || '';
       const years = parseCsvInts(pipelineRequest.years) || [2024];
       const rs_year = years[0];
@@ -546,6 +635,12 @@ const ConfigManager = () => {
               index: pipelineRequest.index || 'NDVI',
               steps: ["mosaic", "indices", "merge", "count_valid"],
               outdir: "merged_L30_S30",
+              // Add reference to Step 1 job ID (if selected)
+              ...(selectedStep1JobId && {
+                step1_job_id: selectedStep1JobId.startsWith('pipeline_') 
+                  ? selectedStep1JobId.replace('pipeline_', '')
+                  : selectedStep1JobId
+              }),
             }
           }
         ]
@@ -574,6 +669,13 @@ const ConfigManager = () => {
       setStep3Loading(true);
       setMessage({ type: '', text: '' });
       
+      // Check if job ID selection is required and provided
+      if (availableStep2JobIds.length > 0 && !selectedStep2JobId) {
+        setMessage({ type: 'error', text: 'Please select a Step 2 job ID to proceed' });
+        setStep3Loading(false);
+        return;
+      }
+      
       const apiUrl = API_BASE_URL || '';
       const aoi = pipelineRequest.aoi && pipelineRequest.aoi.length > 0 
         ? (Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi[0] : pipelineRequest.aoi)
@@ -593,7 +695,13 @@ const ConfigManager = () => {
             type: "rice_inference",
             config: {
               steps: inference_steps,
-              env: {}
+              env: {},
+              // Add reference to Step 2 job ID (if selected)
+              ...(selectedStep2JobId && {
+                step2_job_id: selectedStep2JobId.startsWith('pipeline_') 
+                  ? selectedStep2JobId.replace('pipeline_', '')
+                  : selectedStep2JobId
+              }),
             }
           }
         ]
@@ -973,6 +1081,116 @@ const ConfigManager = () => {
               <span className="group-count">(download → preprocess → ML)</span>
             </h3>
 
+              <div className="pipeline-status">
+                <div className="pipeline-status-row">
+                  <div className="pipeline-status-section">
+                    <div className="pipeline-status-title">Active Pipelines</div>
+                    {pipelineId && (
+                      <div className="pipeline-status-item">
+                        <strong>Master Pipeline</strong>: ID {pipelineId} - 
+                        <span className={`status-badge status-${(pipelineSummary?.status || 'pending').toLowerCase()}`}>
+                          {pipelineSummary?.status || 'pending'}
+                        </span>
+                      </div>
+                    )}
+                    {step1Pipeline?.id && (
+                      <div className="pipeline-status-item">
+                        <strong>Step 1 (Sentinel Download)</strong>: ID {step1Pipeline.id} - 
+                        <span className={`status-badge status-${(step1Pipeline.status || 'pending').toLowerCase()}`}>
+                          {step1Pipeline.status || 'pending'}
+                        </span>
+                      </div>
+                    )}
+                    {step2Pipeline?.id && (
+                      <div className="pipeline-status-item">
+                        <strong>Step 2 (RS Preprocessing)</strong>: ID {step2Pipeline.id} - 
+                        <span className={`status-badge status-${(step2Pipeline.status || 'pending').toLowerCase()}`}>
+                          {step2Pipeline.status || 'pending'}
+                        </span>
+                      </div>
+                    )}
+                    {step3Pipeline?.id && (
+                      <div className="pipeline-status-item">
+                        <strong>Step 3 (Rice Inference)</strong>: ID {step3Pipeline.id} - 
+                        <span className={`status-badge status-${(step3Pipeline.status || 'pending').toLowerCase()}`}>
+                          {step3Pipeline.status || 'pending'}
+                        </span>
+                      </div>
+                    )}
+                    {!pipelineId && !step1Pipeline?.id && !step2Pipeline?.id && !step3Pipeline?.id && (
+                      <div className="pipeline-status-item pipeline-hint">
+                        No active pipelines. Start a pipeline to see status here.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Pipeline hint and outputs moved below pipeline-status */}
+              {!pipelineSummary?.steps?.length && (
+                <div className="pipeline-hint">
+                  Start a pipeline to see step status and logs here.
+                </div>
+              )}
+
+              <div className="pipeline-outputs">
+                <div className="pipeline-subtitle">Inference outputs</div>
+                <div 
+                  className="pipeline-output-path"
+                  onClick={() => setIsOutputsExpanded(!isOutputsExpanded)}
+                  style={{ cursor: 'pointer', userSelect: 'none' }}
+                >
+                  <span style={{ marginRight: '0.5rem', fontSize: '0.9rem' }}>{isOutputsExpanded ? '▼' : '▶'}</span>
+                  <strong>Path:</strong> {inferenceOutputs?.base_dir || '-'}
+                  {inferenceOutputs?.exists && (
+                    <span style={{ marginLeft: '0.5rem', fontSize: '0.85rem', color: '#666' }}>
+                      ({inferenceOutputs.items?.length || 0} items)
+                    </span>
+                  )}
+                  {isOutputsExpanded && inferenceOutputs?.exists && (
+                    <ul className="pipeline-outputs-list" style={{ marginTop: '0.75rem' }}>
+                      {(inferenceOutputs.items || []).slice(0, 200).map((it) => {
+                        const isExpanded = expandedOutputItems.has(it.path);
+                        return (
+                          <li key={it.path} className="pipeline-output-item">
+                            <div 
+                              className="pipeline-output-header"
+                              onClick={(e) => {
+                                e.stopPropagation(); // Prevent triggering parent toggle
+                                const newExpanded = new Set(expandedOutputItems);
+                                if (isExpanded) {
+                                  newExpanded.delete(it.path);
+                                } else {
+                                  newExpanded.add(it.path);
+                                }
+                                setExpandedOutputItems(newExpanded);
+                              }}
+                              style={{ cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}
+                            >
+                              <span className="pipeline-output-name">
+                                <span style={{ marginRight: '0.5rem', fontSize: '0.8rem' }}>{isExpanded ? '▼' : '▶'}</span>
+                                {it.is_dir ? 'DIR' : 'FILE'}: {it.path}
+                              </span>
+                              {!it.is_dir && (
+                                <span className="pipeline-output-size">{Math.round((it.size_bytes || 0) / 1024)} KB</span>
+                              )}
+                            </div>
+                            {isExpanded && (
+                              <div className="pipeline-output-details" style={{ marginTop: '0.5rem', paddingLeft: '1.5rem', fontSize: '0.85rem', color: '#666' }}>
+                                {it.is_dir ? 'Directory contents' : `File size: ${Math.round((it.size_bytes || 0) / 1024)} KB`}
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {isOutputsExpanded && !inferenceOutputs?.exists && (
+                    <div className="pipeline-hint" style={{ marginTop: '0.75rem' }}>No inference outputs found yet.</div>
+                  )}
+                </div>
+              </div>
+
             <div className="pipeline-panel">
               <div className="pipeline-controls">
                 <div className="pipeline-control-row">
@@ -1214,14 +1432,45 @@ const ConfigManager = () => {
                           </span>
                         )}
                       </div>
+                      {availableStep1JobIds.length > 0 ? (
+                        <div style={{ marginBottom: '0.75rem' }}>
+                          <label style={{ fontSize: '0.85rem', fontWeight: 500, display: 'block', marginBottom: '0.25rem' }}>
+                            Select Step 1 Job ID ({availableStep1JobIds.length} available):
+                          </label>
+                          <Select
+                            value={availableStep1JobIds.find(opt => opt.value === selectedStep1JobId) || null}
+                            onChange={(option) => setSelectedStep1JobId(option ? option.value : null)}
+                            options={availableStep1JobIds}
+                            className="pipeline-input"
+                            classNamePrefix="select"
+                            placeholder="Select a Step 1 job ID"
+                            isClearable
+                            styles={{
+                              control: (base) => ({
+                                ...base,
+                                minHeight: '32px',
+                                fontSize: '0.9rem',
+                              }),
+                              menu: (base) => ({
+                                ...base,
+                                zIndex: 9999,
+                              }),
+                            }}
+                          />
+                        </div>
+                      ) : step1Completed && (
+                        <div style={{ fontSize: '0.85rem', color: '#666', marginBottom: '0.75rem', fontStyle: 'italic' }}>
+                          No completed Step 1 jobs found. Click "Refresh Outputs" to load available job IDs.
+                        </div>
+                      )}
                       <button
                         onClick={runStep2}
                         className="btn btn-primary btn-step"
-                        disabled={isAnyStepRunning || !step2Enabled}
-                        title={isAnyStepRunning ? 'Another step is running' : !step2Enabled ? 'Complete Step 1 first or refresh outputs' : step2Completed ? 'Click to re-run Step 2' : 'Run RS preprocessing'}
+                        disabled={isAnyStepRunning || !step2Enabled || (availableStep1JobIds.length > 0 && !selectedStep1JobId)}
+                        title={isAnyStepRunning ? 'Another step is running' : !step2Enabled ? 'Complete Step 1 first or refresh outputs' : (availableStep1JobIds.length > 0 && !selectedStep1JobId) ? 'Please select a Step 1 job ID' : step2Completed ? 'Click to re-run Step 2' : 'Run RS preprocessing'}
                         style={{
-                          opacity: (step2Enabled && !isAnyStepRunning) ? 1 : 0.5,
-                          cursor: (step2Enabled && !isAnyStepRunning) ? 'pointer' : 'not-allowed'
+                          opacity: (step2Enabled && !isAnyStepRunning && (availableStep1JobIds.length === 0 || selectedStep1JobId)) ? 1 : 0.5,
+                          cursor: (step2Enabled && !isAnyStepRunning && (availableStep1JobIds.length === 0 || selectedStep1JobId)) ? 'pointer' : 'not-allowed'
                         }}
                       >
                         {step2Loading ? 'Running...' : step2Completed ? '✓ Completed (Re-run)' : 'Run Step 2'}
@@ -1238,14 +1487,45 @@ const ConfigManager = () => {
                           </span>
                         )}
                       </div>
+                      {availableStep2JobIds.length > 0 ? (
+                        <div style={{ marginBottom: '0.75rem' }}>
+                          <label style={{ fontSize: '0.85rem', fontWeight: 500, display: 'block', marginBottom: '0.25rem' }}>
+                            Select Step 2 Job ID ({availableStep2JobIds.length} available):
+                          </label>
+                          <Select
+                            value={availableStep2JobIds.find(opt => opt.value === selectedStep2JobId) || null}
+                            onChange={(option) => setSelectedStep2JobId(option ? option.value : null)}
+                            options={availableStep2JobIds}
+                            className="pipeline-input"
+                            classNamePrefix="select"
+                            placeholder="Select a Step 2 job ID"
+                            isClearable
+                            styles={{
+                              control: (base) => ({
+                                ...base,
+                                minHeight: '32px',
+                                fontSize: '0.9rem',
+                              }),
+                              menu: (base) => ({
+                                ...base,
+                                zIndex: 9999,
+                              }),
+                            }}
+                          />
+                        </div>
+                      ) : step2Completed && (
+                        <div style={{ fontSize: '0.85rem', color: '#666', marginBottom: '0.75rem', fontStyle: 'italic' }}>
+                          No completed Step 2 jobs found. Click "Refresh Outputs" to load available job IDs.
+                        </div>
+                      )}
                       <button
                         onClick={runStep3}
                         className="btn btn-primary btn-step"
-                        disabled={isAnyStepRunning || !step3Enabled}
-                        title={isAnyStepRunning ? 'Another step is running' : !step3Enabled ? 'Complete Step 2 first or refresh outputs' : step3Completed ? 'Click to re-run Step 3' : 'Run rice inference'}
+                        disabled={isAnyStepRunning || !step3Enabled || (availableStep2JobIds.length > 0 && !selectedStep2JobId)}
+                        title={isAnyStepRunning ? 'Another step is running' : !step3Enabled ? 'Complete Step 2 first or refresh outputs' : (availableStep2JobIds.length > 0 && !selectedStep2JobId) ? 'Please select a Step 2 job ID' : step3Completed ? 'Click to re-run Step 3' : 'Run rice inference'}
                         style={{
-                          opacity: (step3Enabled && !isAnyStepRunning) ? 1 : 0.5,
-                          cursor: (step3Enabled && !isAnyStepRunning) ? 'pointer' : 'not-allowed'
+                          opacity: (step3Enabled && !isAnyStepRunning && (availableStep2JobIds.length === 0 || selectedStep2JobId)) ? 1 : 0.5,
+                          cursor: (step3Enabled && !isAnyStepRunning && (availableStep2JobIds.length === 0 || selectedStep2JobId)) ? 'pointer' : 'not-allowed'
                         }}
                       >
                         {step3Loading ? 'Running...' : step3Completed ? '✓ Completed (Re-run)' : 'Run Step 3'}
@@ -1274,59 +1554,16 @@ const ConfigManager = () => {
                 </div>
               </div>
 
-              <div className="pipeline-status">
-                <div className="pipeline-status-row">
-                  <div className="pipeline-status-section">
-                    <div className="pipeline-status-title">Active Pipelines</div>
-                    {pipelineId && (
-                      <div className="pipeline-status-item">
-                        <strong>Master Pipeline</strong>: ID {pipelineId} - 
-                        <span className={`status-badge status-${(pipelineSummary?.status || 'pending').toLowerCase()}`}>
-                          {pipelineSummary?.status || 'pending'}
-                        </span>
-                      </div>
-                    )}
-                    {step1Pipeline?.id && (
-                      <div className="pipeline-status-item">
-                        <strong>Step 1 (Sentinel Download)</strong>: ID {step1Pipeline.id} - 
-                        <span className={`status-badge status-${(step1Pipeline.status || 'pending').toLowerCase()}`}>
-                          {step1Pipeline.status || 'pending'}
-                        </span>
-                      </div>
-                    )}
-                    {step2Pipeline?.id && (
-                      <div className="pipeline-status-item">
-                        <strong>Step 2 (RS Preprocessing)</strong>: ID {step2Pipeline.id} - 
-                        <span className={`status-badge status-${(step2Pipeline.status || 'pending').toLowerCase()}`}>
-                          {step2Pipeline.status || 'pending'}
-                        </span>
-                      </div>
-                    )}
-                    {step3Pipeline?.id && (
-                      <div className="pipeline-status-item">
-                        <strong>Step 3 (Rice Inference)</strong>: ID {step3Pipeline.id} - 
-                        <span className={`status-badge status-${(step3Pipeline.status || 'pending').toLowerCase()}`}>
-                          {step3Pipeline.status || 'pending'}
-                        </span>
-                      </div>
-                    )}
-                    {!pipelineId && !step1Pipeline?.id && !step2Pipeline?.id && !step3Pipeline?.id && (
-                      <div className="pipeline-status-item pipeline-hint">
-                        No active pipelines. Start a pipeline to see status here.
-                      </div>
-                    )}
-                  </div>
+              {pipeline?.error_message && (
+                <div className="pipeline-error">
+                  <strong>Error:</strong> {pipeline.error_message}
                 </div>
-                {pipeline?.error_message && (
-                  <div className="pipeline-error">
-                    <strong>Error:</strong> {pipeline.error_message}
-                  </div>
-                )}
+              )}
 
-                {pipelineSummary?.steps?.length ? (
-                  <div className="pipeline-steps">
-                    <div className="pipeline-subtitle">Steps</div>
-                    <ul className="pipeline-steps-list">
+              {pipelineSummary?.steps?.length ? (
+                <div className="pipeline-steps">
+                  <div className="pipeline-subtitle">Steps</div>
+                  <ul className="pipeline-steps-list">
                       {pipelineSummary.steps.map((s, idx) => {
                         const r = pipelineSummary.results?.[s.name] || {};
                         const jid = r.job_id;
@@ -1353,73 +1590,47 @@ const ConfigManager = () => {
                       })}
                     </ul>
                   </div>
-                ) : (
-                  <div className="pipeline-hint">
-                    Start a pipeline to see step status and logs here.
-                  </div>
-                )}
+                ) : null}
 
-                <div className="pipeline-outputs">
-                  <div className="pipeline-subtitle">Inference outputs</div>
-                  <div className="pipeline-output-path">
-                    <strong>Path:</strong> {inferenceOutputs?.base_dir || '-'}
-                  </div>
-                  {inferenceOutputs?.exists ? (
-                    <ul className="pipeline-outputs-list">
-                      {(inferenceOutputs.items || []).slice(0, 200).map((it) => (
-                        <li key={it.path} className="pipeline-output-item">
-                          <span className="pipeline-output-name">{it.is_dir ? 'DIR' : 'FILE'}: {it.path}</span>
-                          {!it.is_dir && (
-                            <span className="pipeline-output-size">{Math.round((it.size_bytes || 0) / 1024)} KB</span>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <div className="pipeline-hint">No inference outputs found yet.</div>
-                  )}
-                </div>
-
-                {geoserverUrl && (
-                  <div className="pipeline-geoserver">
-                    <div className="pipeline-subtitle">GeoServer REST Service URLs</div>
-                    <div className="geoserver-urls">
-                      <div className="geoserver-url-item">
-                        <strong>Base URL:</strong>{' '}
-                        <a href={geoserverUrl.base} target="_blank" rel="noopener noreferrer">
-                          {geoserverUrl.base}
-                        </a>
-                      </div>
-                      <div className="geoserver-url-item">
-                        <strong>Workspace:</strong> {geoserverUrl.workspace}
-                      </div>
-                      <div className="geoserver-url-item">
-                        <strong>WMS Service:</strong>{' '}
-                        <a href={geoserverUrl.wms} target="_blank" rel="noopener noreferrer">
-                          {geoserverUrl.wms}
-                        </a>
-                      </div>
-                      <div className="geoserver-url-item">
-                        <strong>WFS Service:</strong>{' '}
-                        <a href={geoserverUrl.wfs} target="_blank" rel="noopener noreferrer">
-                          {geoserverUrl.wfs}
-                        </a>
-                      </div>
-                      <div className="geoserver-url-item">
-                        <strong>REST API:</strong>{' '}
-                        <a href={geoserverUrl.rest} target="_blank" rel="noopener noreferrer">
-                          {geoserverUrl.rest}
-                        </a>
-                      </div>
-                      <div className="geoserver-url-hint">
-                        <small>
-                          Example layer URL: {geoserverUrl.base}/{geoserverUrl.workspace}/wms?service=WMS&version=1.1.0&request=GetMap&layers={geoserverUrl.workspace}:Gianyar&...
-                        </small>
-                      </div>
+              {geoserverUrl && (
+                <div className="pipeline-geoserver">
+                  <div className="pipeline-subtitle">GeoServer REST Service URLs</div>
+                  <div className="geoserver-urls">
+                    <div className="geoserver-url-item">
+                      <strong>Base URL:</strong>{' '}
+                      <a href={geoserverUrl.base} target="_blank" rel="noopener noreferrer">
+                        {geoserverUrl.base}
+                      </a>
+                    </div>
+                    <div className="geoserver-url-item">
+                      <strong>Workspace:</strong> {geoserverUrl.workspace}
+                    </div>
+                    <div className="geoserver-url-item">
+                      <strong>WMS Service:</strong>{' '}
+                      <a href={geoserverUrl.wms} target="_blank" rel="noopener noreferrer">
+                        {geoserverUrl.wms}
+                      </a>
+                    </div>
+                    <div className="geoserver-url-item">
+                      <strong>WFS Service:</strong>{' '}
+                      <a href={geoserverUrl.wfs} target="_blank" rel="noopener noreferrer">
+                        {geoserverUrl.wfs}
+                      </a>
+                    </div>
+                    <div className="geoserver-url-item">
+                      <strong>REST API:</strong>{' '}
+                      <a href={geoserverUrl.rest} target="_blank" rel="noopener noreferrer">
+                        {geoserverUrl.rest}
+                      </a>
+                    </div>
+                    <div className="geoserver-url-hint">
+                      <small>
+                        Example layer URL: {geoserverUrl.base}/{geoserverUrl.workspace}/wms?service=WMS&version=1.1.0&request=GetMap&layers={geoserverUrl.workspace}:Gianyar&...
+                      </small>
                     </div>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           </div>
 
