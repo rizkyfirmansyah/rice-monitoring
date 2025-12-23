@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import Select from 'react-select';
 import './ConfigManager.css';
@@ -95,6 +95,7 @@ const ConfigManager = () => {
   const [step1Loading, setStep1Loading] = useState(false);
   const [step2Loading, setStep2Loading] = useState(false);
   const [step3Loading, setStep3Loading] = useState(false);
+  const aoiAutoSaveTimerRef = useRef(null);
   
   // Job ID selection for steps 2 and 3
   const [availableStep1JobIds, setAvailableStep1JobIds] = useState([]);
@@ -221,6 +222,54 @@ const ConfigManager = () => {
       ...prev,
       [key]: value
     }));
+  };
+
+  // Match rice-mapper slug behavior: remove spaces in each AOI name and join by '-'
+  const slugifyAoiNames = (names) =>
+    (Array.isArray(names) ? names : String(names || '').split(','))
+      .map(s => String(s).trim().replace(/\s+/g, ''))
+      .filter(Boolean)
+      .join('-');
+
+  const applyAoiPlaceholders = (cfg, aoiSlug) => {
+    // Replace legacy placeholders in all string values so .env becomes concrete immediately.
+    // We support both <AOI_SLUG> and <AOI> (treat <AOI> as the slug as well).
+    const out = { ...cfg };
+    Object.keys(out).forEach((k) => {
+      const v = out[k];
+      if (typeof v === 'string' && v) {
+        out[k] = v
+          .replaceAll('<AOI_SLUG>', aoiSlug)
+          .replaceAll('<AOI>', aoiSlug);
+      }
+    });
+    return out;
+  };
+
+  const autoSaveConfig = async (nextEditing, reason = 'Configuration updated') => {
+    // Debounced save to avoid spamming the API while user clicks around.
+    if (aoiAutoSaveTimerRef.current) clearTimeout(aoiAutoSaveTimerRef.current);
+    aoiAutoSaveTimerRef.current = setTimeout(async () => {
+      try {
+        const apiUrl = API_BASE_URL || '';
+        const resp = await axios.post(`${apiUrl}/api/config`, nextEditing, {
+          timeout: 10000,
+          headers: { 'Content-Type': 'application/json' }
+        });
+        setVariables(resp.data.variables || nextEditing);
+        setEditing(resp.data.variables || nextEditing);
+        setMessage({ type: 'success', text: resp.data.message || reason });
+        setTimeout(() => setMessage({ type: '', text: '' }), 2000);
+      } catch (error) {
+        const errorMsg = error.response
+          ? `Server error: ${error.response.status} - ${error.response.data?.detail || error.message}`
+          : error.code === 'ECONNABORTED'
+          ? 'Request timeout. Please try again.'
+          : `Network error: ${error.message}. Make sure the API server is running.`;
+        setMessage({ type: 'error', text: `Auto-save failed: ${errorMsg}` });
+        console.error('Auto-save error:', error);
+      }
+    }, 400);
   };
 
   const handleSave = async () => {
@@ -1307,6 +1356,19 @@ const ConfigManager = () => {
                     onChange={(selected) => {
                       const values = selected ? selected.map(option => option.value) : [];
                       setPipelineRequest(prev => ({ ...prev, aoi: values }));
+
+                      // Apply immediately: update .env via API (no need to click Save).
+                      const aoiSlug = slugifyAoiNames(values);
+                      const next = applyAoiPlaceholders(
+                        {
+                          ...editing,
+                          BALI_AOI_NAMES: values.join(', '),
+                          AOI_SLUG: aoiSlug,
+                        },
+                        aoiSlug
+                      );
+                      setEditing(next);
+                      autoSaveConfig(next, `AOI updated: ${values.join(', ')} (AOI_SLUG=${aoiSlug})`);
                     }}
                     placeholder={districtsLoading ? "Loading districts..." : districts.length === 0 ? "No districts found" : "Select districts..."}
                     className="pipeline-input"
