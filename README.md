@@ -133,9 +133,9 @@ GEOSERVER_STORE_NAME=inference_store
 
 #### Data Directories
 ```env
-BALI_BASE_DIR=data
-BALI_BASE_DIR=data
-WORKDIR_SENTINEL=/app
+DATA_BASE_DIR=/app/data
+BALI_BASE_DIR=/app/data
+WORKDIR_SENTINEL=/app/data/sentinel_downloads
 ```
 
 ### Web-Based Configuration Manager

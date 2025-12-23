@@ -315,15 +315,25 @@ const ConfigManager = () => {
       const resp = await axios.get(`${apiUrl}/api/results/inference`, { timeout: 15000 });
       setInferenceOutputs(resp.data || { exists: false, base_dir: '', items: [] });
       
-      // Also refresh pipeline statuses for sequential steps to enable buttons
+      // Also refresh pipeline statuses for master pipeline and sequential steps
       try {
-        // Fetch latest pipelines for each step
+        // Fetch latest pipelines
         const pipelinesResp = await axios.get(`${apiUrl}/api/pipelines`, { 
           timeout: 15000,
           params: { limit: 50 } // Get recent pipelines
         });
         
         const pipelines = Array.isArray(pipelinesResp.data) ? pipelinesResp.data : [];
+        
+        // Refresh master pipeline if pipelineId exists
+        if (pipelineId) {
+          try {
+            const masterResp = await axios.get(`${apiUrl}/api/pipelines/${pipelineId}`, { timeout: 15000 });
+            setPipeline(masterResp.data);
+          } catch (e) {
+            console.error('Failed to refresh master pipeline:', e);
+          }
+        }
         
         // Find the most recent pipeline for each step
         const step1Pipelines = pipelines.filter(p => 
@@ -345,6 +355,10 @@ const ConfigManager = () => {
             new Date(b.created_at) - new Date(a.created_at)
           )[0];
           setStep1Pipeline(latestStep1);
+          // Restart polling if this step is running
+          if (latestStep1.status?.toLowerCase() === 'running' && latestStep1.id) {
+            pollPipelineStatus(latestStep1.id, setStep1Pipeline, 'Step 1');
+          }
         }
         
         if (step2Pipelines.length > 0) {
@@ -352,6 +366,10 @@ const ConfigManager = () => {
             new Date(b.created_at) - new Date(a.created_at)
           )[0];
           setStep2Pipeline(latestStep2);
+          // Restart polling if this step is running
+          if (latestStep2.status?.toLowerCase() === 'running' && latestStep2.id) {
+            pollPipelineStatus(latestStep2.id, setStep2Pipeline, 'Step 2');
+          }
         }
         
         if (step3Pipelines.length > 0) {
@@ -359,6 +377,10 @@ const ConfigManager = () => {
             new Date(b.created_at) - new Date(a.created_at)
           )[0];
           setStep3Pipeline(latestStep3);
+          // Restart polling if this step is running
+          if (latestStep3.status?.toLowerCase() === 'running' && latestStep3.id) {
+            pollPipelineStatus(latestStep3.id, setStep3Pipeline, 'Step 3');
+          }
         }
       } catch (e) {
         // Non-fatal; just log the error
@@ -410,7 +432,7 @@ const ConfigManager = () => {
       // Prefer absolute workdirs inside containers to avoid cwd resolution issues.
       const baseDir = variables.BALI_BASE_DIR || variables.DATA_BASE_DIR || '/app/data';
       const sentinelWorkdir = variables.WORKDIR_SENTINEL || `${baseDir.replace(/\/$/, '')}/sentinel_downloads`;
-      
+
       let body;
       if (isHLS) {
         // HLS config format
@@ -833,6 +855,18 @@ const ConfigManager = () => {
   const step2Completed = step2Pipeline?.status === 'completed';
   const step3Completed = step3Pipeline?.status === 'completed';
   
+  // Check if any step is currently running
+  const isAnyStepRunning = 
+    step1Pipeline?.status?.toLowerCase() === 'running' ||
+    step2Pipeline?.status?.toLowerCase() === 'running' ||
+    step3Pipeline?.status?.toLowerCase() === 'running' ||
+    pipeline?.status?.toLowerCase() === 'running' ||
+    geoserverPublishing ||
+    step1Loading ||
+    step2Loading ||
+    step3Loading ||
+    pipelineLoading;
+  
   // Check if outputs exist (allows enabling buttons even if pipelines aren't tracked)
   const hasInferenceOutputs = inferenceOutputs?.exists && inferenceOutputs?.items && inferenceOutputs.items.length > 0;
   
@@ -1040,29 +1074,7 @@ const ConfigManager = () => {
                     }}
                   />
                 </div>
-                <div className="pipeline-control-row">
-                  <label className="pipeline-label">RS Sensor</label>
-                  <Select
-                    value={{ value: pipelineRequest.sensor, label: pipelineRequest.sensor }}
-                    onChange={(option) => setPipelineRequest(prev => ({ ...prev, sensor: option.value }))}
-                    options={[
-                      { value: 'sentinel30', label: 'sentinel30' },
-                      { value: 'landsat30', label: 'landsat30' },
-                    ]}
-                    className="pipeline-input"
-                    classNamePrefix="select"
-                    styles={{
-                      control: (base) => ({
-                        ...base,
-                        minHeight: '38px',
-                      }),
-                      menu: (base) => ({
-                        ...base,
-                        zIndex: 9999,
-                      }),
-                    }}
-                  />
-                </div>
+            
                 <div className="pipeline-control-row">
                   <label className="pipeline-label">Frequency (days)</label>
                   <input
@@ -1110,13 +1122,14 @@ const ConfigManager = () => {
                   <button
                     onClick={startMasterPipeline}
                     className="btn btn-primary"
-                    disabled={pipelineLoading}
+                    disabled={isAnyStepRunning}
                   >
                     {pipelineLoading ? 'Starting...' : 'Run Master Pipeline'}
                   </button>
                   <button
                     onClick={loadInferenceOutputs}
                     className="btn btn-secondary"
+                    disabled={isAnyStepRunning}
                   >
                     Refresh Outputs
                   </button>
@@ -1140,8 +1153,8 @@ const ConfigManager = () => {
                       <button
                         onClick={runStep1}
                         className="btn btn-primary btn-step"
-                        disabled={step1Loading}
-                        title={step1Completed ? 'Click to re-run Step 1' : 'Run Sentinel download'}
+                        disabled={isAnyStepRunning}
+                        title={isAnyStepRunning ? 'Another step is running' : step1Completed ? 'Click to re-run Step 1' : 'Run Sentinel download'}
                       >
                         {step1Loading ? 'Running...' : step1Completed ? '✓ Completed (Re-run)' : 'Run Step 1'}
                       </button>
@@ -1160,11 +1173,11 @@ const ConfigManager = () => {
                       <button
                         onClick={runStep2}
                         className="btn btn-primary btn-step"
-                        disabled={step2Loading || !step2Enabled}
-                        title={!step2Enabled ? 'Complete Step 1 first or refresh outputs' : step2Completed ? 'Click to re-run Step 2' : 'Run RS preprocessing'}
+                        disabled={isAnyStepRunning || !step2Enabled}
+                        title={isAnyStepRunning ? 'Another step is running' : !step2Enabled ? 'Complete Step 1 first or refresh outputs' : step2Completed ? 'Click to re-run Step 2' : 'Run RS preprocessing'}
                         style={{
-                          opacity: step2Enabled ? 1 : 0.5,
-                          cursor: step2Enabled ? 'pointer' : 'not-allowed'
+                          opacity: (step2Enabled && !isAnyStepRunning) ? 1 : 0.5,
+                          cursor: (step2Enabled && !isAnyStepRunning) ? 'pointer' : 'not-allowed'
                         }}
                       >
                         {step2Loading ? 'Running...' : step2Completed ? '✓ Completed (Re-run)' : 'Run Step 2'}
@@ -1184,11 +1197,11 @@ const ConfigManager = () => {
                       <button
                         onClick={runStep3}
                         className="btn btn-primary btn-step"
-                        disabled={step3Loading || !step3Enabled}
-                        title={!step3Enabled ? 'Complete Step 2 first or refresh outputs' : step3Completed ? 'Click to re-run Step 3' : 'Run rice inference'}
+                        disabled={isAnyStepRunning || !step3Enabled}
+                        title={isAnyStepRunning ? 'Another step is running' : !step3Enabled ? 'Complete Step 2 first or refresh outputs' : step3Completed ? 'Click to re-run Step 3' : 'Run rice inference'}
                         style={{
-                          opacity: step3Enabled ? 1 : 0.5,
-                          cursor: step3Enabled ? 'pointer' : 'not-allowed'
+                          opacity: (step3Enabled && !isAnyStepRunning) ? 1 : 0.5,
+                          cursor: (step3Enabled && !isAnyStepRunning) ? 'pointer' : 'not-allowed'
                         }}
                       >
                         {step3Loading ? 'Running...' : step3Completed ? '✓ Completed (Re-run)' : 'Run Step 3'}
@@ -1203,11 +1216,11 @@ const ConfigManager = () => {
                       <button
                         onClick={publishToGeoServer}
                         className="btn btn-primary btn-step"
-                        disabled={geoserverPublishing || !geoserverEnabled}
-                        title={!geoserverEnabled ? 'Complete Step 3 first or refresh outputs' : 'Publish inference results to GeoServer'}
+                        disabled={isAnyStepRunning || !geoserverEnabled}
+                        title={isAnyStepRunning ? 'Another step is running' : !geoserverEnabled ? 'Complete Step 3 first or refresh outputs' : 'Publish inference results to GeoServer'}
                         style={{
-                          opacity: geoserverEnabled ? 1 : 0.5,
-                          cursor: geoserverEnabled ? 'pointer' : 'not-allowed'
+                          opacity: (geoserverEnabled && !isAnyStepRunning) ? 1 : 0.5,
+                          cursor: (geoserverEnabled && !isAnyStepRunning) ? 'pointer' : 'not-allowed'
                         }}
                       >
                         {geoserverPublishing ? 'Publishing...' : 'Publish to GeoServer'}
@@ -1219,8 +1232,46 @@ const ConfigManager = () => {
 
               <div className="pipeline-status">
                 <div className="pipeline-status-row">
-                  <div><strong>Pipeline ID</strong>: {pipelineId || '-'}</div>
-                  <div><strong>Status</strong>: {pipelineSummary?.status || '-'}</div>
+                  <div className="pipeline-status-section">
+                    <div className="pipeline-status-title">Active Pipelines</div>
+                    {pipelineId && (
+                      <div className="pipeline-status-item">
+                        <strong>Master Pipeline</strong>: ID {pipelineId} - 
+                        <span className={`status-badge status-${(pipelineSummary?.status || 'pending').toLowerCase()}`}>
+                          {pipelineSummary?.status || 'pending'}
+                        </span>
+                      </div>
+                    )}
+                    {step1Pipeline?.id && (
+                      <div className="pipeline-status-item">
+                        <strong>Step 1 (Sentinel Download)</strong>: ID {step1Pipeline.id} - 
+                        <span className={`status-badge status-${(step1Pipeline.status || 'pending').toLowerCase()}`}>
+                          {step1Pipeline.status || 'pending'}
+                        </span>
+                      </div>
+                    )}
+                    {step2Pipeline?.id && (
+                      <div className="pipeline-status-item">
+                        <strong>Step 2 (RS Preprocessing)</strong>: ID {step2Pipeline.id} - 
+                        <span className={`status-badge status-${(step2Pipeline.status || 'pending').toLowerCase()}`}>
+                          {step2Pipeline.status || 'pending'}
+                        </span>
+                      </div>
+                    )}
+                    {step3Pipeline?.id && (
+                      <div className="pipeline-status-item">
+                        <strong>Step 3 (Rice Inference)</strong>: ID {step3Pipeline.id} - 
+                        <span className={`status-badge status-${(step3Pipeline.status || 'pending').toLowerCase()}`}>
+                          {step3Pipeline.status || 'pending'}
+                        </span>
+                      </div>
+                    )}
+                    {!pipelineId && !step1Pipeline?.id && !step2Pipeline?.id && !step3Pipeline?.id && (
+                      <div className="pipeline-status-item pipeline-hint">
+                        No active pipelines. Start a pipeline to see status here.
+                      </div>
+                    )}
+                  </div>
                 </div>
                 {pipeline?.error_message && (
                   <div className="pipeline-error">

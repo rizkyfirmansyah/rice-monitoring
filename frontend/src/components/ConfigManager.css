@@ -462,6 +462,70 @@
   margin-bottom: 0.75rem;
 }
 
+.pipeline-status-section {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.pipeline-status-title {
+  font-weight: 700;
+  font-size: 1rem;
+  color: #333;
+  margin-bottom: 0.25rem;
+}
+
+.pipeline-status-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  background: #f8f9fa;
+  border-radius: 6px;
+  font-size: 0.9rem;
+}
+
+.pipeline-status-item strong {
+  color: #333;
+  min-width: 180px;
+}
+
+.status-badge {
+  font-weight: 600;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  text-transform: lowercase;
+  background: #e9ecef;
+  color: #333;
+}
+
+.status-badge.status-running {
+  background: #fff3cd;
+  color: #856404;
+}
+
+.status-badge.status-completed {
+  background: #d4edda;
+  color: #155724;
+}
+
+.status-badge.status-failed {
+  background: #f8d7da;
+  color: #721c24;
+}
+
+.status-badge.status-cancelled {
+  background: #e2e3e5;
+  color: #383d41;
+}
+
+.status-badge.status-pending {
+  background: #e9ecef;
+  color: #333;
+}
+
 .pipeline-error {
   background: #f8d7da;
   border: 1px solid #f5c6cb;
