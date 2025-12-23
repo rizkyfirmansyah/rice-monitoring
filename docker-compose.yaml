@@ -59,7 +59,6 @@ services:
 
   # FastAPI Application
   api:
-    # ESA SNAP (GPT) Linux installer is x86_64-only; force amd64 on Apple Silicon.
     platform: linux/amd64
     build:
       context: .

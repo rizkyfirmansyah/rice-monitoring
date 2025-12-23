@@ -406,6 +406,10 @@ const ConfigManager = () => {
       const defaultBounds = [[114.431628, -8.061622], [115.712436, -8.849259]];
       const collection = pipelineRequest.collection || 's1';
       const isHLS = ['HLSS30', 'HLSL30', 'ECO_L2T_STARS'].includes(collection.toUpperCase());
+
+      // Prefer absolute workdirs inside containers to avoid cwd resolution issues.
+      const baseDir = variables.BALI_BASE_DIR || variables.DATA_BASE_DIR || '/app/data';
+      const sentinelWorkdir = variables.WORKDIR_SENTINEL || `${baseDir.replace(/\/$/, '')}/sentinel_downloads`;
       
       let body;
       if (isHLS) {
@@ -434,11 +438,11 @@ const ConfigManager = () => {
               name: "sentinel_download",
               type: "sentinel_download",
               config: {
-                workdir: "sentinel_downloads",
+                workdir: sentinelWorkdir,
                 bounds: defaultBounds,
                 collection: collection,
                 TIME_BOUNDS: timeBounds,
-                OUTDIR: `sentinel_downloads/hls/${years[0]}`,
+                OUTDIR: `${sentinelWorkdir}/hls/${years[0]}`,
                 // Also provide years/months for fallback
                 years: years,
                 months: months,
@@ -458,7 +462,7 @@ const ConfigManager = () => {
               name: "sentinel_download",
               type: "sentinel_download",
               config: {
-                workdir: "sentinel_downloads",
+                workdir: sentinelWorkdir,
                 bounds: defaultBounds,
                 years: years,
                 months: months,

@@ -37,7 +37,8 @@ class PostgreSQLHandler(logging.Handler):
                 module=self.module_name,
                 logger_name=record.name,
                 message=record.getMessage(),
-                exception=''.join(traceback.format_exception(record.exc_info)) if record.exc_info else None,
+            # record.exc_info is a (type, value, traceback) tuple; format_exception expects them unpacked
+            exception=''.join(traceback.format_exception(*record.exc_info)) if record.exc_info else None,
                 extra_data={
                     "filename": record.filename,
                     "lineno": record.lineno,

@@ -66,6 +66,13 @@ class PipelineOrchestrator:
             return default
 
         workdir = pick("WORKDIR", "workdir", default=os.getcwd())
+        # Make WORKDIR absolute and container-friendly. If a relative path like "sentinel_downloads"
+        # is provided (e.g. from the UI), resolve it under /app/data (or configured base dir).
+        if workdir and not Path(str(workdir)).is_absolute():
+            base_dir = Path(getattr(settings, "DATA_BASE_DIR", None) or getattr(settings, "BALI_BASE_DIR", None) or "/app/data")
+            workdir = str((base_dir / str(workdir)).resolve())
+        else:
+            workdir = str(Path(str(workdir)).resolve())
         bounds = pick("BOUNDS", "bounds")
         years = pick("YEARS", "years")
         months = pick("MONTHS", "months")
@@ -132,6 +139,13 @@ class PipelineOrchestrator:
             
             # Set working directory if specified
             workdir = config.get("WORKDIR") or config.get("workdir", os.getcwd())
+            # If workdir is relative (e.g. "sentinel_downloads"), resolve it under the data base dir
+            # so subprocess(cwd=...) always points to a real path inside the container.
+            if workdir and not os.path.isabs(str(workdir)):
+                base_dir = Path(getattr(settings, "DATA_BASE_DIR", None) or getattr(settings, "BALI_BASE_DIR", None) or "/app/data")
+                workdir = str((base_dir / str(workdir)).resolve())
+            # Convert to absolute path for subprocess (no-op if already absolute)
+            workdir = os.path.abspath(str(workdir))
             os.makedirs(workdir, exist_ok=True)
             original_cwd = os.getcwd()
             config_path = None
@@ -222,9 +236,20 @@ class PipelineOrchestrator:
                     
                     # Run HLS job using subprocess to avoid Click invocation issues
                     script_path = sentinel_path / "tests" / "test_hls.py"
+                    # Ensure all paths are absolute
+                    abs_script_path = str(script_path.absolute())
+                    abs_config_path = str(Path(config_path).absolute())
+                    abs_workdir = str(Path(workdir).absolute())
+                    # Verify paths exist
+                    if not Path(abs_script_path).exists():
+                        raise FileNotFoundError(f"Script not found: {abs_script_path}")
+                    if not Path(abs_config_path).exists():
+                        raise FileNotFoundError(f"Config file not found: {abs_config_path}")
+                    if not Path(abs_workdir).exists():
+                        raise FileNotFoundError(f"Working directory not found: {abs_workdir}")
                     result = subprocess.run(
-                        [sys.executable, str(script_path), '--config', config_path],
-                        cwd=workdir,
+                        [sys.executable, abs_script_path, '--config', abs_config_path],
+                        cwd=abs_workdir,
                         capture_output=False,
                         check=True
                     )
@@ -277,9 +302,27 @@ class PipelineOrchestrator:
                     # Run the job using subprocess to avoid Click invocation issues
                     script_path = sentinel_path / "tests" / "test_sentinel_collection.py"
                     option_value = config.get("option", "fetch")
+                    # Ensure all paths are absolute
+                    abs_script_path = str(script_path.absolute())
+                    abs_config_path = str(Path(config_path).absolute())
+                    abs_workdir = str(Path(workdir).absolute())
+                    # Verify paths exist
+                    if not Path(abs_script_path).exists():
+                        raise FileNotFoundError(f"Script not found: {abs_script_path}")
+                    if not Path(abs_config_path).exists():
+                        raise FileNotFoundError(f"Config file not found: {abs_config_path}")
+                    if not Path(abs_workdir).exists():
+                        raise FileNotFoundError(f"Working directory not found: {abs_workdir}")
+                    # Verify sys.executable exists
+                    if not Path(sys.executable).exists():
+                        raise FileNotFoundError(f"Python executable not found: {sys.executable}")
+                    # Log the command for debugging
+                    cmd = [sys.executable, abs_script_path, '--config', abs_config_path, '--option', option_value]
+                    std_logger.info(f"Executing command: {' '.join(cmd)}")
+                    std_logger.info(f"Working directory: {abs_workdir}")
                     result = subprocess.run(
-                        [sys.executable, str(script_path), '--config', config_path, '--option', option_value],
-                        cwd=workdir,
+                        cmd,
+                        cwd=abs_workdir,
                         capture_output=False,
                         check=True
                     )
@@ -1145,4 +1188,7 @@ class PipelineOrchestrator:
             self.db_session.commit()
 
         return pipeline
+
+
+
 
