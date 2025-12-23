@@ -69,7 +69,7 @@ const ConfigManager = () => {
     include_training: false,
     aoi: [],  // Changed to array for multiselect
     years: '',
-    months: '',
+    months: [], // Month numbers [1..12]
     sentinel_option: 'fetch',
     sensor: 'sentinel30',
     frequency: 30,
@@ -368,6 +368,21 @@ const ConfigManager = () => {
     const ints = parts.map(x => parseInt(x, 10)).filter(n => Number.isFinite(n));
     return ints.length ? ints : null;
   };
+
+  const monthOptions = [
+    { value: 1, label: '1 - January' },
+    { value: 2, label: '2 - February' },
+    { value: 3, label: '3 - March' },
+    { value: 4, label: '4 - April' },
+    { value: 5, label: '5 - May' },
+    { value: 6, label: '6 - June' },
+    { value: 7, label: '7 - July' },
+    { value: 8, label: '8 - August' },
+    { value: 9, label: '9 - September' },
+    { value: 10, label: '10 - October' },
+    { value: 11, label: '11 - November' },
+    { value: 12, label: '12 - December' },
+  ];
 
   const formatMonths = (months) => {
     if (!months) return null;
@@ -676,7 +691,9 @@ const ConfigManager = () => {
       if (isHLS) {
         // HLS config format
         const years = parseCsvInts(pipelineRequest.years) || [2024];
-        const months = parseCsvInts(pipelineRequest.months) || Array.from({length: 12}, (_, i) => i + 1);
+        const months = (Array.isArray(pipelineRequest.months) && pipelineRequest.months.length)
+          ? pipelineRequest.months
+          : Array.from({ length: 12 }, (_, i) => i + 1);
         
         // Construct TIME_BOUNDS from years/months if not explicitly provided
         let timeBounds = pipelineRequest.time_bounds;
@@ -714,7 +731,9 @@ const ConfigManager = () => {
       } else {
         // Sentinel-1/2/Landsat config format (existing)
         const years = parseCsvInts(pipelineRequest.years) || [2024];
-        const months = parseCsvInts(pipelineRequest.months) || Array.from({length: 12}, (_, i) => i + 1);
+        const months = (Array.isArray(pipelineRequest.months) && pipelineRequest.months.length)
+          ? pipelineRequest.months
+          : Array.from({ length: 12 }, (_, i) => i + 1);
         
         body = {
           name: "step1_sentinel_download",
@@ -1006,7 +1025,7 @@ const ConfigManager = () => {
         include_training: !!pipelineRequest.include_training,
         aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
         years: parseCsvInts(pipelineRequest.years),
-        months: parseCsvInts(pipelineRequest.months),
+        months: (Array.isArray(pipelineRequest.months) && pipelineRequest.months.length) ? pipelineRequest.months : null,
         sentinel_option: pipelineRequest.sentinel_option || 'fetch',
         sensor: pipelineRequest.sensor || 'sentinel30',
         frequency: Number(pipelineRequest.frequency || 30),
@@ -1471,11 +1490,31 @@ const ConfigManager = () => {
                 </div>
                 <div className="pipeline-control-row">
                   <label className="pipeline-label">Months</label>
-                  <input
+                  <Select
+                    isMulti
+                    closeMenuOnSelect={false}
+                    value={(Array.isArray(pipelineRequest.months) ? pipelineRequest.months : [])
+                      .map(m => monthOptions.find(opt => opt.value === m))
+                      .filter(Boolean)}
+                    onChange={(selectedOptions) => {
+                      const values = selectedOptions ? selectedOptions.map(opt => opt.value) : [];
+                      setPipelineRequest(prev => ({ ...prev, months: values }));
+                    }}
+                    options={monthOptions}
                     className="pipeline-input"
-                    value={pipelineRequest.months}
-                    placeholder="e.g. 1,2,3 (optional)"
-                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, months: e.target.value }))}
+                    classNamePrefix="select"
+                    placeholder="Select months (optional)"
+                    isClearable
+                    styles={{
+                      control: (base) => ({
+                        ...base,
+                        minHeight: '38px',
+                      }),
+                      menu: (base) => ({
+                        ...base,
+                        zIndex: 9999,
+                      }),
+                    }}
                   />
                 </div>
                 <div className="pipeline-control-row">

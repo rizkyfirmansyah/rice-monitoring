@@ -4,16 +4,16 @@ channels:
   - geostack
 channel_priority: strict
 dependencies:
-  - python>=3.10,<=3.11
+  - python==3.10.*
   # Core scientific computing
   - numpy==2.2.6
   - scipy==1.15.2
   - pandas==2.2.3
   # Geospatial libraries
-  - rasterio==1.4.3
+  - rasterio>=1.4.3
   - geopandas>=1.1.0,<1.2.0
-  - gdal==3.11.*
-  - pyproj==3.7.1
+  - gdal<=3.11.3
+  - pyproj>=3.7.1
   - shapely==2.1.1
   # Click constraint for rasterio compatibility (rasterio requires !=8.2.*)
   - click>=8.0.0,!=8.2.*,<9.0.0
