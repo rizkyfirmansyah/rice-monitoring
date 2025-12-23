@@ -29,16 +29,6 @@ def configure_gdal_opencl():
 # This is critical - OpenCL initialization happens at import time
 configure_gdal_opencl()
 
-# Force-disable OpenCV OpenCL at runtime (not just env vars)
-try:
-    import cv2
-    try:
-        cv2.ocl.setUseOpenCL(False)
-    except Exception:
-        pass
-except Exception:
-    pass
-
 # Optional override to use a local GeoStack source build instead of a pip/conda install.
 # Example:
 #   GEOSTACK_SRC=/path/to/geostack/py_build/python/src python merger.py ...
