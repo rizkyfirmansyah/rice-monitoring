@@ -12,7 +12,7 @@ dependencies:
   # Geospatial libraries
   - rasterio==1.4.3
   - geopandas>=1.1.0,<1.2.0
-  - gdal==3.10.3
+  - gdal==3.11.4
   - pyproj==3.7.1
   - shapely==2.1.1
   # Click constraint for rasterio compatibility (rasterio requires !=8.2.*)
