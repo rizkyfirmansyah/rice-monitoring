@@ -1198,8 +1198,8 @@ const ConfigManager = () => {
                 className={`nav-item ${activeGroup === 'Master Pipeline' ? 'active' : ''}`}
                 onClick={() => scrollToGroup('Master Pipeline')}
               >
-                <span className="nav-item-name">Master Pipeline</span>
-                <span className="nav-item-count">Run</span>
+                <span className="nav-item-name">Scheduled Pipeline</span>
+                <span className="nav-item-count">Auto</span>
               </button>
             </li>
             {Object.keys(categorized).map(category => {
@@ -1229,8 +1229,8 @@ const ConfigManager = () => {
             className="config-group pipeline-group"
           >
             <h3 className="group-title">
-              Master Pipeline
-              <span className="group-count">(download → preprocess → ML)</span>
+              Scheduled Pipeline (All Steps)
+              <span className="group-count">(download → preprocess → ML → publish)</span>
             </h3>
 
               <div className="pipeline-status">
@@ -1551,7 +1551,7 @@ const ConfigManager = () => {
                     className="btn btn-primary"
                     disabled={isAnyStepRunning}
                   >
-                    {pipelineLoading ? 'Starting...' : 'Run Master Pipeline'}
+                    {pipelineLoading ? 'Starting...' : 'Run All Steps Now'}
                   </button>
                   <button
                     onClick={loadInferenceOutputs}
@@ -1560,6 +1560,10 @@ const ConfigManager = () => {
                   >
                     Refresh Outputs
                   </button>
+                </div>
+
+                <div className="pipeline-hint" style={{ marginTop: '0.5rem' }}>
+                  This pipeline also runs automatically on a schedule (default: every 30 days at 01:00).
                 </div>
 
                 <div className="pipeline-steps-sequential">

@@ -8,6 +8,10 @@ from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
 from datetime import datetime
 from pathlib import Path
+from datetime import timedelta
+
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.interval import IntervalTrigger
 
 from app.database import Base, engine, get_db, SessionLocal, Job, PipelineExecution, LogEntry, JobStatus
 from app.orchestrator import PipelineOrchestrator
@@ -71,6 +75,195 @@ class MasterPipelineRequest(BaseModel):
     include_training: bool = False
     aoi: Optional[List[str]] = None  # e.g. ["Tabanan", "Gianyar"] - list of district names
     inference_steps: Optional[List[dict]] = None
+
+
+# -----------------------------------------------------------------------------
+# Master pipeline scheduler + shared step builder
+# -----------------------------------------------------------------------------
+
+_scheduler: Optional[BackgroundScheduler] = None
+
+
+def _next_run_at(hour: int, minute: int) -> datetime:
+    """
+    Compute the next run time at HH:MM in the current container time.
+    (Most containers run in UTC unless configured otherwise.)
+    """
+    now = datetime.now()
+    candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate <= now:
+        candidate = candidate + timedelta(days=1)
+    return candidate
+
+
+def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
+    """
+    Build the full master pipeline steps list (1→4).
+    Shared by HTTP endpoint and the cron scheduler so behavior is consistent.
+    """
+    import os
+    from dotenv import load_dotenv
+
+    # Reload .env (so config UI changes apply immediately)
+    try:
+        load_dotenv(dotenv_path=Path(".env"), override=True)
+    except Exception:
+        pass
+
+    default_bounds = [[114.431628, -8.061622], [115.712436, -8.849259]]
+    bounds = req.bounds or default_bounds
+
+    # Calculate past 6 months if not explicitly provided
+    if req.months is None:
+        now = datetime.now()
+        current_year = now.year
+        current_month = now.month
+
+        months_list: List[int] = []
+        years_set = set()
+        for i in range(6):
+            month_offset = current_month - i
+            year = current_year
+            while month_offset <= 0:
+                month_offset += 12
+                year -= 1
+            months_list.append(month_offset)
+            years_set.add(year)
+        months_list.reverse()
+        months = months_list
+        years = sorted(list(years_set)) if req.years is None else req.years
+    else:
+        months = req.months
+        years = req.years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
+
+    sentinel_workdir = req.sentinel_workdir or os.environ.get("WORKDIR_SENTINEL") or str(Path(settings.BALI_BASE_DIR) / "sentinel_downloads")
+    rs_year = req.rs_year or years[0]
+    rs_steps = req.rs_steps or ["mosaic", "indices", "merge", "count_valid"]
+
+    # ML defaults
+    aoi = req.aoi or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
+    inference_steps = req.inference_steps or [
+        {"name": "timeseries", "type": "timeseries", "config": {"index": 0, "aoi": aoi}},
+        {"name": "inference", "type": "inference", "config": {"index": 0, "aoi": aoi}},
+        {"name": "merge", "type": "merge", "config": {"args": []}},
+    ]
+
+    steps: List[dict] = [
+        {
+            "name": "sentinel_download",
+            "type": "sentinel_download",
+            "config": {
+                "WORKDIR": sentinel_workdir,
+                "BOUNDS": bounds,
+                "YEARS": years,
+                "MONTHS": months,
+                "COLLECTION": req.collection,
+                "SEARCH_METHOD": req.search_method,
+                "OVERLAP": req.overlap,
+                "workdir": sentinel_workdir,
+                "bounds": bounds,
+                "years": years,
+                "months": months,
+                "collection": req.collection,
+                "search_method": req.search_method,
+                "overlap": req.overlap,
+                "option": req.sentinel_option,
+            },
+        },
+        {
+            "name": "rs_preprocessing",
+            "type": "rs_preprocessing",
+            "config": {
+                "workdir": str(Path(settings.BALI_BASE_DIR)),
+                "year": rs_year,
+                "sensor": req.sensor,
+                "frequency": req.frequency,
+                "overlap": req.rs_overlap,
+                "index": req.index,
+                "steps": rs_steps,
+                "outdir": "merged_L30_S30",
+                "env": {"workdir": str(Path(settings.BALI_BASE_DIR))},
+            },
+        },
+    ]
+
+    if req.include_training:
+        steps.append({"name": "rice_training", "type": "rice_training", "config": {"aoi": aoi, "env": {}}})
+
+    steps.append({"name": "rice_inference", "type": "rice_inference", "config": {"steps": inference_steps, "env": {}}})
+
+    # Step 4: publish inference results to GeoServer
+    steps.append(
+        {
+            "name": "geoserver_publish",
+            "type": "geoserver_publish",
+            "config": {
+                "input_dir": "results/inference",
+                "output_format": "vector",
+                "output_dir": "results/inference/vectors",
+                "class_value": 1,
+                "pattern": "*_class_xgb.tif",
+            },
+        }
+    )
+
+    return steps
+
+
+def _cron_run_master_pipeline():
+    """Cron-triggered master pipeline run (creates DB row + runs full pipeline)."""
+    if SessionLocal is None:
+        return
+    db = SessionLocal()
+    try:
+        req = MasterPipelineRequest()  # defaults
+        steps = _build_master_steps(req)
+        pipeline_obj = PipelineExecution(
+            pipeline_name="master_pipeline_cron",
+            status=JobStatus.PENDING,
+            steps=steps,
+            current_step=0,
+        )
+        db.add(pipeline_obj)
+        db.commit()
+        db.refresh(pipeline_obj)
+
+        orch = PipelineOrchestrator(db)
+        orch.execute_full_pipeline_existing(pipeline_obj.id, {"name": "master_pipeline_cron", "steps": steps})
+    finally:
+        db.close()
+
+
+@app.on_event("startup")
+def _start_master_cron():
+    global _scheduler
+    if not settings.MASTER_PIPELINE_CRON_ENABLED:
+        return
+    if _scheduler is not None:
+        return
+    if SessionLocal is None:
+        return
+
+    start_date = _next_run_at(settings.MASTER_PIPELINE_CRON_HOUR, settings.MASTER_PIPELINE_CRON_MINUTE)
+    _scheduler = BackgroundScheduler(timezone=settings.MASTER_PIPELINE_CRON_TIMEZONE)
+    _scheduler.add_job(
+        _cron_run_master_pipeline,
+        trigger=IntervalTrigger(days=settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS, start_date=start_date),
+        id="master_pipeline_cron",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
+    _scheduler.start()
+
+
+@app.on_event("shutdown")
+def _stop_master_cron():
+    global _scheduler
+    if _scheduler is not None:
+        _scheduler.shutdown(wait=False)
+        _scheduler = None
 
 
 class JobResponse(BaseModel):
@@ -345,133 +538,7 @@ def start_master_pipeline(
     - RS preprocessing (rs-mapper)
     - Rice ML (rice-mapper) training(optional) + inference
     """
-    import os
-    from dotenv import load_dotenv
-
-    # Reload .env (so changes made in config UI apply immediately to pipeline starts)
-    try:
-        load_dotenv(dotenv_path=Path(".env"), override=True)
-    except Exception:
-        pass
-
-    # Sensible defaults (Bali bounds) if nothing provided
-    default_bounds = [[114.431628, -8.061622], [115.712436, -8.849259]]
-    bounds = req.bounds or default_bounds
-    
-    # Calculate past 6 months if not explicitly provided
-    if req.months is None:
-        from datetime import datetime
-        
-        # Get current date
-        now = datetime.now()
-        current_year = now.year
-        current_month = now.month
-        
-        # Calculate past 6 months (including current month)
-        months_list = []
-        years_set = set()
-        
-        # Start from 6 months ago and go to current month
-        for i in range(6):
-            # Calculate month and year
-            month_offset = current_month - i
-            year = current_year
-            
-            # Handle year rollover
-            while month_offset <= 0:
-                month_offset += 12
-                year -= 1
-            
-            months_list.append(month_offset)
-            years_set.add(year)
-        
-        # Reverse to get chronological order (oldest to newest)
-        months_list.reverse()
-        
-        # Default to past 6 months
-        months = months_list
-        # Default years to span of past 6 months (could be current year and/or previous year)
-        if req.years is None:
-            years = sorted(list(years_set))
-        else:
-            years = req.years
-    else:
-        # Months explicitly provided - use them as-is
-        months = req.months
-        # Use provided years or default to current year from env
-        years = req.years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
-
-    sentinel_workdir = req.sentinel_workdir or os.environ.get("WORKDIR_SENTINEL") or str(Path(settings.BALI_BASE_DIR) / "sentinel_downloads")
-
-    rs_year = req.rs_year or years[0]
-    rs_steps = req.rs_steps or ["mosaic", "indices", "merge", "count_valid"]
-
-    # ML defaults
-    aoi = req.aoi or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
-    inference_steps = req.inference_steps or [
-        {"name": "timeseries", "type": "timeseries", "config": {"index": 0, "aoi": aoi}},
-        {"name": "inference", "type": "inference", "config": {"index": 0, "aoi": aoi}},
-        {"name": "merge", "type": "merge", "config": {"args": []}},
-    ]
-
-    steps: List[dict] = [
-        {
-            "name": "sentinel_download",
-            "type": "sentinel_download",
-            "config": {
-                # Provide BOTH uppercase (sentinel toolkit expects) and lowercase (our orchestrator may use)
-                "WORKDIR": sentinel_workdir,
-                "BOUNDS": bounds,
-                "YEARS": years,
-                "MONTHS": months,
-                "COLLECTION": req.collection,
-                "SEARCH_METHOD": req.search_method,
-                "OVERLAP": req.overlap,
-                "workdir": sentinel_workdir,
-                "bounds": bounds,
-                "years": years,
-                "months": months,
-                "collection": req.collection,
-                "search_method": req.search_method,
-                "overlap": req.overlap,
-                "option": req.sentinel_option,
-            },
-        },
-        {
-            "name": "rs_preprocessing",
-            "type": "rs_preprocessing",
-            "config": {
-                "workdir": str(Path(settings.BALI_BASE_DIR)),
-                "year": rs_year,
-                "sensor": req.sensor,
-                "frequency": req.frequency,
-                "overlap": req.rs_overlap,
-                "index": req.index,
-                "steps": rs_steps,
-                "outdir": "merged_L30_S30",
-                "env": {
-                    "workdir": str(Path(settings.BALI_BASE_DIR))
-                },
-            },
-        },
-    ]
-
-    if req.include_training:
-        steps.append(
-            {
-                "name": "rice_training",
-                "type": "rice_training",
-                "config": {"aoi": aoi, "env": {}},
-            }
-        )
-
-    steps.append(
-        {
-            "name": "rice_inference",
-            "type": "rice_inference",
-            "config": {"steps": inference_steps, "env": {}},
-        }
-    )
+    steps = _build_master_steps(req)
 
     pipeline_obj = PipelineExecution(
         pipeline_name="master_pipeline",
@@ -860,6 +927,38 @@ def get_config_schema():
             "description": "ESA SNAP GPT executable path (e.g., /esa-snap/bin/gpt)",
             "type": "string",
             "default": current_values.get("GPT_EXE", "/esa-snap/bin/gpt"),
+            "required": False
+        },
+
+        # Master pipeline cron
+        "MASTER_PIPELINE_CRON_ENABLED": {
+            "description": "Enable scheduled (cron-like) master pipeline runs (steps 1→4)",
+            "type": "boolean",
+            "default": current_values.get("MASTER_PIPELINE_CRON_ENABLED", "true"),
+            "required": False
+        },
+        "MASTER_PIPELINE_CRON_INTERVAL_DAYS": {
+            "description": "Interval in days between master pipeline runs (default 30 days)",
+            "type": "integer",
+            "default": current_values.get("MASTER_PIPELINE_CRON_INTERVAL_DAYS", "30"),
+            "required": False
+        },
+        "MASTER_PIPELINE_CRON_HOUR": {
+            "description": "Hour of day to start the scheduled run (0-23). Default 1 (01:00).",
+            "type": "integer",
+            "default": current_values.get("MASTER_PIPELINE_CRON_HOUR", "1"),
+            "required": False
+        },
+        "MASTER_PIPELINE_CRON_MINUTE": {
+            "description": "Minute of hour to start the scheduled run. Default 0.",
+            "type": "integer",
+            "default": current_values.get("MASTER_PIPELINE_CRON_MINUTE", "0"),
+            "required": False
+        },
+        "MASTER_PIPELINE_CRON_TIMEZONE": {
+            "description": "Timezone used for scheduling (container default is usually UTC).",
+            "type": "string",
+            "default": current_values.get("MASTER_PIPELINE_CRON_TIMEZONE", "UTC"),
             "required": False
         },
         

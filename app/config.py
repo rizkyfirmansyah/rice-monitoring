@@ -37,6 +37,14 @@ class Settings(BaseSettings):
     
     # RQ Queue Configuration
     RQ_QUEUE_NAME: str = "default"
+
+    # Master pipeline cron (API-side scheduler)
+    # Runs the full master pipeline (steps 1→4) on an interval.
+    MASTER_PIPELINE_CRON_ENABLED: bool = True
+    MASTER_PIPELINE_CRON_INTERVAL_DAYS: int = 30
+    MASTER_PIPELINE_CRON_HOUR: int = 1
+    MASTER_PIPELINE_CRON_MINUTE: int = 0
+    MASTER_PIPELINE_CRON_TIMEZONE: str = "UTC"
     
     # Logging
     LOG_LEVEL: str = "INFO"
