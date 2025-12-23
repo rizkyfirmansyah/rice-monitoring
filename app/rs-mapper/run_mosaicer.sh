@@ -41,7 +41,6 @@ fi
 workdir=/app/app/rs-mapper
 outdir=/app/app/rs-mapper/$sensor
 PYTHON=$(which python)
-# PYTHON=/home/gar305/Documents/geostack/pyinstall/envs/sentinel_toolkit/bin/python
 
 if [[ $sensor == ecostress ]];then
     for datadir in $(find $outdir -type d -name "${dataYear}???" | sort)
