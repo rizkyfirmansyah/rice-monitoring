@@ -320,6 +320,34 @@ const ConfigManager = () => {
     return ints.length ? ints : null;
   };
 
+  const formatMonths = (months) => {
+    if (!months) return null;
+    const monthNames = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December'
+    ];
+    
+    if (Array.isArray(months)) {
+      return months.map(m => {
+        const monthNum = typeof m === 'string' ? parseInt(m.trim(), 10) : m;
+        if (monthNum >= 1 && monthNum <= 12) {
+          return monthNames[monthNum - 1];
+        }
+        return String(m);
+      }).join(', ');
+    } else if (typeof months === 'string') {
+      // Handle comma-separated string like "1,2,3"
+      const monthNums = months.split(',').map(m => parseInt(m.trim(), 10)).filter(n => n >= 1 && n <= 12);
+      return monthNums.map(m => monthNames[m - 1]).join(', ');
+    } else {
+      const monthNum = parseInt(months, 10);
+      if (monthNum >= 1 && monthNum <= 12) {
+        return monthNames[monthNum - 1];
+      }
+      return String(months);
+    }
+  };
+
   const loadInferenceOutputs = async () => {
     try {
       const apiUrl = API_BASE_URL || '';
@@ -366,25 +394,100 @@ const ConfigManager = () => {
           .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
         
         const step1JobIds = [];
-        completedStep1Pipelines.forEach(p => {
-          // Extract job IDs from pipeline results
-          if (p.results) {
-            Object.entries(p.results).forEach(([stepName, result]) => {
-              if (result.job_id) {
-                step1JobIds.push({
-                  value: result.job_id,
-                  label: `Job ${result.job_id} - ${stepName} (Pipeline ${p.id}, ${new Date(p.created_at).toLocaleDateString()})`
-                });
+        
+        // Fetch full pipeline details in parallel to get config info
+        const pipelineDetailsPromises = completedStep1Pipelines.map(async (p) => {
+          try {
+            // Fetch full pipeline details to get config
+            const fullPipelineResp = await axios.get(`${apiUrl}/api/pipelines/${p.id}`, { timeout: 10000 });
+            return { pipeline: p, fullPipeline: fullPipelineResp.data || p };
+          } catch (e) {
+            console.error(`Failed to fetch full pipeline ${p.id}:`, e);
+            return { pipeline: p, fullPipeline: p }; // Fallback to basic pipeline info
+          }
+        });
+        
+        const pipelineDetailsResults = await Promise.all(pipelineDetailsPromises);
+        
+        pipelineDetailsResults.forEach(({ pipeline: p, fullPipeline }) => {
+            
+            // Extract config information from pipeline steps
+            let aoi = null;
+            let collection = null;
+            let years = null;
+            let months = null;
+            
+            if (fullPipeline.steps && Array.isArray(fullPipeline.steps)) {
+              const sentinelStep = fullPipeline.steps.find(s => s.type === 'sentinel_download' || s.name === 'sentinel_download');
+              if (sentinelStep && sentinelStep.config) {
+                const config = sentinelStep.config;
+                // Try to get AOI from config (could be in different formats)
+                aoi = config.aoi || config.AOI || null;
+                collection = config.collection || config.COLLECTION || null;
+                years = config.years || config.YEARS || null;
+                months = config.months || config.MONTHS || null;
+                
+                // Format years
+                if (Array.isArray(years)) {
+                  years = years.join(', ');
+                } else if (years) {
+                  years = String(years);
+                }
+                // Format months - convert numbers to month names
+                months = formatMonths(months);
+                
+                // Format AOI
+                if (Array.isArray(aoi)) {
+                  aoi = aoi.join(', ');
+                } else if (aoi) {
+                  aoi = String(aoi);
+                }
+                
+                // Format collection
+                if (Array.isArray(collection)) {
+                  collection = collection.join(', ');
+                } else if (collection) {
+                  collection = String(collection);
+                }
               }
-            });
-          }
-          // Also add pipeline ID as an option (most recent first)
-          if (p.id && !step1JobIds.some(j => j.value === `pipeline_${p.id}`)) {
-            step1JobIds.push({
-              value: `pipeline_${p.id}`,
-              label: `Pipeline ${p.id} - All jobs (${new Date(p.created_at).toLocaleDateString()})`
-            });
-          }
+            }
+            
+            // Build info string in format: AOI, Collection (Years - Months)
+            const mainParts = [];
+            if (aoi) mainParts.push(aoi);
+            if (collection) mainParts.push(collection);
+            
+            const timeParts = [];
+            if (years) timeParts.push(years);
+            if (months) timeParts.push(months);
+            
+            let infoStr = '';
+            if (mainParts.length > 0) {
+              infoStr = mainParts.join(', ');
+            }
+            if (timeParts.length > 0) {
+              infoStr += (infoStr ? ' ' : '') + `(${timeParts.join(' - ')})`;
+            }
+            infoStr = infoStr ? ` - ${infoStr}` : '';
+            
+            // Extract job IDs from pipeline results
+            if (fullPipeline.results) {
+              Object.entries(fullPipeline.results).forEach(([stepName, result]) => {
+                if (result.job_id) {
+                  step1JobIds.push({
+                    value: result.job_id,
+                    label: `Job ${result.job_id} - ${stepName} (Pipeline ${p.id}${infoStr})`
+                  });
+                }
+              });
+            }
+            // Also add pipeline ID as an option (most recent first)
+            if (p.id && !step1JobIds.some(j => j.value === `pipeline_${p.id}`)) {
+              step1JobIds.push({
+                value: `pipeline_${p.id}`,
+                label: `Pipeline ${p.id} - All jobs${infoStr}`
+              });
+            }
         });
         // Remove duplicates based on value
         const uniqueStep1JobIds = step1JobIds.filter((job, index, self) =>

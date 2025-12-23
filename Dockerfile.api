@@ -23,6 +23,11 @@ RUN apt-get update && apt-get install -y \
     proj-data \
     proj-bin \
     libgeos-dev \
+    # --- OpenCL: ICD loader + CPU fallback platform ---
+    ocl-icd-libopencl1 \
+    mesa-opencl-icd \
+    clinfo \
+    && mkdir -p /etc/OpenCL/vendors \
     && rm -rf /var/lib/apt/lists/*
 
 # Initialize conda and install mamba (faster, better dependency solver)
