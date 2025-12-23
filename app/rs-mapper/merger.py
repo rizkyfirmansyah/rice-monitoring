@@ -5,15 +5,6 @@ from typing import List
 from argparse import ArgumentParser
 
 def configure_gdal_opencl():
-    """
-    Configure GDAL/GeoStack OpenCL based on GPU availability and environment settings.
-    
-    - If ENABLE_GPU=1 (or YES/TRUE), OpenCL is enabled (GPU acceleration)
-    - If ENABLE_GPU=0 (or unset), OpenCL is disabled (safe default, prevents clGetPlatformIDs errors)
-    - If CPL_OPENCL is explicitly set, that value is respected
-    
-    This must be called BEFORE importing GeoStack or GDAL libraries.
-    """
     # Ensure OpenCV OpenCL is disabled (prevents "Cannot initialise OpenCL" errors)
     os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")
     os.environ.setdefault("OPENCV_OPENCL_DEVICE", "disabled")
@@ -23,22 +14,30 @@ def configure_gdal_opencl():
         # User has explicitly enabled it (ENABLE_GPU=1), respect that
         return
     
-    # Check ENABLE_GPU environment variable
+    # HARD enforce OpenCL disable after config env injection
     enable_gpu = os.environ.get("ENABLE_GPU", "0").upper() in ("1", "YES", "TRUE")
-    
     if not enable_gpu:
-        # GPU not enabled, disable OpenCL to prevent clGetPlatformIDs errors
-        # Set multiple environment variables to ensure OpenCL is disabled
+        # Override (not setdefault) so config/env cannot re-enable OpenCL
+        os.environ["OPENCV_OPENCL_RUNTIME"] = "disabled"
+        os.environ["OPENCV_OPENCL_DEVICE"] = "disabled"
         os.environ["CPL_OPENCL"] = "NO"
+        os.environ["OPENCL_DEVICE"] = "OFF"
+        os.environ["OPENCL_DRIVER"] = "OFF"
         os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
-        # Additional OpenCL disable flags for GeoStack/other libraries
-        os.environ.setdefault("OPENCL_DEVICE", "OFF")
-        os.environ.setdefault("OPENCL_DRIVER", "OFF")
-    # else: OpenCL enabled, let GDAL use GPU acceleration
 
 # Configure OpenCL BEFORE importing ANY GDAL or GeoStack libraries
 # This is critical - OpenCL initialization happens at import time
 configure_gdal_opencl()
+
+# Force-disable OpenCV OpenCL at runtime (not just env vars)
+try:
+    import cv2
+    try:
+        cv2.ocl.setUseOpenCL(False)
+    except Exception:
+        pass
+except Exception:
+    pass
 
 # Optional override to use a local GeoStack source build instead of a pip/conda install.
 # Example:
