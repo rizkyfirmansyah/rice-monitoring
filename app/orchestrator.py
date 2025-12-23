@@ -163,9 +163,16 @@ class PipelineOrchestrator:
                         raise ValueError("BOUNDS must be provided for HLS downloads")
                     
                     # HLS config needs TIME_BOUNDS, OUTDIR, BOUNDS, COLLECTION
+                    outdir = config.get("OUTDIR") or config.get("outdir", str(Path(workdir) / "hls"))
+                    # Ensure OUTDIR is absolute and exists
+                    if not os.path.isabs(outdir):
+                        outdir = str(Path(workdir) / outdir)
+                    outdir = os.path.abspath(outdir)
+                    os.makedirs(outdir, exist_ok=True)
+                    
                     hls_config = {
                         "WORKDIR": workdir,
-                        "OUTDIR": config.get("OUTDIR") or config.get("outdir", str(Path(workdir) / "hls")),
+                        "OUTDIR": outdir,
                         "BOUNDS": bounds,
                         "COLLECTION": collection,
                     }
@@ -207,11 +214,23 @@ class PipelineOrchestrator:
                         else:
                             raise ValueError("Either TIME_BOUNDS or YEARS/MONTHS must be provided for HLS downloads")
                     else:
-                        hls_config["TIME_BOUNDS"] = time_bounds
+                        # Ensure TIME_BOUNDS is a list of two datetime strings
+                        if isinstance(time_bounds, list) and len(time_bounds) == 2:
+                            hls_config["TIME_BOUNDS"] = time_bounds
+                        else:
+                            raise ValueError(f"TIME_BOUNDS must be a list of two datetime strings, got: {time_bounds}")
+                    
+                    # Log the config for debugging
+                    loguru_logger.info(f"HLS config to be written: {hls_config}")
                     
                     with tempfile.NamedTemporaryFile(mode='w', suffix='.yml', delete=False) as f:
-                        yaml.dump(hls_config, f)
+                        yaml.dump(hls_config, f, default_flow_style=False)
                         config_path = f.name
+                    
+                    # Verify config file was created and is readable
+                    if not Path(config_path).exists():
+                        raise FileNotFoundError(f"Failed to create config file: {config_path}")
+                    loguru_logger.info(f"Created HLS config file: {config_path}")
                     
                     # Verify .netrc authentication file exists (HLS uses earthaccess)
                     netrc_path = Path.home() / ".netrc"
@@ -247,12 +266,29 @@ class PipelineOrchestrator:
                         raise FileNotFoundError(f"Config file not found: {abs_config_path}")
                     if not Path(abs_workdir).exists():
                         raise FileNotFoundError(f"Working directory not found: {abs_workdir}")
+                    # Capture output to see actual errors
                     result = subprocess.run(
                         [sys.executable, abs_script_path, '--config', abs_config_path],
                         cwd=abs_workdir,
-                        capture_output=False,
-                        check=True
+                        capture_output=True,
+                        text=True,
+                        check=False  # Don't raise immediately, check result manually
                     )
+                    
+                    # Log output for debugging
+                    if result.stdout:
+                        loguru_logger.info(f"HLS download stdout: {result.stdout}")
+                    if result.stderr:
+                        loguru_logger.error(f"HLS download stderr: {result.stderr}")
+                    
+                    # Check if command succeeded
+                    if result.returncode != 0:
+                        error_msg = f"HLS download failed with exit code {result.returncode}"
+                        if result.stderr:
+                            error_msg += f": {result.stderr}"
+                        elif result.stdout:
+                            error_msg += f": {result.stdout}"
+                        raise RuntimeError(error_msg)
                     
                     loguru_logger.info(f"Completed HLS download job {job.id}")
                     job.status = JobStatus.COMPLETED
