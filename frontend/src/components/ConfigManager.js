@@ -384,6 +384,18 @@ const ConfigManager = () => {
     { value: 12, label: '12 - December' },
   ];
 
+  const allMonthsValue = Array.from({ length: 12 }, (_, i) => i + 1);
+  const monthsSelectOptions = [
+    {
+      label: 'Quick pick',
+      options: [{ value: '__ALL_MONTHS__', label: 'All months (1–12)' }],
+    },
+    {
+      label: 'Months',
+      options: monthOptions,
+    },
+  ];
+
   const formatMonths = (months) => {
     if (!months) return null;
     const monthNames = [
@@ -1493,14 +1505,28 @@ const ConfigManager = () => {
                   <Select
                     isMulti
                     closeMenuOnSelect={false}
-                    value={(Array.isArray(pipelineRequest.months) ? pipelineRequest.months : [])
-                      .map(m => monthOptions.find(opt => opt.value === m))
-                      .filter(Boolean)}
+                    value={(() => {
+                      const months = Array.isArray(pipelineRequest.months) ? pipelineRequest.months : [];
+                      if (months.length === 12 && months.every((m, i) => m === allMonthsValue[i])) {
+                        return [{ value: '__ALL_MONTHS__', label: 'All months (1–12)' }];
+                      }
+                      return months
+                        .map(m => monthOptions.find(opt => opt.value === m))
+                        .filter(Boolean);
+                    })()}
                     onChange={(selectedOptions) => {
                       const values = selectedOptions ? selectedOptions.map(opt => opt.value) : [];
-                      setPipelineRequest(prev => ({ ...prev, months: values }));
+                      if (values.includes('__ALL_MONTHS__')) {
+                        setPipelineRequest(prev => ({ ...prev, months: allMonthsValue }));
+                        return;
+                      }
+                      // Keep only numeric month values (1..12)
+                      const monthNums = values
+                        .map(v => (typeof v === 'number' ? v : parseInt(String(v), 10)))
+                        .filter(n => Number.isFinite(n) && n >= 1 && n <= 12);
+                      setPipelineRequest(prev => ({ ...prev, months: monthNums }));
                     }}
-                    options={monthOptions}
+                    options={monthsSelectOptions}
                     className="pipeline-input"
                     classNamePrefix="select"
                     placeholder="Select months (optional)"
