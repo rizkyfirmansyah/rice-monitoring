@@ -27,19 +27,28 @@ EOF
     exit 127
 fi
 
-#sensor=$1
-#dataYear=$2
+sensor=${1:-${sensor:-sentinel30}}
+dataYear=${2:-${dataYear:-2024}}
 
-if [[ -z $sensor ]];then
-    sensor=sentinel30
-fi
+# Base data dir inside the container
+DATA_DIR=${DATA_DIR:-${BALI_BASE_DIR:-/app/data}}
 
-if [[ -z $dataYear ]];then
-    dataYear=2024
+# Map pipeline sensor names -> HLS sensor codes / output dirs
+sensor_code=""
+if [[ "$sensor" == "sentinel30" || "$sensor" == "S30" || "$sensor" == "s30" ]]; then
+    sensor_code="S30"
+elif [[ "$sensor" == "landsat30" || "$sensor" == "L30" || "$sensor" == "l30" ]]; then
+    sensor_code="L30"
+elif [[ "$sensor" == "ecostress" ]]; then
+    sensor_code="ecostress"
+else
+    echo "Unknown sensor '$sensor' (expected sentinel30|landsat30|ecostress)."
+    exit 2
 fi
 
 workdir=/app/app/rs-mapper
-outdir=/app/app/rs-mapper/$sensor
+# Input/output root for mosaics and derived indices
+outdir="${DATA_DIR}/${sensor_code}"
 PYTHON=$(which python)
 
 if [[ $sensor == ecostress ]];then
@@ -50,11 +59,9 @@ if [[ $sensor == ecostress ]];then
             $date_doy --outdir-root $outdir
     done
 else
-    if [[ $sensor == sentinel30 ]];then
-        # bandlist=( B04 B08 )
+    if [[ "$sensor_code" == "S30" ]];then
         bandlist=( B04 B03 B08 B11 )
-    elif [[ $sensor == landsat30 ]];then
-        # bandlist=( B04 B05 )
+    elif [[ "$sensor_code" == "L30" ]];then
         bandlist=( B04 B03 B05 B06 )
     fi
 
@@ -64,13 +71,9 @@ else
         do
             date_doy=$(basename $datadir)
             $PYTHON $workdir/mosaic_L30_job.py \
-                $band $date_doy --sensor $sensor \
-                --outdir-root $outdir --skip-if-exists
+                $band $date_doy --sensor $sensor_code \
+                --workdir "$DATA_DIR" \
+                --outdir-root "$outdir" --skip-if-exists
         done
     done
-
-    bash $workdir/compute_ndvi.sh $dataYear
-    #bash compute_ndwi.sh $dataYear
-    bash $workdir/compute_lswi.sh $dataYear
-    #bash compute_mndwi.sh $dataYear
 fi

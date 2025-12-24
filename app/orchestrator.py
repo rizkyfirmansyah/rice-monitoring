@@ -161,11 +161,12 @@ class PipelineOrchestrator:
                         raise ValueError("BOUNDS must be provided for HLS downloads")
                     
                     # HLS config needs TIME_BOUNDS, OUTDIR, BOUNDS, COLLECTION
-                    outdir = config.get("OUTDIR") or config.get("outdir", str(Path(workdir) / "hls"))
-                    # Ensure OUTDIR is absolute and exists
-                    if not os.path.isabs(outdir):
-                        outdir = str(Path(workdir) / outdir)
-                    outdir = os.path.abspath(outdir)
+                    #
+                    # IMPORTANT (requested): keep ALL downloaded imagery collections under ONE directory
+                    # so downstream steps can scan a single canonical location.
+                    # Canonical: /app/data/sentinel_downloads/hls
+                    outdir_base = Path(settings.SENTINEL_DOWNLOADS_DIR) / "hls"
+                    outdir = os.path.abspath(str(outdir_base))
                     os.makedirs(outdir, exist_ok=True)
                     
                     hls_config = {
@@ -246,32 +247,66 @@ class PipelineOrchestrator:
                         except Exception as e:
                             loguru_logger.warning(f"Could not verify .netrc file: {e}")
                     
-                    # Execute HLS download
+                    # Execute HLS download(s)
                     std_logger.info(f"Starting HLS download job {job.id}")
                     std_logger.info(f"Collection: {collection}")
                     std_logger.info(f"Config: {hls_config}")
 
                     from app.services.hls_download import download_hls
 
-                    result = download_hls(
-                        bounds=hls_config["BOUNDS"],
-                        time_bounds=hls_config.get("TIME_BOUNDS"),
-                        collection=str(hls_config["COLLECTION"]).upper(),
-                        outdir=hls_config["OUTDIR"],
-                        logger=loguru_logger,
-                    )
+                    # Allow downloading "all HLS collections" in one job.
+                    # - If COLLECTION is HLSS30 or HLSL30 -> single.
+                    # - If COLLECTION is "HLS" / "HLS_ALL" / "ALL" -> both S30+L30.
+                    # - If COLLECTION is a list -> download each.
+                    col_raw = config.get("COLLECTION") or config.get("collection", "HLSS30")
+                    if isinstance(col_raw, (list, tuple)):
+                        collections_to_download = [str(c).upper() for c in col_raw]
+                    else:
+                        col_norm = str(col_raw).upper()
+                        if col_norm in ("HLS", "HLS_ALL", "ALL", "HLSBOTH", "HLS_BOTH"):
+                            collections_to_download = ["HLSS30", "HLSL30"]
+                        else:
+                            collections_to_download = [col_norm]
+
+                    results_by_collection = {}
+                    all_downloaded_files = []
+                    total_granules_found = 0
+                    total_files_downloaded = 0
+
+                    for col in collections_to_download:
+                        res = download_hls(
+                            bounds=hls_config["BOUNDS"],
+                            time_bounds=hls_config.get("TIME_BOUNDS"),
+                            collection=str(col).upper(),
+                            outdir=hls_config["OUTDIR"],
+                            logger=loguru_logger,
+                        )
+                        results_by_collection[col] = {
+                            "outdir": res.outdir,
+                            "time_bounds": list(res.time_bounds),
+                            "bbox": list(res.bbox),
+                            "granules_found": res.granules_found,
+                            "files_downloaded": res.files_downloaded,
+                            "downloaded_files": list(res.downloaded_files),
+                        }
+                        all_downloaded_files.extend(list(res.downloaded_files))
+                        total_granules_found += int(res.granules_found or 0)
+                        total_files_downloaded += int(res.files_downloaded or 0)
                     
                     loguru_logger.info(f"Completed HLS download job {job.id}")
                     job.status = JobStatus.COMPLETED
                     job.completed_at = datetime.utcnow()
                     job.job_metadata = {
                         "collection": collection,
+                        "collections": collections_to_download,
                         "type": "hls",
-                        "outdir": result.outdir,
-                        "time_bounds": list(result.time_bounds),
-                        "bbox": list(result.bbox),
-                        "granules_found": result.granules_found,
-                        "files_downloaded": result.files_downloaded,
+                        # Canonical outdir for all HLS downloads
+                        "outdir": outdir,
+                        "results_by_collection": results_by_collection,
+                        "granules_found": total_granules_found,
+                        "files_downloaded": total_files_downloaded,
+                        # Persist full list for traceability/auditing (requested).
+                        "downloaded_files": all_downloaded_files,
                     }
                     
                 else:
@@ -838,7 +873,100 @@ class PipelineOrchestrator:
                 
                 # Set workdir environment if provided
                 if workdir:
-                    os.environ["workdir"] = workdir
+                    # Normalize workdir: config sometimes uses "data" (relative), but inside the
+                    # container the canonical data volume is settings.BALI_BASE_DIR (/app/data).
+                    w = str(workdir).strip()
+                    if w in ("data", "./data"):
+                        w = str(Path(settings.BALI_BASE_DIR))
+                    elif not Path(w).is_absolute():
+                        # Interpret other relative paths as relative to /app (container WORKDIR)
+                        w = str((Path("/app") / w).resolve())
+                    os.environ["workdir"] = w
+                    workdir = w
+
+                # -----------------------------------------------------------------
+                # HLS input staging:
+                # Ensure RS preprocessing scans `/app/data/sentinel_downloads/hls`
+                # and builds the directory structure expected by the mosaicker:
+                #   /app/data/S30/<YYYYDDD>/*.tif
+                #   /app/data/L30/<YYYYDDD>/*.tif
+                # Source layout (from downloader):
+                #   /app/data/sentinel_downloads/hls/<year>/*.tif
+                # -----------------------------------------------------------------
+                def _stage_hls_inputs(hls_root: Path, out_root: Path, data_year: int) -> Dict[str, Any]:
+                    src_year_dir = hls_root / str(data_year)
+                    staged = 0
+                    skipped = 0
+                    errors: List[str] = []
+                    by_sensor: Dict[str, int] = {}
+                    date_doys: set[str] = set()
+
+                    if not src_year_dir.exists():
+                        return {
+                            "source_dir": str(src_year_dir),
+                            "exists": False,
+                            "staged_files": 0,
+                            "skipped_files": 0,
+                            "by_sensor": {},
+                            "date_doys": [],
+                            "errors": [],
+                        }
+
+                    for f in sorted(src_year_dir.glob("*.tif")):
+                        name = f.name
+                        parts = name.split(".")
+                        # Expected: HLS.<S30|L30>.<tile>.<YYYYDDDThhmmss>.v2.0.<band>.tif
+                        if len(parts) < 7:
+                            skipped += 1
+                            continue
+                        sensor_code = parts[1].upper()
+                        date_part = parts[3]
+                        if len(date_part) < 7:
+                            skipped += 1
+                            continue
+                        date_doy = date_part[:7]
+                        if sensor_code not in ("S30", "L30"):
+                            skipped += 1
+                            continue
+
+                        dest_dir = out_root / sensor_code / date_doy
+                        dest_dir.mkdir(parents=True, exist_ok=True)
+                        dest_path = dest_dir / name
+                        if dest_path.exists():
+                            skipped += 1
+                            continue
+                        try:
+                            # Prefer symlink to avoid extra disk usage.
+                            os.symlink(str(f), str(dest_path))
+                            staged += 1
+                            by_sensor[sensor_code] = by_sensor.get(sensor_code, 0) + 1
+                            date_doys.add(date_doy)
+                        except Exception as e:
+                            # Fallback to copying if filesystem doesn't support symlinks.
+                            try:
+                                import shutil
+                                shutil.copy2(str(f), str(dest_path))
+                                staged += 1
+                                by_sensor[sensor_code] = by_sensor.get(sensor_code, 0) + 1
+                                date_doys.add(date_doy)
+                            except Exception as e2:
+                                errors.append(f"{name}: symlink_err={e} copy_err={e2}")
+
+                    return {
+                        "source_dir": str(src_year_dir),
+                        "exists": True,
+                        "staged_files": staged,
+                        "skipped_files": skipped,
+                        "by_sensor": by_sensor,
+                        "date_doys_count": len(date_doys),
+                        "date_doys_sample": sorted(list(date_doys))[:10],
+                        "errors_sample": errors[:10],
+                    }
+
+                # Always stage from /app/data/sentinel_downloads/hls (requested by user)
+                hls_root = Path(settings.SENTINEL_DOWNLOADS_DIR) / "hls"
+                stage_info = _stage_hls_inputs(hls_root=hls_root, out_root=Path(workdir), data_year=int(year))
+                loguru_logger.info(f"HLS staging: {stage_info}")
                 
                 loguru_logger.info(f"Preprocessing config: year={year}, sensor={sensor}, workdir={workdir}")
                 
@@ -849,15 +977,25 @@ class PipelineOrchestrator:
                     import subprocess
                     mosaic_script = rs_path / "run_mosaicer.sh"
                     if mosaic_script.exists():
-                        result = subprocess.run(
-                            ["bash", str(mosaic_script), sensor, str(year)],
+                        # Run both sensors by default (merge step expects both when available)
+                        sensors = config.get("sensors") or [sensor]
+                        if isinstance(sensors, str):
+                            sensors = [sensors]
+                        # If user configured "sentinel30" only, still try landsat30 if HLS provides it.
+                        if "landsat30" not in [str(s).lower() for s in sensors]:
+                            sensors = list(sensors) + ["landsat30"]
+
+                        for s in sensors:
+                            result = subprocess.run(
+                                ["bash", str(mosaic_script), str(s), str(year)],
                             cwd=str(rs_path),
                             capture_output=True,
-                            text=True
-                        )
-                        if result.returncode != 0:
-                            raise RuntimeError(f"Mosaicking failed: {result.stderr}")
-                        loguru_logger.info("Mosaicking completed")
+                                text=True,
+                                env=dict(os.environ, DATA_DIR=str(workdir), BALI_BASE_DIR=str(workdir)),
+                            )
+                            if result.returncode != 0:
+                                raise RuntimeError(f"Mosaicking failed ({s}): {result.stderr or result.stdout}")
+                            loguru_logger.info(f"Mosaicking completed ({s})")
                     else:
                         # Fallback: run Python script directly
                         loguru_logger.info("Running Python mosaicking...")
@@ -878,7 +1016,8 @@ class PipelineOrchestrator:
                             ["bash", str(ndvi_script), str(year)],
                             cwd=str(rs_path),
                             capture_output=True,
-                            text=True
+                            text=True,
+                            env=dict(os.environ, DATA_DIR=str(workdir), BALI_BASE_DIR=str(workdir)),
                         )
                         if result.returncode != 0:
                             loguru_logger.warning(f"NDVI computation warning: {result.stderr}")
@@ -892,7 +1031,8 @@ class PipelineOrchestrator:
                             ["bash", str(lswi_script), str(year)],
                             cwd=str(rs_path),
                             capture_output=True,
-                            text=True
+                            text=True,
+                            env=dict(os.environ, DATA_DIR=str(workdir), BALI_BASE_DIR=str(workdir)),
                         )
                         if result.returncode != 0:
                             loguru_logger.warning(f"LSWI computation warning: {result.stderr}")

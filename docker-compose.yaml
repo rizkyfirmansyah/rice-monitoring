@@ -116,6 +116,11 @@ services:
       # Conda environment variables
       - CONDA_PREFIX=/opt/conda/envs/rice-monitoring
       - CONDA_HOME=/opt/conda/envs/rice-monitoring/etc/OpenCL/vendors
+      # PROJ/GDAL data directories (fixes "PROJ: ... Open of .../share/proj failed")
+      - PROJ_LIB=/opt/conda/envs/rice-monitoring/share/proj
+      - GDAL_DATA=/opt/conda/envs/rice-monitoring/share/gdal
+      - PROJ_NETWORK=OFF
+      - GTIFF_SRS_SOURCE=EPSG
       # Ensure HOME is set for .netrc location
       - HOME=/root
     volumes:

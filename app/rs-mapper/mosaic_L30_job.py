@@ -42,6 +42,8 @@ def parse_args():
     # p.add_argument("--min-fraction", type=float, default=0.05,
     #                help="Minimum fractional coverage to include a tile")
     p.add_argument("--sensor", type=str, default="L30", choices=['S30', 'L30'])
+    p.add_argument("--workdir", default=os.environ.get("WORKDIR") or os.environ.get("BALI_BASE_DIR") or "/app/data",
+                   help="Root directory containing sensor/date folders (default: $WORKDIR or $BALI_BASE_DIR or /app/data)")
     p.add_argument("--outdir-root", default="mosaics_L30",
                    help="Root output directory (creates per-year subdir)")
     p.add_argument("--skip-if-exists", action="store_true",
@@ -64,7 +66,7 @@ def main():
     # md["fileDate"] = md["fileDateTime"].dt.date
     # target_date = pd.to_datetime(args.date_iso).date()
     sensor = args.sensor
-    workdir = "/app"
+    workdir = args.workdir
     target = list(Path(workdir, sensor, args.date_doy).glob(
         f"*{args.band}*.tif"
     ))
