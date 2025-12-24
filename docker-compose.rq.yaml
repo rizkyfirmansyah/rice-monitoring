@@ -50,6 +50,10 @@ services:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_URL=${REDIS_URL:-}
+      # GeoServer URL split (mostly used when running publish from a worker context)
+      - GEOSERVER_INTERNAL_URL=${GEOSERVER_INTERNAL_URL:-http://geoserver:8080/geoserver}
+      - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-http://localhost:${GEOSERVER_PORT:-8080}/geoserver}
+      - GEOSERVER_URL=${GEOSERVER_URL:-http://geoserver:8080/geoserver}
       - GEOSTACK_SRC=${GEOSTACK_SRC:-}
       - GEOSTACK_PATH=${GEOSTACK_PATH:-}
       - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
@@ -91,6 +95,9 @@ services:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_URL=${REDIS_URL:-}
+      - GEOSERVER_INTERNAL_URL=${GEOSERVER_INTERNAL_URL:-http://geoserver:8080/geoserver}
+      - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-http://localhost:${GEOSERVER_PORT:-8080}/geoserver}
+      - GEOSERVER_URL=${GEOSERVER_URL:-http://geoserver:8080/geoserver}
       - GEOSTACK_SRC=${GEOSTACK_SRC:-}
       - GEOSTACK_PATH=${GEOSTACK_PATH:-}
       - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}

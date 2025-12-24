@@ -85,7 +85,13 @@ services:
       - REDIS_URL=${REDIS_URL:-}
       - API_HOST=0.0.0.0
       - API_PORT=8000
-      - GEOSERVER_URL=http://geoserver:8080/geoserver
+      # GeoServer URL split:
+      # - INTERNAL is used by the API container to call GeoServer REST.
+      # - PUBLIC is used by the browser/UI for clickable links.
+      - GEOSERVER_INTERNAL_URL=${GEOSERVER_INTERNAL_URL:-http://geoserver:8080/geoserver}
+      - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-http://localhost:${GEOSERVER_PORT:-8080}/geoserver}
+      # Backward compatible single URL (kept for older code/clients)
+      - GEOSERVER_URL=${GEOSERVER_INTERNAL_URL:-http://geoserver:8080/geoserver}
       - GEOSERVER_USERNAME=${GEOSERVER_USERNAME:-admin}
       - GEOSERVER_PASSWORD=${GEOSERVER_PASSWORD:-geoserver}
       - GEOSERVER_WORKSPACE=${GEOSERVER_WORKSPACE:-rice_monitoring}

@@ -48,7 +48,7 @@ const groupedVariables = {
     'API_HOST', 'API_PORT', 'API_RELOAD', 'LOG_LEVEL'
   ],
   'GeoServer': [
-    'GEOSERVER_URL', 'GEOSERVER_USERNAME', 'GEOSERVER_PASSWORD',
+    'GEOSERVER_URL', 'GEOSERVER_INTERNAL_URL', 'GEOSERVER_PUBLIC_URL', 'GEOSERVER_USERNAME', 'GEOSERVER_PASSWORD',
     'GEOSERVER_WORKSPACE', 'GEOSERVER_STORE_NAME', 'GEOSERVER_PORT'
   ],
   'Other': []
@@ -916,7 +916,11 @@ const ConfigManager = () => {
       const apiUrl = API_BASE_URL || '';
       
       // Get GeoServer URL from config
-      const geoserverUrl = variables.GEOSERVER_URL || 'http://geoserver:8080/geoserver';
+      // Use public URL for UI links (browser), internal URL is used by backend for REST calls.
+      const geoserverUrl =
+        variables.GEOSERVER_PUBLIC_URL ||
+        variables.GEOSERVER_URL ||
+        'http://localhost:8080/geoserver';
       const workspace = variables.GEOSERVER_WORKSPACE || 'rice_monitoring';
       
       // Create a pipeline step to publish to GeoServer
@@ -1165,14 +1169,22 @@ const ConfigManager = () => {
     step3Loading ||
     pipelineLoading;
   
-  // Check if outputs exist (allows enabling buttons even if pipelines aren't tracked)
-  const hasInferenceOutputs = inferenceOutputs?.exists && inferenceOutputs?.items && inferenceOutputs.items.length > 0;
+  // Check if inference outputs exist (best-effort; allows enabling buttons even if pipelines aren't tracked)
+  const hasInferenceOutputs =
+    inferenceOutputs?.exists && Array.isArray(inferenceOutputs?.items) && inferenceOutputs.items.length > 0;
+
+  // GeoServer publish expects classification GeoTIFF(s) matching "*_class_xgb.tif" under results/inference.
+  // Tighten enablement so the button only becomes active when a publishable file exists.
+  const hasPublishableInferenceTifs =
+    inferenceOutputs?.exists &&
+    Array.isArray(inferenceOutputs?.items) &&
+    (inferenceOutputs.items || []).some((it) => !it?.is_dir && /_class_xgb\.tif$/i.test(it?.path || ""));
   
-  // For sequential steps: step2 requires step1 OR outputs exist, step3 requires step2 OR outputs exist, geoserver requires step3 OR outputs exist
-  // This allows buttons to be enabled when outputs are refreshed, enabling independent step execution
+  // For sequential steps: step2 requires step1 OR outputs exist, step3 requires step2 OR outputs exist.
+  // For publish: require step3 completion OR a publishable inference tif on disk.
   const step2Enabled = step1Completed || hasInferenceOutputs;
   const step3Enabled = step2Completed || hasInferenceOutputs;
-  const geoserverEnabled = step3Completed || hasInferenceOutputs;
+  const geoserverEnabled = step3Completed || hasPublishableInferenceTifs;
 
   if (loading) {
     return (
@@ -1775,7 +1787,13 @@ const ConfigManager = () => {
                         onClick={publishToGeoServer}
                         className="btn btn-primary btn-step"
                         disabled={isAnyStepRunning || !geoserverEnabled}
-                        title={isAnyStepRunning ? 'Another step is running' : !geoserverEnabled ? 'Complete Step 3 first or refresh outputs' : 'Publish inference results to GeoServer'}
+                        title={
+                          isAnyStepRunning
+                            ? 'Another step is running'
+                            : !geoserverEnabled
+                              ? 'Complete Step 3 or ensure a *_class_xgb.tif exists in results/inference (then Refresh Outputs)'
+                              : 'Publish inference results to GeoServer'
+                        }
                         style={{
                           opacity: (geoserverEnabled && !isAnyStepRunning) ? 1 : 0.5,
                           cursor: (geoserverEnabled && !isAnyStepRunning) ? 'pointer' : 'not-allowed'

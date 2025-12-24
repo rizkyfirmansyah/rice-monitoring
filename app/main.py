@@ -964,9 +964,21 @@ def get_config_schema():
         
         # GeoServer Configuration
         "GEOSERVER_URL": {
-            "description": "GeoServer base URL (e.g., http://localhost:8080/geoserver)",
+            "description": "Legacy GeoServer base URL (backward compatible). Prefer GEOSERVER_INTERNAL_URL + GEOSERVER_PUBLIC_URL.",
             "type": "string",
             "default": current_values.get("GEOSERVER_URL", "http://geoserver:8080/geoserver"),
+            "required": False
+        },
+        "GEOSERVER_INTERNAL_URL": {
+            "description": "GeoServer base URL for container-to-container REST calls (e.g., http://geoserver:8080/geoserver)",
+            "type": "string",
+            "default": current_values.get("GEOSERVER_INTERNAL_URL", current_values.get("GEOSERVER_URL", "http://geoserver:8080/geoserver")),
+            "required": False
+        },
+        "GEOSERVER_PUBLIC_URL": {
+            "description": "GeoServer base URL for browser/UI links (e.g., http://localhost:8080/geoserver)",
+            "type": "string",
+            "default": current_values.get("GEOSERVER_PUBLIC_URL", "http://localhost:8080/geoserver"),
             "required": False
         },
         "GEOSERVER_USERNAME": {

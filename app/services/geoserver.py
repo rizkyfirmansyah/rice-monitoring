@@ -20,7 +20,14 @@ class GeoServerClient:
         password: Optional[str] = None,
         workspace: Optional[str] = None
     ):
-        self.base_url = base_url or settings.GEOSERVER_URL or "http://geoserver:8080/geoserver"
+        # Use internal URL for server-to-server REST calls (works inside Docker).
+        # Fall back to legacy GEOSERVER_URL for backward compatibility.
+        self.base_url = (
+            base_url
+            or settings.GEOSERVER_INTERNAL_URL
+            or settings.GEOSERVER_URL
+            or "http://geoserver:8080/geoserver"
+        )
         self.username = username or settings.GEOSERVER_USERNAME or "admin"
         self.password = password or settings.GEOSERVER_PASSWORD or "geoserver"
         self.workspace = workspace or settings.GEOSERVER_WORKSPACE or "rice_monitoring"
@@ -30,7 +37,13 @@ class GeoServerClient:
         """Make a request to GeoServer REST API"""
         url = f"{self.base_url}/rest/{endpoint}"
         kwargs.setdefault("auth", self.auth)
-        kwargs.setdefault("headers", {"Content-Type": "application/xml"})
+        # Don't force Content-Type on GET/DELETE; GeoServer REST is picky and some endpoints
+        # behave differently depending on representation (xml/json). Callers can override.
+        headers = kwargs.pop("headers", None) or {}
+        if method.upper() in ("POST", "PUT", "PATCH"):
+            headers.setdefault("Content-Type", "application/xml")
+        headers.setdefault("Accept", "application/json")
+        kwargs["headers"] = headers
         
         try:
             response = requests.request(method, url, **kwargs)
@@ -44,7 +57,7 @@ class GeoServerClient:
         """Check if workspace exists"""
         workspace_name = workspace_name or self.workspace
         try:
-            response = self._request("GET", f"workspaces/{workspace_name}")
+            response = self._request("GET", f"workspaces/{workspace_name}.json")
             return response.status_code == 200
         except requests.exceptions.HTTPError:
             return False
@@ -72,7 +85,7 @@ class GeoServerClient:
         
         # Check if store exists
         try:
-            self._request("GET", f"workspaces/{workspace_name}/datastores/{store_name}")
+            self._request("GET", f"workspaces/{workspace_name}/datastores/{store_name}.json")
             logger.info(f"Data store '{store_name}' already exists")
             return True
         except requests.exceptions.HTTPError:
@@ -116,7 +129,10 @@ class GeoServerClient:
         try:
             # Check if layer already exists
             try:
-                self._request("GET", f"workspaces/{workspace_name}/datastores/{store_name}/featuretypes/{layer_name}")
+                self._request(
+                    "GET",
+                    f"workspaces/{workspace_name}/datastores/{store_name}/featuretypes/{layer_name}.json",
+                )
                 logger.info(f"Layer '{layer_name}' already exists")
                 return True
             except requests.exceptions.HTTPError:
@@ -149,7 +165,10 @@ class GeoServerClient:
         try:
             # Check if layer already exists
             try:
-                self._request("GET", f"workspaces/{workspace_name}/coveragestores/{store_name}/coverages/{layer_name}")
+                self._request(
+                    "GET",
+                    f"workspaces/{workspace_name}/coveragestores/{store_name}/coverages/{layer_name}.json",
+                )
                 logger.info(f"Layer '{layer_name}' already exists")
                 return True
             except requests.exceptions.HTTPError:
@@ -195,16 +214,21 @@ class GeoServerClient:
         try:
             # Check if style exists
             try:
-                self._request("GET", f"styles/{style_name}")
+                # GeoServer REST expects an explicit representation.
+                self._request("GET", f"styles/{style_name}.json")
                 logger.info(f"Style '{style_name}' already exists")
                 return True
             except requests.exceptions.HTTPError:
                 pass
             
-            # Create style
-            self._request("POST", f"workspaces/{workspace_name}/styles", 
-                         data=sld_content,
-                         headers={"Content-Type": "application/vnd.ogc.sld+xml"})
+            # Create style in workspace. GeoServer expects ?name=... when uploading raw SLD content.
+            self._request(
+                "POST",
+                f"workspaces/{workspace_name}/styles",
+                params={"name": style_name},
+                data=sld_content,
+                headers={"Content-Type": "application/vnd.ogc.sld+xml", "Accept": "application/json"},
+            )
             logger.info(f"Created style '{style_name}'")
             return True
         except Exception as e:

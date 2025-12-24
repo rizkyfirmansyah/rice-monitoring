@@ -2,7 +2,7 @@
 import os
 import sys
 from pathlib import Path
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Literal, Union
 import argparse
 import logging
 
@@ -171,18 +171,26 @@ def publish_tif_as_raster(tif_path: Path, layer_name: str,
         return False
 
 
-def publish_tif_as_vector(tif_path: Path, layer_name: str,
-                         geoserver_client: GeoServerClient,
-                         output_dir: Path,
-                         class_value: int = 1) -> bool:
+PublishResult = Union[Literal["published"], Literal["skipped_no_pixels"], Literal["failed"]]
+
+
+def publish_tif_as_vector(
+    tif_path: Path,
+    layer_name: str,
+    geoserver_client: GeoServerClient,
+    output_dir: Path,
+    class_value: int = 1,
+) -> PublishResult:
     """Convert TIF to vector and publish as vector layer in GeoServer"""
     try:
         # Convert TIF to shapefile
         output_shp = output_dir / f"{layer_name}.shp"
         
         if not polygonize_tif(tif_path, output_shp, class_value):
-            logger.error(f"Failed to convert {tif_path} to vector")
-            return False
+            # Common, non-fatal case: there are no class=1 pixels → nothing to publish.
+            # Treat as skipped so the overall publish job doesn't fail the whole batch.
+            logger.warning(f"Skipping vector publish; no class={class_value} pixels in {tif_path}")
+            return "skipped_no_pixels"
         
         # Ensure workspace exists
         geoserver_client.create_workspace()
@@ -202,12 +210,12 @@ def publish_tif_as_vector(tif_path: Path, layer_name: str,
         
         if success:
             logger.info(f"Published vector layer '{layer_name}' from {tif_path}")
-        
-        return success
+            return "published"
+        return "failed"
         
     except Exception as e:
         logger.error(f"Failed to publish vector layer: {e}")
-        return False
+        return "failed"
 
 
 def process_inference_results(
@@ -233,6 +241,7 @@ def process_inference_results(
     results = {
         "processed": [],
         "failed": [],
+        "skipped": [],
         "total": 0
     }
     
@@ -254,15 +263,18 @@ def process_inference_results(
                 if output_dir is None:
                     output_dir = input_dir / "vectors"
                 
-                success = publish_tif_as_vector(
+                outcome = publish_tif_as_vector(
                     tif_path, layer_name, geoserver_client, 
                     output_dir, class_value
                 )
             else:  # raster
                 success = publish_tif_as_raster(tif_path, layer_name, geoserver_client)
+                outcome = "published" if success else "failed"
             
-            if success:
+            if outcome == "published":
                 results["processed"].append(str(tif_path))
+            elif outcome == "skipped_no_pixels":
+                results["skipped"].append(str(tif_path))
             else:
                 results["failed"].append(str(tif_path))
                 
@@ -328,6 +340,7 @@ def main():
     logger.info(f"Processing complete:")
     logger.info(f"  Total files: {results['total']}")
     logger.info(f"  Processed: {len(results['processed'])}")
+    logger.info(f"  Skipped (no class pixels): {len(results.get('skipped', []))}")
     logger.info(f"  Failed: {len(results['failed'])}")
     
     if results["failed"]:

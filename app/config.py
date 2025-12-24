@@ -50,7 +50,14 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     
     # GeoServer Configuration
+    # Backward-compatible single URL (older configs). Prefer the split URLs below.
     GEOSERVER_URL: Optional[str] = None  # e.g., http://localhost:8080/geoserver
+    # Internal URL: used by containers to call GeoServer REST (Docker network DNS).
+    # Example (docker-compose): http://geoserver:8080/geoserver
+    GEOSERVER_INTERNAL_URL: Optional[str] = None
+    # Public URL: used for UI links in the browser (host-accessible).
+    # Example (Docker Desktop): http://localhost:8080/geoserver
+    GEOSERVER_PUBLIC_URL: Optional[str] = None
     GEOSERVER_USERNAME: Optional[str] = None  # GeoServer admin username
     GEOSERVER_PASSWORD: Optional[str] = None  # GeoServer admin password
     GEOSERVER_WORKSPACE: str = "rice_monitoring"  # Default workspace name
