@@ -21,6 +21,21 @@ else
     fi
 fi
 
+# -----------------------------------------------------------------------------
+# OpenCL handling (mac/CPU-safe default)
+# Many GDAL / OpenCV stacks attempt to initialize OpenCL and can fail inside
+# containers (e.g. "Cannot initialise OpenCL"). We default to disabling OpenCL
+# unless explicitly enabled via ENABLE_GPU=1/true/yes.
+# -----------------------------------------------------------------------------
+ENABLE_GPU_NORMALIZED="$(echo "${ENABLE_GPU:-0}" | tr '[:lower:]' '[:upper:]')"
+if [[ "$ENABLE_GPU_NORMALIZED" != "1" && "$ENABLE_GPU_NORMALIZED" != "YES" && "$ENABLE_GPU_NORMALIZED" != "TRUE" ]]; then
+    export CPL_OPENCL=NO
+    export OPENCV_OPENCL_RUNTIME=disabled
+    export OPENCV_OPENCL_DEVICE=disabled
+    export OPENCL_DEVICE=OFF
+    export OPENCL_DRIVER=OFF
+fi
+
 # Get data year from argument or use default
 dataYear=$1
 if [[ -z $dataYear ]];then

@@ -10,6 +10,18 @@ if [[ -f "${SCRIPT_DIR}/.env" ]]; then
   source "${SCRIPT_DIR}/load_dotenv.sh" "${SCRIPT_DIR}/.env"
 fi
 
+# -----------------------------------------------------------------------------
+# OpenCL handling (mac/CPU-safe default)
+# -----------------------------------------------------------------------------
+ENABLE_GPU_NORMALIZED="$(echo "${ENABLE_GPU:-0}" | tr '[:lower:]' '[:upper:]')"
+if [[ "$ENABLE_GPU_NORMALIZED" != "1" && "$ENABLE_GPU_NORMALIZED" != "YES" && "$ENABLE_GPU_NORMALIZED" != "TRUE" ]]; then
+  export CPL_OPENCL=NO
+  export OPENCV_OPENCL_RUNTIME=disabled
+  export OPENCV_OPENCL_DEVICE=disabled
+  export OPENCL_DEVICE=OFF
+  export OPENCL_DRIVER=OFF
+fi
+
 # If GEOSTACK_SRC is set, make it available via PYTHONPATH as well.
 if [[ -n "${GEOSTACK_SRC:-}" ]]; then
   export PYTHONPATH="${GEOSTACK_SRC}:${PYTHONPATH:-}"

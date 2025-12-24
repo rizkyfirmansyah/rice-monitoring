@@ -266,6 +266,128 @@ def _stop_master_cron():
         _scheduler = None
 
 
+class MasterPipelineScheduleRequest(BaseModel):
+    """Update the API-side scheduler for the master pipeline."""
+    scheduled_time: str  # "HH:MM" 24h
+    interval_days: int = 30
+
+
+def _parse_hhmm(value: str) -> tuple[int, int]:
+    try:
+        parts = (value or "").strip().split(":")
+        if len(parts) != 2:
+            raise ValueError("scheduled_time must be in HH:MM format")
+        hour = int(parts[0])
+        minute = int(parts[1])
+        if not (0 <= hour <= 23):
+            raise ValueError("hour must be between 00 and 23")
+        if not (0 <= minute <= 59):
+            raise ValueError("minute must be between 00 and 59")
+        return hour, minute
+    except ValueError:
+        raise
+    except Exception:
+        raise ValueError("scheduled_time must be in HH:MM format")
+
+
+def _ensure_master_scheduler_running():
+    """Ensure scheduler exists and master job is registered."""
+    global _scheduler
+    if not settings.MASTER_PIPELINE_CRON_ENABLED:
+        raise HTTPException(status_code=400, detail="Master pipeline scheduler is disabled")
+    if SessionLocal is None:
+        raise HTTPException(status_code=500, detail="Database is not configured")
+    if _scheduler is None:
+        _scheduler = BackgroundScheduler(timezone=settings.MASTER_PIPELINE_CRON_TIMEZONE)
+        _scheduler.start()
+
+    job = _scheduler.get_job("master_pipeline_cron")
+    if job is None:
+        start_date = _next_run_at(settings.MASTER_PIPELINE_CRON_HOUR, settings.MASTER_PIPELINE_CRON_MINUTE)
+        _scheduler.add_job(
+            _cron_run_master_pipeline,
+            trigger=IntervalTrigger(days=settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS, start_date=start_date),
+            id="master_pipeline_cron",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
+        )
+
+
+@app.get("/api/pipelines/master/schedule")
+def get_master_pipeline_schedule():
+    """
+    Get the current master pipeline schedule (API-side APScheduler).
+    """
+    global _scheduler
+    scheduled_time = f"{int(settings.MASTER_PIPELINE_CRON_HOUR):02d}:{int(settings.MASTER_PIPELINE_CRON_MINUTE):02d}"
+    interval_days = int(settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS)
+    tz = settings.MASTER_PIPELINE_CRON_TIMEZONE
+
+    next_run_time = None
+    if _scheduler is not None:
+        job = _scheduler.get_job("master_pipeline_cron")
+        if job is not None and getattr(job, "next_run_time", None) is not None:
+            next_run_time = job.next_run_time.isoformat()
+
+    return {
+        "enabled": bool(settings.MASTER_PIPELINE_CRON_ENABLED),
+        "scheduled_time": scheduled_time,
+        "interval_days": interval_days,
+        "timezone": tz,
+        "next_run_time": next_run_time,
+    }
+
+
+@app.post("/api/pipelines/master/schedule")
+def set_master_pipeline_schedule(req: MasterPipelineScheduleRequest):
+    """
+    Update the master pipeline schedule at runtime.
+    This does NOT require service restart and will take effect immediately.
+    """
+    global _scheduler
+    if int(req.interval_days) < 1:
+        raise HTTPException(status_code=400, detail="interval_days must be >= 1")
+    try:
+        hour, minute = _parse_hhmm(req.scheduled_time)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    _ensure_master_scheduler_running()
+
+    # Update in-memory settings (used for display + future boot default)
+    settings.MASTER_PIPELINE_CRON_HOUR = hour
+    settings.MASTER_PIPELINE_CRON_MINUTE = minute
+    settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS = int(req.interval_days)
+
+    start_date = _next_run_at(hour, minute)
+    assert _scheduler is not None
+    _scheduler.add_job(
+        _cron_run_master_pipeline,
+        trigger=IntervalTrigger(days=int(req.interval_days), start_date=start_date),
+        id="master_pipeline_cron",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
+
+    job = _scheduler.get_job("master_pipeline_cron")
+    next_run_time = None
+    if job is not None and getattr(job, "next_run_time", None) is not None:
+        next_run_time = job.next_run_time.isoformat()
+
+    return {
+        "enabled": True,
+        "scheduled_time": f"{hour:02d}:{minute:02d}",
+        "interval_days": int(req.interval_days),
+        "timezone": settings.MASTER_PIPELINE_CRON_TIMEZONE,
+        "next_run_time": next_run_time,
+        "message": f"Scheduled master pipeline at {hour:02d}:{minute:02d} every {int(req.interval_days)} days",
+    }
+
+
 class JobResponse(BaseModel):
     id: int
     job_type: str
