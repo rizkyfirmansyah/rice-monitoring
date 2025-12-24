@@ -885,11 +885,37 @@
   background: #f8f9fa;
   transition: background-color 0.2s, border-color 0.2s;
   margin-bottom: 1rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
 }
 
 .pipeline-output-path:hover {
   background: #f0f0f0;
   border-color: #667eea;
+}
+
+.pipeline-output-delete-btn {
+  font-size: 0.85rem !important;
+  padding: 0.4rem 0.75rem !important;
+  background-color: #dc3545 !important;
+  border-color: #dc3545 !important;
+  color: white !important;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.pipeline-output-delete-btn:hover:not(:disabled) {
+  background-color: #c82333 !important;
+  border-color: #bd2130 !important;
+}
+
+.pipeline-output-delete-btn:disabled {
+  background-color: #ccc !important;
+  border-color: #ccc !important;
+  cursor: not-allowed !important;
+  opacity: 0.6;
 }
 
 .pipeline-output-name {

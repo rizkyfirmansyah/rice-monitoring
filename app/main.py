@@ -604,6 +604,65 @@ def list_inference_outputs():
     return {"base_dir": str(inference_dir), "exists": True, "items": items}
 
 
+@app.delete("/api/results/inference", status_code=200)
+def delete_inference_outputs():
+    """Delete all files and directories under results/inference"""
+    import os
+    import shutil
+
+    base_dir = os.environ.get("BALI_BASE_DIR")
+    if base_dir:
+        inference_dir = Path(base_dir) / "results" / "inference"
+    else:
+        # Fallback: project data directory
+        inference_dir = Path(settings.BALI_BASE_DIR) / "results" / "inference"
+
+    if not inference_dir.exists():
+        return {
+            "message": "Inference directory does not exist",
+            "deleted": False,
+            "base_dir": str(inference_dir)
+        }
+
+    try:
+        # Delete all contents of the inference directory
+        deleted_count = 0
+        deleted_size = 0
+        
+        for item_path in inference_dir.iterdir():
+            if item_path.name.startswith("."):
+                continue
+            try:
+                if item_path.is_dir():
+                    # Calculate size before deletion
+                    for file_path in item_path.rglob("*"):
+                        if file_path.is_file():
+                            deleted_size += file_path.stat().st_size
+                    shutil.rmtree(item_path)
+                    deleted_count += 1
+                else:
+                    deleted_size += item_path.stat().st_size
+                    item_path.unlink()
+                    deleted_count += 1
+            except Exception as e:
+                # Log but continue with other files
+                print(f"Error deleting {item_path}: {e}")
+                continue
+
+        return {
+            "message": f"Successfully deleted {deleted_count} items ({deleted_size / (1024*1024):.2f} MB)",
+            "deleted": True,
+            "deleted_count": deleted_count,
+            "deleted_size_bytes": deleted_size,
+            "base_dir": str(inference_dir)
+        }
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to delete inference outputs: {str(e)}"
+        )
+
+
 @app.get("/api/pipelines/{pipeline_id}", response_model=PipelineResponse)
 def get_pipeline(pipeline_id: int, db: Session = Depends(get_db)):
     """Get pipeline status by ID"""

@@ -20,7 +20,6 @@ class Settings(BaseSettings):
     DATA_BASE_DIR: str = "/app/data"
     BALI_BASE_DIR: str = "/app/data"
     SENTINEL_DOWNLOADS_DIR: str = "/app/data/sentinel_downloads"
-    BALI_BASE_DIR: Optional[str] = None
     
     # API Configuration
     API_HOST: str = "0.0.0.0"
@@ -76,14 +75,31 @@ class Settings(BaseSettings):
         
         # Auto-detect SENTINEL_TOOLKIT_PATH if not set or not absolute
         if not self.SENTINEL_TOOLKIT_PATH:
-            # Try different possible directory names
-            for dir_name in ["sentinel_toolkit", "sentinel_toolkit-main"]:
-                potential_path = app_dir / dir_name
-                if potential_path.exists():
-                    self.SENTINEL_TOOLKIT_PATH = str(potential_path)
-                    break
+            # Try different possible directory names; prefer the one that actually contains
+            # the expected toolkit entry scripts under tests/ (used by the orchestrator).
+            candidates = [app_dir / "sentinel_toolkit-main", app_dir / "sentinel_toolkit"]
+
+            def toolkit_score(p: Path) -> int:
+                score = 0
+                if not p.exists():
+                    return -1
+                tests_dir = p / "tests"
+                if tests_dir.is_dir():
+                    score += 2
+                if (tests_dir / "test_sentinel_collection.py").exists():
+                    score += 5
+                if (tests_dir / "test_hls.py").exists():
+                    score += 5
+                # Small bump if it looks like actual code is present
+                if any(p.glob("**/*.py")):
+                    score += 1
+                return score
+
+            best = max(candidates, key=toolkit_score)
+            if best.exists():
+                self.SENTINEL_TOOLKIT_PATH = str(best)
             else:
-                # Default to sentinel_toolkit if not found
+                # Default location (may be mounted in Docker)
                 self.SENTINEL_TOOLKIT_PATH = str(app_dir / "sentinel_toolkit")
         elif not Path(self.SENTINEL_TOOLKIT_PATH).is_absolute():
             # If set but relative, make it absolute relative to app_dir

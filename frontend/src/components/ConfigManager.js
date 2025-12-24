@@ -88,6 +88,7 @@ const ConfigManager = () => {
   const [geoserverPublishing, setGeoserverPublishing] = useState(false);
   const [geoserverUrl, setGeoserverUrl] = useState(null);
   const [geoserverLayers, setGeoserverLayers] = useState([]);
+  const [deletingOutputs, setDeletingOutputs] = useState(false);
   
   // Individual step pipelines
   const [step1Pipeline, setStep1Pipeline] = useState(null);
@@ -422,6 +423,46 @@ const ConfigManager = () => {
         return monthNames[monthNum - 1];
       }
       return String(months);
+    }
+  };
+
+  const deleteInferenceOutputs = async () => {
+    // Confirmation dialog
+    const baseDir = inferenceOutputs?.base_dir || '/app/data/results/inference';
+    const itemCount = inferenceOutputs?.items?.length || 0;
+    const confirmMessage = `Are you sure you want to delete all ${itemCount} items in:\n${baseDir}\n\nThis action cannot be undone.`;
+    
+    if (!window.confirm(confirmMessage)) {
+      return;
+    }
+
+    try {
+      setDeletingOutputs(true);
+      setMessage({ type: '', text: '' });
+      
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.delete(`${apiUrl}/api/results/inference`, { timeout: 30000 });
+      
+      setMessage({ 
+        type: 'success', 
+        text: resp.data?.message || 'Successfully deleted all inference outputs' 
+      });
+      
+      // Clear the outputs from state
+      setInferenceOutputs({ exists: false, base_dir: baseDir, items: [] });
+      
+      // Clear message after 3 seconds
+      setTimeout(() => setMessage({ type: '', text: '' }), 3000);
+    } catch (e) {
+      const errorMsg = e.response
+        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        : e.code === 'ECONNABORTED'
+        ? 'Request timeout. Please try again.'
+        : `Network error: ${e.message}. Make sure the API server is running.`;
+      setMessage({ type: 'error', text: `Failed to delete inference outputs: ${errorMsg}` });
+      console.error('deleteInferenceOutputs error:', e);
+    } finally {
+      setDeletingOutputs(false);
     }
   };
 
@@ -1365,14 +1406,29 @@ const ConfigManager = () => {
                 <div 
                   className="pipeline-output-path"
                   onClick={() => setIsOutputsExpanded(!isOutputsExpanded)}
-                  style={{ cursor: 'pointer', userSelect: 'none' }}
+                  style={{ cursor: 'pointer', userSelect: 'none', position: 'relative' }}
                 >
-                  <span style={{ marginRight: '0.5rem', fontSize: '0.9rem' }}>{isOutputsExpanded ? '▼' : '▶'}</span>
-                  <strong>Path:</strong> {inferenceOutputs?.base_dir || '-'}
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <span style={{ fontSize: '0.9rem' }}>{isOutputsExpanded ? '▼' : '▶'}</span>
+                    <strong>Path:</strong> {inferenceOutputs?.base_dir || '-'}
+                    {inferenceOutputs?.exists && (
+                      <span style={{ fontSize: '0.85rem', color: '#666' }}>
+                        ({inferenceOutputs.items?.length || 0} items)
+                      </span>
+                    )}
+                  </div>
                   {inferenceOutputs?.exists && (
-                    <span style={{ marginLeft: '0.5rem', fontSize: '0.85rem', color: '#666' }}>
-                      ({inferenceOutputs.items?.length || 0} items)
-                    </span>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteInferenceOutputs();
+                      }}
+                      className="btn btn-secondary pipeline-output-delete-btn"
+                      disabled={deletingOutputs || isAnyStepRunning}
+                      title="Delete all files in inference outputs directory"
+                    >
+                      {deletingOutputs ? 'Deleting...' : '🗑️ Delete All'}
+                    </button>
                   )}
                   {isOutputsExpanded && inferenceOutputs?.exists && (
                     <ul className="pipeline-outputs-list" style={{ marginTop: '0.75rem' }}>

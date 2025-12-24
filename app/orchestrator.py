@@ -127,7 +127,6 @@ class PipelineOrchestrator:
                 raise FileNotFoundError(f"Sentinel toolkit path not found: {sentinel_path}")
             
             sys.path.insert(0, str(sentinel_path))
-            sys.path.insert(0, str(sentinel_path / "tests"))
             
             # Check if this is an HLS collection
             collection = config.get("COLLECTION") or config.get("collection", "s1")
@@ -154,9 +153,8 @@ class PipelineOrchestrator:
                 os.chdir(workdir)
                 
                 if is_hls:
-                    # Use HLS fetcher
-                    from tests.test_hls import job as hls_job
-                    
+                    # HLS download: use in-app earthaccess-based downloader to avoid any dependency
+                    # on external sentinel_toolkit "tests" scripts (which may not be present/mounted).
                     # Normalize HLS config
                     bounds = config.get("BOUNDS") or config.get("bounds")
                     if not bounds:
@@ -252,57 +250,32 @@ class PipelineOrchestrator:
                     std_logger.info(f"Starting HLS download job {job.id}")
                     std_logger.info(f"Collection: {collection}")
                     std_logger.info(f"Config: {hls_config}")
-                    
-                    # Run HLS job using subprocess to avoid Click invocation issues
-                    script_path = sentinel_path / "tests" / "test_hls.py"
-                    # Ensure all paths are absolute
-                    abs_script_path = str(script_path.absolute())
-                    abs_config_path = str(Path(config_path).absolute())
-                    abs_workdir = str(Path(workdir).absolute())
-                    # Verify paths exist
-                    if not Path(abs_script_path).exists():
-                        raise FileNotFoundError(f"Script not found: {abs_script_path}")
-                    if not Path(abs_config_path).exists():
-                        raise FileNotFoundError(f"Config file not found: {abs_config_path}")
-                    if not Path(abs_workdir).exists():
-                        raise FileNotFoundError(f"Working directory not found: {abs_workdir}")
-                    # Capture output to see actual errors
-                    result = subprocess.run(
-                        [sys.executable, abs_script_path, '--config', abs_config_path],
-                        cwd=abs_workdir,
-                        capture_output=True,
-                        text=True,
-                        check=False  # Don't raise immediately, check result manually
+
+                    from app.services.hls_download import download_hls
+
+                    result = download_hls(
+                        bounds=hls_config["BOUNDS"],
+                        time_bounds=hls_config.get("TIME_BOUNDS"),
+                        collection=str(hls_config["COLLECTION"]).upper(),
+                        outdir=hls_config["OUTDIR"],
+                        logger=loguru_logger,
                     )
-                    
-                    # Log output for debugging
-                    if result.stdout:
-                        loguru_logger.info(f"HLS download stdout: {result.stdout}")
-                    if result.stderr:
-                        loguru_logger.error(f"HLS download stderr: {result.stderr}")
-                    
-                    # Check if command succeeded
-                    if result.returncode != 0:
-                        error_msg = f"HLS download failed with exit code {result.returncode}"
-                        if result.stderr:
-                            error_msg += f": {result.stderr}"
-                        elif result.stdout:
-                            error_msg += f": {result.stdout}"
-                        raise RuntimeError(error_msg)
                     
                     loguru_logger.info(f"Completed HLS download job {job.id}")
                     job.status = JobStatus.COMPLETED
                     job.completed_at = datetime.utcnow()
                     job.job_metadata = {
-                        "config_file": config_path,
                         "collection": collection,
-                        "type": "hls"
+                        "type": "hls",
+                        "outdir": result.outdir,
+                        "time_bounds": list(result.time_bounds),
+                        "bbox": list(result.bbox),
+                        "granules_found": result.granules_found,
+                        "files_downloaded": result.files_downloaded,
                     }
                     
                 else:
                     # Original Sentinel-1/2/Landsat logic
-                    from tests.test_sentinel_collection import job as sentinel_job
-                    
                     config = self._normalize_sentinel_config(config)
                     
                     with tempfile.NamedTemporaryFile(mode='w', suffix='.yml', delete=False) as f:
@@ -338,13 +311,17 @@ class PipelineOrchestrator:
                     # Run the job using subprocess to avoid Click invocation issues
                     script_path = sentinel_path / "tests" / "test_sentinel_collection.py"
                     option_value = config.get("option", "fetch")
-                    # Ensure all paths are absolute
-                    abs_script_path = str(script_path.absolute())
                     abs_config_path = str(Path(config_path).absolute())
+                    abs_toolkit_root = str(sentinel_path.absolute())
                     abs_workdir = str(Path(workdir).absolute())
-                    # Verify paths exist
-                    if not Path(abs_script_path).exists():
-                        raise FileNotFoundError(f"Script not found: {abs_script_path}")
+                    # Verify paths exist (script file check is still useful even when running -m)
+                    if not script_path.exists():
+                        raise FileNotFoundError(
+                            f"Sentinel toolkit entrypoint not found: {script_path}. "
+                            f"Your SENTINEL_TOOLKIT_PATH is {sentinel_path}. "
+                            "Please mount/copy the sentinel_toolkit (with tests/test_sentinel_collection.py) into the container "
+                            "or set SENTINEL_TOOLKIT_PATH accordingly."
+                        )
                     if not Path(abs_config_path).exists():
                         raise FileNotFoundError(f"Config file not found: {abs_config_path}")
                     if not Path(abs_workdir).exists():
@@ -352,16 +329,21 @@ class PipelineOrchestrator:
                     # Verify sys.executable exists
                     if not Path(sys.executable).exists():
                         raise FileNotFoundError(f"Python executable not found: {sys.executable}")
+                    # Ensure the subprocess can import `tests.*` from the toolkit
+                    env = dict(os.environ)
+                    env["PYTHONPATH"] = abs_toolkit_root + os.pathsep + env.get("PYTHONPATH", "")
                     # Log the command for debugging
-                    cmd = [sys.executable, abs_script_path, '--config', abs_config_path, '--option', option_value]
+                    cmd = [sys.executable, "-m", "tests.test_sentinel_collection", "--config", abs_config_path, "--option", option_value]
                     std_logger.info(f"Executing command: {' '.join(cmd)}")
-                    std_logger.info(f"Working directory: {abs_workdir}")
-                    result = subprocess.run(
-                        cmd,
-                        cwd=abs_workdir,
-                        capture_output=False,
-                        check=True
-                    )
+                    std_logger.info(f"Toolkit root (cwd): {abs_toolkit_root}")
+                    std_logger.info(f"Workdir: {abs_workdir}")
+                    result = subprocess.run(cmd, cwd=abs_toolkit_root, env=env, capture_output=True, text=True, check=False)
+                    if result.stdout:
+                        loguru_logger.info(f"Sentinel download stdout: {result.stdout}")
+                    if result.stderr:
+                        loguru_logger.error(f"Sentinel download stderr: {result.stderr}")
+                    if result.returncode != 0:
+                        raise RuntimeError(f"Sentinel download failed with exit code {result.returncode}: {result.stderr or result.stdout}")
                     
                     # Verify all images have been downloaded before marking as completed
                     loguru_logger.info("Verifying downloaded images...")
