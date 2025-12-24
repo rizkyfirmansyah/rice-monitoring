@@ -75,7 +75,8 @@ const ConfigManager = () => {
     frequency: 30,
     index: 'NDVI',
     collection: ['s1'], // Collection type: s1, s2, HLSS30, HLSL30, etc. (array for multiselect)
-    time_bounds: null // For HLS collections: [startDate, endDate]
+    time_bounds: null, // For HLS collections: [startDate, endDate]
+    scheduled_time: null // Scheduled execution time (24-hour format HH:MM) - pipeline will run at this time and repeat every X days based on frequency
   });
   const [pipelineId, setPipelineId] = useState(null);
   const [pipeline, setPipeline] = useState(null);
@@ -1011,21 +1012,38 @@ const ConfigManager = () => {
     }
   };
 
+  const formatLogEntry = (logEntry) => {
+    // Parse timestamp
+    const timestamp = logEntry.timestamp ? new Date(logEntry.timestamp).toLocaleString() : '';
+    const level = logEntry.level || 'INFO';
+    const module = logEntry.module || '';
+    const message = logEntry.message || '';
+    const exception = logEntry.exception || '';
+    
+    return {
+      timestamp,
+      level,
+      module,
+      message,
+      exception,
+      raw: logEntry
+    };
+  };
+
   const fetchJobLogs = async (jobId) => {
     try {
       const apiUrl = API_BASE_URL || '';
       const resp = await axios.get(`${apiUrl}/api/jobs/${jobId}/logs`, {
         timeout: 15000,
-        params: { limit: 200 }
+        params: { limit: 500 }
       });
       const logs = Array.isArray(resp.data) ? resp.data : [];
-      // API returns newest-first; display oldest-first
-      const text = logs
+      // API returns newest-first; store in chronological order (oldest first)
+      const formattedLogs = logs
         .slice()
         .reverse()
-        .map(l => `${l.timestamp} [${l.level}] ${l.module ? `${l.module}: ` : ''}${l.message}`)
-        .join('\n');
-      setPipelineLogs(prev => ({ ...prev, [jobId]: text }));
+        .map(formatLogEntry);
+      setPipelineLogs(prev => ({ ...prev, [jobId]: formattedLogs }));
     } catch (e) {
       console.error(`Failed to load logs for job ${jobId}:`, e);
     }
@@ -1049,13 +1067,19 @@ const ConfigManager = () => {
         collection: Array.isArray(pipelineRequest.collection) 
           ? (pipelineRequest.collection.length > 0 ? pipelineRequest.collection : ['s1'])
           : [pipelineRequest.collection || 's1'],
+        // Scheduled execution time (24-hour format HH:MM) - will run at this time and repeat every X days
+        scheduled_time: pipelineRequest.scheduled_time || null,
+        schedule_frequency_days: Number(pipelineRequest.frequency || 30),
       };
 
       const resp = await axios.post(`${apiUrl}/api/pipelines/master`, body, { timeout: 30000 });
       setPipeline(resp.data);
       setPipelineId(resp.data?.id ?? null);
-      setPipelineLogs({});
-      setMessage({ type: 'success', text: `Started master pipeline (ID: ${resp.data?.id})` });
+      setPipelineLogs({}); // Clear previous logs
+      setMessage({ 
+        type: 'success', 
+        text: `Started master pipeline (ID: ${resp.data?.id}). Sequential steps will run automatically: Step 1 → Step 2 → Step 3 → Step 4 (GeoServer)` 
+      });
     } catch (e) {
       const errorMsg = e.response
         ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
@@ -1068,6 +1092,14 @@ const ConfigManager = () => {
       setPipelineLoading(false);
     }
   };
+
+  // Auto-scroll logs to bottom when new logs arrive
+  useEffect(() => {
+    const logContainers = document.querySelectorAll('.pipeline-logs-content');
+    logContainers.forEach(container => {
+      container.scrollTop = container.scrollHeight;
+    });
+  }, [pipelineLogs]);
 
   // Poll pipeline status when a pipeline is active
   useEffect(() => {
@@ -1581,12 +1613,19 @@ const ConfigManager = () => {
             
                 <div className="pipeline-control-row">
                   <label className="pipeline-label">Frequency (days)</label>
-                  <input
-                    type="number"
-                    className="pipeline-input"
-                    value={pipelineRequest.frequency}
-                    onChange={(e) => setPipelineRequest(prev => ({ ...prev, frequency: e.target.value }))}
-                  />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', width: '100%' }}>
+                    <input
+                      type="number"
+                      className="pipeline-input"
+                      value={pipelineRequest.frequency}
+                      onChange={(e) => setPipelineRequest(prev => ({ ...prev, frequency: e.target.value }))}
+                      min="1"
+                      title="Repeat interval in days for scheduled executions"
+                    />
+                    <span style={{ fontSize: '0.75rem', color: '#666' }}>
+                      Repeat interval: pipeline will run every {pipelineRequest.frequency || 30} days when scheduled
+                    </span>
+                  </div>
                 </div>
                 <div className="pipeline-control-row">
                   <label className="pipeline-label">Index</label>
@@ -1621,6 +1660,23 @@ const ConfigManager = () => {
                     Include training step (optional)
                   </label>
                 </div>
+                
+                <div className="pipeline-control-row">
+                  <label className="pipeline-label">Scheduled Execution Time</label>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    <input
+                      type="time"
+                      className="pipeline-input"
+                      value={pipelineRequest.scheduled_time || ''}
+                      onChange={(e) => setPipelineRequest(prev => ({ ...prev, scheduled_time: e.target.value || null }))}
+                      style={{ width: '150px' }}
+                      title="Schedule pipeline execution time (24-hour format HH:MM)"
+                    />
+                    <span style={{ fontSize: '0.85rem', color: '#666' }}>
+                      (24-hour format, optional)
+                    </span>
+                  </div>
+                </div>
 
                 <div className="pipeline-actions">
                   <button
@@ -1640,7 +1696,10 @@ const ConfigManager = () => {
                 </div>
 
                 <div className="pipeline-hint" style={{ marginTop: '0.5rem' }}>
-                  This pipeline also runs automatically on a schedule (default: every 30 days at 01:00).
+                  {pipelineRequest.scheduled_time 
+                    ? `Scheduled: Pipeline will execute at ${pipelineRequest.scheduled_time} and repeat every ${pipelineRequest.frequency || 30} days. Click "Run All Steps Now" to execute immediately (future runs will follow the schedule).`
+                    : `Pipeline will run immediately when you click "Run All Steps Now". To schedule recurring automatic executions, set a scheduled time above - it will then run at that time every ${pipelineRequest.frequency || 30} days.`
+                  }
                 </div>
 
                 <div className="pipeline-steps-sequential">
@@ -1814,35 +1873,90 @@ const ConfigManager = () => {
 
               {pipelineSummary?.steps?.length ? (
                 <div className="pipeline-steps">
-                  <div className="pipeline-subtitle">Steps</div>
-                  <ul className="pipeline-steps-list">
-                      {pipelineSummary.steps.map((s, idx) => {
-                        const r = pipelineSummary.results?.[s.name] || {};
-                        const jid = r.job_id;
-                        const st = r.status || (idx === pipelineSummary.currentStep ? 'running' : 'pending');
-                        return (
-                          <li key={s.name} className="pipeline-step">
+                  <div className="pipeline-subtitle" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                    <span>
+                      Sequential Execution Flow
+                      <span style={{ fontSize: '0.85rem', fontWeight: 'normal', color: '#666', marginLeft: '0.5rem' }}>
+                        (Steps run automatically: 1 → 2 → 3 → 4)
+                      </span>
+                    </span>
+                    {pipelineRequest.scheduled_time && (
+                      <span style={{ fontSize: '0.85rem', color: '#667eea', fontWeight: 500 }}>
+                        Scheduled: {pipelineRequest.scheduled_time} (repeats every {pipelineRequest.frequency || 30} days)
+                      </span>
+                    )}
+                  </div>
+                  <div className="pipeline-flow-container">
+                    {pipelineSummary.steps.map((s, idx) => {
+                      const r = pipelineSummary.results?.[s.name] || {};
+                      const jid = r.job_id;
+                      const st = r.status || (idx === pipelineSummary.currentStep ? 'running' : 'pending');
+                      const isLast = idx === pipelineSummary.steps.length - 1;
+                      const prevStep = idx > 0 ? pipelineSummary.steps[idx - 1] : null;
+                      const prevResult = prevStep ? pipelineSummary.results?.[prevStep.name] : null;
+                      const prevCompleted = prevResult?.status === 'completed';
+                      
+                      return (
+                        <div key={s.name} className="pipeline-flow-item">
+                          {!isLast && (
+                            <div className={`pipeline-flow-connector ${prevCompleted ? 'completed' : 'pending'}`}>
+                              <div className="flow-connector-line"></div>
+                              <div className="flow-connector-arrow">↓</div>
+                            </div>
+                          )}
+                          <div className={`pipeline-step ${idx === pipelineSummary.currentStep ? 'current-step' : ''}`}>
                             <div className="pipeline-step-main">
-                              <span className="pipeline-step-name">{idx + 1}. {s.name}</span>
+                              <span className="pipeline-step-number">{idx + 1}</span>
+                              <span className="pipeline-step-name">{s.name}</span>
                               <span className={`pipeline-step-status status-${String(st).toLowerCase()}`}>{st}</span>
                             </div>
                             {jid && (
                               <div className="pipeline-step-meta">
-                                Job ID: {jid}{' '}
+                                <span className="pipeline-step-job-id">Job ID: {jid}</span>
                                 <button className="btn btn-secondary btn-mini" onClick={() => fetchJobLogs(jid)}>
-                                  Load logs
+                                  {pipelineLogs[jid] ? 'Reload logs' : 'Load logs'}
                                 </button>
                               </div>
                             )}
                             {jid && pipelineLogs[jid] && (
-                              <pre className="pipeline-logs">{pipelineLogs[jid]}</pre>
+                              <div className="pipeline-logs-container">
+                                <div className="pipeline-logs-header">
+                                  <span>Logs for Job {jid} - {s.name}</span>
+                                  <span className="pipeline-logs-count">{Array.isArray(pipelineLogs[jid]) ? pipelineLogs[jid].length : 0} entries</span>
+                                </div>
+                                <div className="pipeline-logs-content">
+                                  {Array.isArray(pipelineLogs[jid]) ? (
+                                    pipelineLogs[jid].map((log, logIdx) => {
+                                      const levelLower = (log.level || 'INFO').toLowerCase();
+                                      return (
+                                      <div key={logIdx} className={`pipeline-log-entry log-level-${levelLower}`}>
+                                        <span className="log-timestamp">{log.timestamp}</span>
+                                        <span className={`log-level-badge log-level-${levelLower}`}>
+                                          {log.level || 'INFO'}
+                                        </span>
+                                        {log.module && (
+                                          <span className="log-module">{log.module}</span>
+                                        )}
+                                        <span className="log-message">{log.message}</span>
+                                        {log.exception && (
+                                          <div className="log-exception">{log.exception}</div>
+                                        )}
+                                      </div>
+                                      );
+                                    })
+                                  ) : (
+                                    <pre className="pipeline-logs-legacy">{pipelineLogs[jid]}</pre>
+                                  )}
+                                </div>
+                              </div>
                             )}
-                          </li>
-                        );
-                      })}
-                    </ul>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                ) : null}
+                </div>
+              ) : null}
 
               {geoserverUrl && (
                 <div className="pipeline-geoserver">

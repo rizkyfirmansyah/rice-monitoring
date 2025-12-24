@@ -546,11 +546,69 @@
   gap: 0.75rem;
 }
 
+.pipeline-flow-container {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.pipeline-flow-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+}
+
+.pipeline-flow-connector {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.5rem 0;
+  transition: all 0.3s;
+}
+
+.pipeline-flow-connector.completed .flow-connector-line {
+  background: linear-gradient(to bottom, #28a745, #28a745);
+}
+
+.pipeline-flow-connector.pending .flow-connector-line {
+  background: linear-gradient(to bottom, #e9ecef, #e9ecef);
+}
+
+.flow-connector-line {
+  width: 3px;
+  height: 30px;
+  background: #e9ecef;
+  border-radius: 2px;
+  transition: background 0.3s;
+}
+
+.flow-connector-arrow {
+  color: #28a745;
+  font-size: 1.2rem;
+  font-weight: bold;
+  margin-top: 0.25rem;
+  transition: color 0.3s;
+}
+
+.pipeline-flow-connector.pending .flow-connector-arrow {
+  color: #adb5bd;
+}
+
 .pipeline-step {
   background: #f8f9fa;
   border: 1px solid #e0e0e0;
   border-radius: 8px;
   padding: 0.75rem;
+  width: 100%;
+  transition: all 0.3s;
+}
+
+.pipeline-step.current-step {
+  border-color: #667eea;
+  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+  background: #f0f4ff;
 }
 
 .pipeline-step-main {
@@ -560,9 +618,29 @@
   align-items: center;
 }
 
+.pipeline-step-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  background: #667eea;
+  color: white;
+  border-radius: 50%;
+  font-size: 0.9rem;
+  font-weight: bold;
+  flex-shrink: 0;
+}
+
+.pipeline-step.current-step .pipeline-step-number {
+  background: #5568d3;
+  box-shadow: 0 2px 4px rgba(102, 126, 234, 0.3);
+}
+
 .pipeline-step-name {
   font-weight: 700;
   color: #333;
+  flex: 1;
 }
 
 .pipeline-step-status {
@@ -588,6 +666,13 @@
   flex-wrap: wrap;
   font-size: 0.9rem;
   color: #444;
+  padding-top: 0.5rem;
+  border-top: 1px solid #e0e0e0;
+}
+
+.pipeline-step-job-id {
+  font-weight: 500;
+  color: #666;
 }
 
 .pipeline-logs {
@@ -602,6 +687,155 @@
   font-size: 0.8rem;
   line-height: 1.35;
   white-space: pre-wrap;
+}
+
+.pipeline-logs-container {
+  margin-top: 0.75rem;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.pipeline-logs-header {
+  background: #f8f9fa;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid #e0e0e0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 600;
+  font-size: 0.85rem;
+  color: #333;
+}
+
+.pipeline-logs-count {
+  color: #666;
+  font-weight: normal;
+  font-size: 0.8rem;
+}
+
+.pipeline-logs-content {
+  background: #1e1e1e;
+  color: #e6edf3;
+  max-height: 400px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.pipeline-log-entry {
+  display: grid;
+  grid-template-columns: auto auto auto 1fr;
+  gap: 0.5rem;
+  padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  align-items: start;
+  transition: background-color 0.2s;
+}
+
+@media (max-width: 768px) {
+  .pipeline-log-entry {
+    grid-template-columns: 1fr;
+    gap: 0.25rem;
+  }
+  
+  .log-timestamp,
+  .log-level-badge,
+  .log-module {
+    display: inline-block;
+    margin-right: 0.5rem;
+  }
+}
+
+.pipeline-log-entry:hover {
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+.pipeline-log-entry:last-child {
+  border-bottom: none;
+}
+
+.log-timestamp {
+  color: #888;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  min-width: 140px;
+}
+
+.log-level-badge {
+  font-weight: 600;
+  font-size: 0.7rem;
+  padding: 0.15rem 0.4rem;
+  border-radius: 3px;
+  white-space: nowrap;
+  text-transform: uppercase;
+  min-width: 60px;
+  text-align: center;
+}
+
+.log-level-badge.log-level-debug {
+  background: #6c757d;
+  color: #ffffff;
+}
+
+.log-level-badge.log-level-info {
+  background: #0d6efd;
+  color: #ffffff;
+}
+
+.log-level-badge.log-level-warning,
+.log-level-badge.log-level-warn {
+  background: #ffc107;
+  color: #000000;
+}
+
+.log-level-badge.log-level-error {
+  background: #dc3545;
+  color: #ffffff;
+}
+
+.log-level-badge.log-level-critical {
+  background: #721c24;
+  color: #ffffff;
+}
+
+.log-module {
+  color: #4fc3f7;
+  font-weight: 500;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  min-width: 100px;
+}
+
+.log-message {
+  color: #e6edf3;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.log-exception {
+  grid-column: 1 / -1;
+  margin-top: 0.25rem;
+  padding: 0.5rem;
+  background: rgba(220, 53, 69, 0.2);
+  border-left: 3px solid #dc3545;
+  border-radius: 4px;
+  color: #ffcccc;
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+}
+
+.pipeline-logs-legacy {
+  padding: 0.75rem;
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  color: #e6edf3;
 }
 
 .pipeline-outputs-list {
