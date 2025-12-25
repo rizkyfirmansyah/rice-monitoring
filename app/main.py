@@ -53,13 +53,13 @@ def _frontend_build_dir() -> Path:
     """
     Resolve the React build directory robustly.
 
-    Background jobs may call os.chdir(...), so using relative paths (like "frontend/build")
+    Background jobs may call os.chdir(...), so using relative paths (like "web/build")
     can intermittently fail. We anchor paths to the project root (parent of app/).
     """
     candidates = [
-        _project_root_dir() / "frontend" / "build",  # preferred (repo root)
-        Path("/app/frontend/build"),  # common Docker layout
-        Path.cwd() / "frontend" / "build",  # last-resort (old behavior)
+        _project_root_dir() / "web" / "build",  # preferred (repo root)
+        Path("/app/web/build"),  # common Docker layout
+        Path.cwd() / "web" / "build",  # last-resort
     ]
     for c in candidates:
         if c.exists():
@@ -173,6 +173,10 @@ class JobCreate(BaseModel):
 class PipelineCreate(BaseModel):
     name: str
     steps: List[dict]
+    # Sanity cleanup (delete raw/intermediate data) options
+    cleanup_raw: bool = True
+    cleanup_after_publish: bool = True
+    cleanup_context: Optional[Dict[str, Any]] = None  # optional hints: {step1_job_id, step2_job_id, step3_job_id}
 
 
 class MasterPipelineRequest(BaseModel):
@@ -199,6 +203,9 @@ class MasterPipelineRequest(BaseModel):
     include_training: bool = False
     aoi: Optional[List[str]] = None  # e.g. ["Tabanan", "Gianyar"] - list of district names
     inference_steps: Optional[List[dict]] = None
+
+    # Sanity cleanup (default ON): delete raw/intermediate data after successful run
+    cleanup_raw: bool = True
 
 
 # -----------------------------------------------------------------------------
@@ -553,7 +560,7 @@ class LogEntryResponse(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 def root():
-    """Root endpoint - serve frontend if available, otherwise return API info"""
+    """Root endpoint - serve web UI if available, otherwise return API info"""
     frontend_build = _frontend_build_dir()
     index_file = frontend_build / "index.html"
     if index_file.exists():
@@ -573,7 +580,7 @@ def root():
             <li><a href="/api/config">Configuration API</a></li>
             <li><a href="/config">Configuration UI</a></li>
         </ul>
-        <p><em>To enable the configuration UI, run 'npm run build' in the frontend directory.</em></p>
+        <p><em>To enable the configuration UI, run 'npm run build' in the web directory.</em></p>
     </body>
     </html>
     """
@@ -581,7 +588,7 @@ def root():
 
 @app.get("/config", response_class=HTMLResponse)
 def config_page():
-    """Serve React frontend at /config route"""
+    """Serve React web UI at /config route"""
     frontend_build = _frontend_build_dir()
     index_file = frontend_build / "index.html"
     if index_file.exists():
@@ -594,7 +601,7 @@ def config_page():
     <head><title>Configuration - Rice Monitoring</title></head>
     <body>
         <h1>Configuration Manager</h1>
-        <p>Frontend not built. Please run 'npm run build' in the frontend directory.</p>
+        <p>Web UI not built. Please run 'npm run build' in the web directory.</p>
         <p><a href="/api/config">View Configuration API</a></p>
     </body>
     </html>
@@ -817,7 +824,7 @@ def start_master_pipeline(
     background_tasks.add_task(
         run_pipeline_background,
         pipeline_obj.id,
-        {"name": "master_pipeline", "steps": steps},
+        {"name": "master_pipeline", "steps": steps, "cleanup_raw": bool(req.cleanup_raw), "cleanup_after_publish": True},
     )
 
     return pipeline_obj

@@ -1,0 +1,737 @@
+import React, { useMemo, useState } from 'react';
+import Select from 'react-select';
+
+export default function PipelinePanel({
+  getGroupId,
+  pipelineId,
+  pipelineSummary,
+  pipeline,
+  pipelineLoading,
+  step1Pipeline,
+  step2Pipeline,
+  step3Pipeline,
+  step1Loading,
+  step2Loading,
+  step3Loading,
+  geoserverPublishing,
+  geoserverEnabled,
+  hasPublishableInferenceTifs,
+  inferenceOutputs,
+  deletingOutputs,
+  onDeleteInferenceOutputs,
+  onRefreshOutputs,
+  pipelineRequest,
+  setPipelineRequest,
+  districts,
+  districtsLoading,
+  autoSaveConfigUpdates,
+  slugifyAoiNames,
+  scheduleTime,
+  setScheduleTime,
+  scheduleTimezone,
+  scheduleNextRunTime,
+  scheduleLocked,
+  setScheduleLocked,
+  scheduleSaving,
+  applyMasterSchedule,
+  startMasterPipeline,
+  runStep1,
+  runStep2,
+  runStep3,
+  publishToGeoServer,
+  availableStep1JobIds,
+  availableStep2JobIds,
+  selectedStep1JobId,
+  setSelectedStep1JobId,
+  selectedStep2JobId,
+  setSelectedStep2JobId,
+  step2Enabled,
+  step3Enabled,
+  pipelineLogs,
+  fetchJobLogs,
+}) {
+  const [expandedOutputItems, setExpandedOutputItems] = useState(new Set());
+  const [isOutputsExpanded, setIsOutputsExpanded] = useState(false);
+
+  const monthOptions = useMemo(
+    () => [
+      { value: 1, label: '1 - January' },
+      { value: 2, label: '2 - February' },
+      { value: 3, label: '3 - March' },
+      { value: 4, label: '4 - April' },
+      { value: 5, label: '5 - May' },
+      { value: 6, label: '6 - June' },
+      { value: 7, label: '7 - July' },
+      { value: 8, label: '8 - August' },
+      { value: 9, label: '9 - September' },
+      { value: 10, label: '10 - October' },
+      { value: 11, label: '11 - November' },
+      { value: 12, label: '12 - December' },
+    ],
+    []
+  );
+  const allMonthsValue = useMemo(() => Array.from({ length: 12 }, (_, i) => i + 1), []);
+  const monthsSelectOptions = useMemo(
+    () => [
+      { label: 'Quick pick', options: [{ value: '__ALL_MONTHS__', label: 'All months (1–12)' }] },
+      { label: 'Months', options: monthOptions },
+    ],
+    [monthOptions]
+  );
+
+  const step1Completed = step1Pipeline?.status === 'completed';
+  const step2Completed = step2Pipeline?.status === 'completed';
+  const step3Completed = step3Pipeline?.status === 'completed';
+
+  return (
+    <div id={getGroupId('Master Pipeline')} className="config-group pipeline-group">
+      <h3 className="group-title">
+        Scheduled Pipeline (All Steps)
+        <span className="group-count">(download → preprocess → ML → publish)</span>
+      </h3>
+
+      <div className="pipeline-status">
+        <div className="pipeline-status-row">
+          <div className="pipeline-status-section">
+            <div className="pipeline-status-title">Active Pipelines</div>
+            {pipelineId && (
+              <div className="pipeline-status-item">
+                <strong>Master Pipeline</strong>: ID {pipelineId} -{' '}
+                <span className={`status-badge status-${(pipelineSummary?.status || 'pending').toLowerCase()}`}>
+                  {pipelineSummary?.status || 'pending'}
+                </span>
+              </div>
+            )}
+            {step1Pipeline?.id && (
+              <div className="pipeline-status-item">
+                <strong>Step 1 (Sentinel Download)</strong>: ID {step1Pipeline.id} -{' '}
+                <span className={`status-badge status-${(step1Pipeline.status || 'pending').toLowerCase()}`}>
+                  {step1Pipeline.status || 'pending'}
+                </span>
+              </div>
+            )}
+            {step2Pipeline?.id && (
+              <div className="pipeline-status-item">
+                <strong>Step 2 (RS Preprocessing)</strong>: ID {step2Pipeline.id} -{' '}
+                <span className={`status-badge status-${(step2Pipeline.status || 'pending').toLowerCase()}`}>
+                  {step2Pipeline.status || 'pending'}
+                </span>
+              </div>
+            )}
+            {step3Pipeline?.id && (
+              <div className="pipeline-status-item">
+                <strong>Step 3 (Rice Inference)</strong>: ID {step3Pipeline.id} -{' '}
+                <span className={`status-badge status-${(step3Pipeline.status || 'pending').toLowerCase()}`}>
+                  {step3Pipeline.status || 'pending'}
+                </span>
+              </div>
+            )}
+            {!pipelineId && !step1Pipeline?.id && !step2Pipeline?.id && !step3Pipeline?.id && (
+              <div className="pipeline-status-item pipeline-hint">No active pipelines. Start a pipeline to see status here.</div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {!pipelineSummary?.steps?.length && <div className="pipeline-hint">Start a pipeline to see step status and logs here.</div>}
+
+      <div className="pipeline-outputs">
+        <div className="pipeline-subtitle">Inference outputs</div>
+        <div
+          className="pipeline-output-path"
+          onClick={() => setIsOutputsExpanded(!isOutputsExpanded)}
+          style={{
+            cursor: 'pointer',
+            userSelect: 'none',
+            position: 'relative',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '0.75rem',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', flex: 1 }}>
+            <span style={{ fontSize: '0.9rem' }}>{isOutputsExpanded ? '▼' : '▶'}</span>
+            <strong>Path:</strong> {inferenceOutputs?.base_dir || '-'}
+            {inferenceOutputs?.exists && (
+              <span style={{ fontSize: '0.85rem', color: '#666' }}>({inferenceOutputs.items?.length || 0} items)</span>
+            )}
+          </div>
+          {inferenceOutputs?.exists && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onDeleteInferenceOutputs();
+              }}
+              className="btn btn-secondary pipeline-output-delete-btn"
+              disabled={deletingOutputs}
+              title="Delete all files in inference outputs directory"
+            >
+              {deletingOutputs ? 'Deleting...' : '🗑️ Delete All'}
+            </button>
+          )}
+          {isOutputsExpanded && inferenceOutputs?.exists && (
+            <ul className="pipeline-outputs-list" style={{ marginTop: '0.75rem' }}>
+              {(inferenceOutputs.items || []).slice(0, 200).map((it) => {
+                const isExpanded = expandedOutputItems.has(it.path);
+                return (
+                  <li key={it.path} className="pipeline-output-item">
+                    <div
+                      className="pipeline-output-header"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const newExpanded = new Set(expandedOutputItems);
+                        if (isExpanded) newExpanded.delete(it.path);
+                        else newExpanded.add(it.path);
+                        setExpandedOutputItems(newExpanded);
+                      }}
+                      style={{
+                        cursor: 'pointer',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.75rem',
+                      }}
+                    >
+                      <span className="pipeline-output-name">
+                        <span style={{ marginRight: '0.5rem', fontSize: '0.8rem' }}>{isExpanded ? '▼' : '▶'}</span>
+                        {it.is_dir ? 'DIR' : 'FILE'}: {it.path}
+                      </span>
+                      {!it.is_dir && <span className="pipeline-output-size">{Math.round((it.size_bytes || 0) / 1024)} KB</span>}
+                    </div>
+                    {isExpanded && (
+                      <div
+                        className="pipeline-output-details"
+                        style={{ marginTop: '0.5rem', paddingLeft: '1.5rem', fontSize: '0.85rem', color: '#666' }}
+                      >
+                        {it.is_dir ? 'Directory contents' : `File size: ${Math.round((it.size_bytes || 0) / 1024)} KB`}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {isOutputsExpanded && !inferenceOutputs?.exists && (
+            <div className="pipeline-hint" style={{ marginTop: '0.75rem' }}>
+              No inference outputs found yet.
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="pipeline-panel">
+        <div className="pipeline-controls">
+          <div className="pipeline-control-row">
+            <label className="pipeline-label">AOI (Area of Interest)</label>
+            <Select
+              isMulti
+              isDisabled={districtsLoading}
+              isLoading={districtsLoading}
+              options={districts.map((district) => ({ value: district, label: district }))}
+              value={(pipelineRequest.aoi || []).map((aoi) => ({ value: aoi, label: aoi }))}
+              onChange={(selected) => {
+                const values = selected ? selected.map((option) => option.value) : [];
+                setPipelineRequest((prev) => ({ ...prev, aoi: values }));
+
+                const aoiSlug = slugifyAoiNames(values);
+                autoSaveConfigUpdates(
+                  {
+                    BALI_AOI_NAMES: values.join(', '),
+                    AOI_SLUG: aoiSlug,
+                  },
+                  `AOI updated: ${values.join(', ')} (AOI_SLUG=${aoiSlug})`
+                );
+              }}
+              placeholder={
+                districtsLoading ? 'Loading districts...' : districts.length === 0 ? 'No districts found' : 'Select districts...'
+              }
+              className="pipeline-input"
+              classNamePrefix="select"
+              styles={{
+                control: (base) => ({ ...base, minHeight: '38px' }),
+                menu: (base) => ({ ...base, zIndex: 9999 }),
+              }}
+            />
+          </div>
+
+          <div className="pipeline-control-row">
+            <label className="pipeline-label">Collection</label>
+            <Select
+              isMulti
+              value={
+                Array.isArray(pipelineRequest.collection)
+                  ? pipelineRequest.collection.map((c) => ({
+                      value: c,
+                      label:
+                        c === 's1'
+                          ? 'Sentinel-1 (S1)'
+                          : c === 's2'
+                          ? 'Sentinel-2 (S2)'
+                          : c === 'HLSS30'
+                          ? 'HLS Sentinel-30 (HLSS30)'
+                          : c === 'HLSL30'
+                          ? 'HLS Landsat-30 (HLSL30)'
+                          : c === 'ECO_L2T_STARS'
+                          ? 'ECOSTRESS (ECO_L2T_STARS)'
+                          : c,
+                    }))
+                  : [{ value: pipelineRequest.collection || 's1', label: 'Sentinel-1 (S1)' }]
+              }
+              onChange={(selectedOptions) => {
+                const values = selectedOptions ? selectedOptions.map((opt) => opt.value) : ['s1'];
+                setPipelineRequest((prev) => ({ ...prev, collection: values }));
+              }}
+              options={[
+                { value: 's1', label: 'Sentinel-1 (S1)' },
+                { value: 's2', label: 'Sentinel-2 (S2)' },
+                { value: 'HLSS30', label: 'HLS Sentinel-30 (HLSS30)' },
+                { value: 'HLSL30', label: 'HLS Landsat-30 (HLSL30)' },
+                { value: 'ECO_L2T_STARS', label: 'ECOSTRESS (ECO_L2T_STARS)' },
+              ]}
+              className="pipeline-input"
+              classNamePrefix="select"
+              styles={{
+                control: (base) => ({ ...base, minHeight: '38px' }),
+                menu: (base) => ({ ...base, zIndex: 9999 }),
+              }}
+            />
+          </div>
+
+          <div className="pipeline-control-row">
+            <label className="pipeline-label">Years</label>
+            <Select
+              value={(() => {
+                const yearValue = String(pipelineRequest.years || '').trim();
+                return yearValue ? { value: yearValue, label: yearValue } : null;
+              })()}
+              onChange={(selectedOption) => {
+                const yearValue = selectedOption ? selectedOption.value : '';
+                setPipelineRequest((prev) => ({ ...prev, years: yearValue }));
+              }}
+              options={(() => {
+                const currentYear = new Date().getFullYear();
+                const years = [];
+                for (let year = currentYear; year >= 2017; year--) {
+                  years.push({ value: String(year), label: String(year) });
+                }
+                return years;
+              })()}
+              className="pipeline-input"
+              classNamePrefix="select"
+              placeholder="Select year (optional)"
+              isClearable
+              styles={{
+                control: (base) => ({ ...base, minHeight: '38px' }),
+                menu: (base) => ({ ...base, zIndex: 9999 }),
+              }}
+            />
+          </div>
+
+          <div className="pipeline-control-row">
+            <label className="pipeline-label">Months</label>
+            <Select
+              isMulti
+              closeMenuOnSelect={false}
+              value={(() => {
+                const months = Array.isArray(pipelineRequest.months) ? pipelineRequest.months : [];
+                if (months.length === 12 && months.every((m, i) => m === allMonthsValue[i])) {
+                  return [{ value: '__ALL_MONTHS__', label: 'All months (1–12)' }];
+                }
+                return months.map((m) => monthOptions.find((opt) => opt.value === m)).filter(Boolean);
+              })()}
+              onChange={(selectedOptions) => {
+                const values = selectedOptions ? selectedOptions.map((opt) => opt.value) : [];
+                if (values.includes('__ALL_MONTHS__')) {
+                  setPipelineRequest((prev) => ({ ...prev, months: allMonthsValue }));
+                  return;
+                }
+                const monthNums = values
+                  .map((v) => (typeof v === 'number' ? v : parseInt(String(v), 10)))
+                  .filter((n) => Number.isFinite(n) && n >= 1 && n <= 12);
+                setPipelineRequest((prev) => ({ ...prev, months: monthNums }));
+              }}
+              options={monthsSelectOptions}
+              className="pipeline-input"
+              classNamePrefix="select"
+              placeholder="Select months (optional)"
+              isClearable
+              styles={{
+                control: (base) => ({ ...base, minHeight: '38px' }),
+                menu: (base) => ({ ...base, zIndex: 9999 }),
+              }}
+            />
+          </div>
+
+          <div className="pipeline-control-row">
+            <label className="pipeline-label">Sentinel Option</label>
+            <Select
+              value={{ value: pipelineRequest.sentinel_option, label: pipelineRequest.sentinel_option }}
+              onChange={(option) => setPipelineRequest((prev) => ({ ...prev, sentinel_option: option.value }))}
+              options={[
+                { value: 'fetch', label: 'fetch' },
+                { value: 'metadata', label: 'metadata' },
+              ]}
+              className="pipeline-input"
+              classNamePrefix="select"
+              styles={{
+                control: (base) => ({ ...base, minHeight: '38px' }),
+                menu: (base) => ({ ...base, zIndex: 9999 }),
+              }}
+            />
+          </div>
+
+          <div className="pipeline-control-row">
+            <label className="pipeline-label">Frequency (days)</label>
+            <input
+              type="number"
+              className="pipeline-input"
+              value={pipelineRequest.frequency}
+              onChange={(e) => setPipelineRequest((prev) => ({ ...prev, frequency: e.target.value }))}
+            />
+          </div>
+
+          <div className="pipeline-control-row">
+            <label className="pipeline-label">Schedule time (24h)</label>
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', width: '100%' }}>
+              <input
+                type="time"
+                className="pipeline-input"
+                value={scheduleTime}
+                disabled={scheduleLocked}
+                onChange={(e) => setScheduleTime(e.target.value)}
+                onBlur={() => {
+                  if (!scheduleLocked) applyMasterSchedule();
+                }}
+                style={{ width: '140px' }}
+                title={`Master pipeline schedule time (${scheduleTimezone})`}
+              />
+              <span style={{ fontSize: '0.85rem', color: '#666' }}>
+                Uses <strong>Frequency (days)</strong> above (every {Number(pipelineRequest.frequency || 30)} days)
+              </span>
+              {scheduleLocked ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-mini"
+                  onClick={() => setScheduleLocked(false)}
+                  disabled={scheduleSaving}
+                  title="Change schedule"
+                >
+                  Change
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-mini"
+                  onClick={applyMasterSchedule}
+                  disabled={scheduleSaving}
+                  title="Lock and apply schedule"
+                >
+                  {scheduleSaving ? 'Saving...' : 'Lock & Apply'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="pipeline-control-row">
+            <label className="pipeline-label">Index</label>
+            <Select
+              value={{ value: pipelineRequest.index, label: pipelineRequest.index }}
+              onChange={(option) => setPipelineRequest((prev) => ({ ...prev, index: option.value }))}
+              options={[
+                { value: 'NDVI', label: 'NDVI' },
+                { value: 'LSWI', label: 'LSWI' },
+              ]}
+              className="pipeline-input"
+              classNamePrefix="select"
+              styles={{
+                control: (base) => ({ ...base, minHeight: '38px' }),
+                menu: (base) => ({ ...base, zIndex: 9999 }),
+              }}
+            />
+          </div>
+
+          <div className="pipeline-control-row pipeline-checkbox">
+            <label>
+              <input
+                type="checkbox"
+                checked={!!pipelineRequest.include_training}
+                onChange={(e) => setPipelineRequest((prev) => ({ ...prev, include_training: e.target.checked }))}
+              />
+              Include training step (optional)
+            </label>
+          </div>
+
+          <div className="pipeline-control-row pipeline-checkbox">
+            <label title="When enabled, the server will delete raw/intermediate data after a successful run (typically after publish).">
+              <input
+                type="checkbox"
+                checked={pipelineRequest.cleanup_raw !== false}
+                onChange={(e) => setPipelineRequest((prev) => ({ ...prev, cleanup_raw: e.target.checked }))}
+              />
+              Sanity cleanup (delete raw/intermediate after successful publish)
+            </label>
+          </div>
+
+          <div className="pipeline-actions">
+            <button onClick={startMasterPipeline} className="btn btn-primary" disabled={pipelineLoading}>
+              {pipelineLoading ? 'Starting...' : 'Run All Steps Now'}
+            </button>
+            <button
+              onClick={onRefreshOutputs}
+              className="btn btn-secondary"
+              title="Refresh inference outputs, pipeline statuses, and available Step 1/2 job IDs"
+            >
+              Refresh Outputs & Status
+            </button>
+          </div>
+
+          <div className="pipeline-hint" style={{ marginTop: '0.5rem' }}>
+            <div>
+              <strong>Run All Steps Now</strong> executes sequentially (Step 1 → Step 2 → Step 3 → Step 4).
+            </div>
+            <div>
+              <strong>Auto schedule:</strong> {scheduleTime} every {Number(pipelineRequest.frequency || 30)} days ({scheduleTimezone})
+              {scheduleNextRunTime ? ` • next: ${new Date(scheduleNextRunTime).toLocaleString()}` : ''}
+              {scheduleLocked ? '' : ' • not applied yet'}
+            </div>
+          </div>
+
+          <div className="pipeline-steps-sequential">
+            <div className="pipeline-subtitle" style={{ marginTop: '0', marginBottom: '0.75rem' }}>
+              Sequential Pipeline Steps
+            </div>
+            <div className="sequential-steps-container">
+              <div className="sequential-step">
+                <div className="step-header">
+                  <span className="step-number">1</span>
+                  <span className="step-name">Sentinel Download</span>
+                  {step1Pipeline && (
+                    <span className={`step-status status-${step1Pipeline.status?.toLowerCase() || 'pending'}`}>
+                      {step1Pipeline.status || 'pending'}
+                    </span>
+                  )}
+                </div>
+                <button
+                  onClick={runStep1}
+                  className="btn btn-primary btn-step"
+                  disabled={step1Loading}
+                  title={step1Completed ? 'Click to re-run Step 1' : 'Run Sentinel download'}
+                >
+                  {step1Loading ? 'Running...' : step1Completed ? '✓ Completed (Re-run)' : 'Run Step 1'}
+                </button>
+              </div>
+
+              <div className="sequential-step">
+                <div className="step-header">
+                  <span className="step-number">2</span>
+                  <span className="step-name">RS Preprocessing</span>
+                  {step2Pipeline && (
+                    <span className={`step-status status-${step2Pipeline.status?.toLowerCase() || 'pending'}`}>
+                      {step2Pipeline.status || 'pending'}
+                    </span>
+                  )}
+                </div>
+                {availableStep1JobIds.length > 0 ? (
+                  <div style={{ marginBottom: '0.75rem' }}>
+                    <label style={{ fontSize: '0.85rem', fontWeight: 500, display: 'block', marginBottom: '0.25rem' }}>
+                      Select Step 1 Job ID ({availableStep1JobIds.length} available):
+                    </label>
+                    <Select
+                      value={availableStep1JobIds.find((opt) => opt.value === selectedStep1JobId) || null}
+                      onChange={(option) => setSelectedStep1JobId(option ? option.value : null)}
+                      options={availableStep1JobIds}
+                      className="pipeline-input"
+                      classNamePrefix="select"
+                      placeholder="Select a Step 1 job ID"
+                      isClearable
+                      styles={{
+                        control: (base) => ({ ...base, minHeight: '32px', fontSize: '0.9rem' }),
+                        menu: (base) => ({ ...base, zIndex: 9999 }),
+                      }}
+                    />
+                  </div>
+                ) : (
+                  step1Completed && (
+                    <div style={{ fontSize: '0.85rem', color: '#666', marginBottom: '0.75rem', fontStyle: 'italic' }}>
+                      No completed Step 1 jobs found. Click "Refresh Outputs" to load available job IDs.
+                    </div>
+                  )
+                )}
+                <button
+                  onClick={runStep2}
+                  className="btn btn-primary btn-step"
+                  disabled={step2Loading || !step2Enabled || (availableStep1JobIds.length > 0 && !selectedStep1JobId)}
+                  title={
+                    !step2Enabled
+                      ? 'Complete Step 1 first or refresh outputs'
+                      : availableStep1JobIds.length > 0 && !selectedStep1JobId
+                      ? 'Please select a Step 1 job ID'
+                      : step2Completed
+                      ? 'Click to re-run Step 2'
+                      : 'Run RS preprocessing'
+                  }
+                  style={{
+                    opacity: step2Enabled && !step2Loading && (availableStep1JobIds.length === 0 || selectedStep1JobId) ? 1 : 0.5,
+                    cursor:
+                      step2Enabled && !step2Loading && (availableStep1JobIds.length === 0 || selectedStep1JobId) ? 'pointer' : 'not-allowed',
+                  }}
+                >
+                  {step2Loading ? 'Running...' : step2Completed ? '✓ Completed (Re-run)' : 'Run Step 2'}
+                </button>
+              </div>
+
+              <div className="sequential-step">
+                <div className="step-header">
+                  <span className="step-number">3</span>
+                  <span className="step-name">Rice Inference</span>
+                  {step3Pipeline && (
+                    <span className={`step-status status-${step3Pipeline.status?.toLowerCase() || 'pending'}`}>
+                      {step3Pipeline.status || 'pending'}
+                    </span>
+                  )}
+                </div>
+                {availableStep2JobIds.length > 0 ? (
+                  <div style={{ marginBottom: '0.75rem' }}>
+                    <label style={{ fontSize: '0.85rem', fontWeight: 500, display: 'block', marginBottom: '0.25rem' }}>
+                      Select Step 2 Job ID ({availableStep2JobIds.length} available):
+                    </label>
+                    <Select
+                      value={availableStep2JobIds.find((opt) => opt.value === selectedStep2JobId) || null}
+                      onChange={(option) => setSelectedStep2JobId(option ? option.value : null)}
+                      options={availableStep2JobIds}
+                      className="pipeline-input"
+                      classNamePrefix="select"
+                      placeholder="Select a Step 2 job ID"
+                      isClearable
+                      styles={{
+                        control: (base) => ({ ...base, minHeight: '32px', fontSize: '0.9rem' }),
+                        menu: (base) => ({ ...base, zIndex: 9999 }),
+                      }}
+                    />
+                  </div>
+                ) : (
+                  step2Completed && (
+                    <div style={{ fontSize: '0.85rem', color: '#666', marginBottom: '0.75rem', fontStyle: 'italic' }}>
+                      No completed Step 2 jobs found. Click "Refresh Outputs" to load available job IDs.
+                    </div>
+                  )
+                )}
+                <button
+                  onClick={runStep3}
+                  className="btn btn-primary btn-step"
+                  disabled={step3Loading || !step3Enabled || (availableStep2JobIds.length > 0 && !selectedStep2JobId)}
+                  title={
+                    !step3Enabled
+                      ? 'Complete Step 2 first or refresh outputs'
+                      : availableStep2JobIds.length > 0 && !selectedStep2JobId
+                      ? 'Please select a Step 2 job ID'
+                      : step3Completed
+                      ? 'Click to re-run Step 3'
+                      : 'Run rice inference'
+                  }
+                  style={{
+                    opacity: step3Enabled && !step3Loading && (availableStep2JobIds.length === 0 || selectedStep2JobId) ? 1 : 0.5,
+                    cursor:
+                      step3Enabled && !step3Loading && (availableStep2JobIds.length === 0 || selectedStep2JobId) ? 'pointer' : 'not-allowed',
+                  }}
+                >
+                  {step3Loading ? 'Running...' : step3Completed ? '✓ Completed (Re-run)' : 'Run Step 3'}
+                </button>
+              </div>
+
+              <div className="sequential-step">
+                <div className="step-header">
+                  <span className="step-number">4</span>
+                  <span className="step-name">Publish to GeoServer</span>
+                </div>
+                <button
+                  onClick={publishToGeoServer}
+                  className="btn btn-primary btn-step"
+                  disabled={geoserverPublishing || !geoserverEnabled}
+                  title={
+                    !geoserverEnabled
+                      ? 'Complete Step 3 or ensure a *_class_xgb.tif exists in results/inference (then Refresh Outputs)'
+                      : 'Publish inference results to GeoServer'
+                  }
+                  style={{
+                    opacity: geoserverEnabled && !geoserverPublishing ? 1 : 0.5,
+                    cursor: geoserverEnabled && !geoserverPublishing ? 'pointer' : 'not-allowed',
+                  }}
+                >
+                  {geoserverPublishing ? 'Publishing...' : 'Publish to GeoServer'}
+                </button>
+                {hasPublishableInferenceTifs ? null : null}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {pipeline?.error_message && (
+          <div className="pipeline-error">
+            <strong>Error:</strong> {pipeline.error_message}
+          </div>
+        )}
+
+        {pipelineSummary?.steps?.length ? (
+          <div className="pipeline-steps">
+            <div className="pipeline-subtitle">Steps</div>
+            <ul className="pipeline-steps-list">
+              {pipelineSummary.steps.map((s, idx) => {
+                const r = pipelineSummary.results?.[s.name] || {};
+                const jid = r.job_id;
+                const st = r.status || (idx === pipelineSummary.currentStep ? 'running' : 'pending');
+                return (
+                  <li key={s.name} className="pipeline-step">
+                    <div className="pipeline-step-main">
+                      <span className="pipeline-step-name">
+                        {idx + 1}. {s.name}
+                      </span>
+                      <span className={`pipeline-step-status status-${String(st).toLowerCase()}`}>{st}</span>
+                    </div>
+                    {jid && (
+                      <div className="pipeline-step-meta">
+                        Job ID: {jid}{' '}
+                        <button className="btn btn-secondary btn-mini" onClick={() => fetchJobLogs(jid)}>
+                          Load logs
+                        </button>
+                      </div>
+                    )}
+                    {jid && pipelineLogs[jid] && (
+                      <div className="pipeline-logs-container">
+                        <div className="pipeline-logs-header">
+                          <span>Logs for Job {jid}</span>
+                          <span className="pipeline-logs-count">{Array.isArray(pipelineLogs[jid]) ? pipelineLogs[jid].length : 0} entries</span>
+                        </div>
+                        <div className="pipeline-logs-content">
+                          {Array.isArray(pipelineLogs[jid]) ? (
+                            pipelineLogs[jid].map((log, logIdx) => {
+                              const levelLower = String(log?.level || 'INFO').toLowerCase();
+                              return (
+                                <div key={logIdx} className={`pipeline-log-entry log-level-${levelLower}`}>
+                                  <span className="log-timestamp">{log.timestamp}</span>
+                                  <span className={`log-level-badge log-level-${levelLower}`}>{log.level || 'INFO'}</span>
+                                  {log.module && <span className="log-module">{log.module}</span>}
+                                  <span className="log-message">{log.message}</span>
+                                  {log.exception && <div className="log-exception">{log.exception}</div>}
+                                </div>
+                              );
+                            })
+                          ) : (
+                            <pre className="pipeline-logs">{String(pipelineLogs[jid])}</pre>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+

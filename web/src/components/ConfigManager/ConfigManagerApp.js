@@ -1,0 +1,1007 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import axios from 'axios';
+
+import NavSidebar from './NavSidebar';
+import PipelinePanel from './PipelinePanel';
+import VariablesPanel from './VariablesPanel';
+
+import { API_BASE_URL, filterHiddenVars, groupedVariables, parseCsvInts, slugifyAoiNames } from './utils';
+
+const ConfigManagerApp = () => {
+  const [variables, setVariables] = useState({});
+  const [schema, setSchema] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState({ type: '', text: '' });
+  const [editing, setEditing] = useState({});
+  const [activeGroup, setActiveGroup] = useState(null);
+  const [showMobileNav, setShowMobileNav] = useState(false);
+
+  // Master pipeline UI state
+  const [pipelineRequest, setPipelineRequest] = useState({
+    include_training: false,
+    aoi: [],
+    years: '',
+    months: [],
+    sentinel_option: 'fetch',
+    sensor: 'sentinel30',
+    frequency: 30,
+    index: 'NDVI',
+    collection: ['s1'],
+    time_bounds: null,
+    cleanup_raw: true, // default-on: sanity cleanup after successful publish
+  });
+  const [pipelineId, setPipelineId] = useState(null);
+  const [pipeline, setPipeline] = useState(null);
+  const [pipelineLoading, setPipelineLoading] = useState(false);
+  const [pipelineLogs, setPipelineLogs] = useState({});
+  const [inferenceOutputs, setInferenceOutputs] = useState({ exists: false, base_dir: '', items: [] });
+  const [districts, setDistricts] = useState([]);
+  const [districtsLoading, setDistrictsLoading] = useState(false);
+  const [geoserverPublishing, setGeoserverPublishing] = useState(false);
+  const [deletingOutputs, setDeletingOutputs] = useState(false);
+
+  // Master pipeline schedule
+  const [scheduleTime, setScheduleTime] = useState('01:00');
+  const [scheduleTimezone, setScheduleTimezone] = useState('UTC');
+  const [scheduleNextRunTime, setScheduleNextRunTime] = useState(null);
+  const [scheduleLocked, setScheduleLocked] = useState(true);
+  const [scheduleSaving, setScheduleSaving] = useState(false);
+
+  // Individual step pipelines
+  const [step1Pipeline, setStep1Pipeline] = useState(null);
+  const [step2Pipeline, setStep2Pipeline] = useState(null);
+  const [step3Pipeline, setStep3Pipeline] = useState(null);
+  const [step1Loading, setStep1Loading] = useState(false);
+  const [step2Loading, setStep2Loading] = useState(false);
+  const [step3Loading, setStep3Loading] = useState(false);
+  const aoiAutoSaveTimerRef = useRef(null);
+
+  // Job ID selection for steps 2 and 3
+  const [availableStep1JobIds, setAvailableStep1JobIds] = useState([]);
+  const [availableStep2JobIds, setAvailableStep2JobIds] = useState([]);
+  const [selectedStep1JobId, setSelectedStep1JobId] = useState(null);
+  const [selectedStep2JobId, setSelectedStep2JobId] = useState(null);
+
+  useEffect(() => {
+    loadConfig();
+    loadSchema();
+    loadDistricts();
+    loadMasterSchedule();
+  }, []);
+
+  const loadMasterSchedule = async () => {
+    try {
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.get(`${apiUrl}/api/pipelines/master/schedule`, { timeout: 10000 });
+      const data = resp.data || {};
+      setScheduleTime(data.scheduled_time || '01:00');
+      if (data.interval_days != null) {
+        setPipelineRequest((prev) => ({ ...prev, frequency: Number(data.interval_days) }));
+      }
+      setScheduleTimezone(data.timezone || 'UTC');
+      setScheduleNextRunTime(data.next_run_time || null);
+      setScheduleLocked(true);
+    } catch (e) {
+      console.error('Failed to load master pipeline schedule:', e);
+    }
+  };
+
+  const applyMasterSchedule = async () => {
+    if (!scheduleTime) {
+      setMessage({ type: 'error', text: 'Please set a schedule time (HH:MM) first.' });
+      return;
+    }
+    try {
+      setScheduleSaving(true);
+      setMessage({ type: '', text: '' });
+      const apiUrl = API_BASE_URL || '';
+      const intervalDays = Number(pipelineRequest.frequency || 30);
+      const resp = await axios.post(
+        `${apiUrl}/api/pipelines/master/schedule`,
+        { scheduled_time: scheduleTime, interval_days: intervalDays },
+        { timeout: 15000, headers: { 'Content-Type': 'application/json' } }
+      );
+      const data = resp.data || {};
+      setScheduleTime(data.scheduled_time || scheduleTime);
+      if (data.interval_days != null) {
+        setPipelineRequest((prev) => ({ ...prev, frequency: Number(data.interval_days) }));
+      }
+      setScheduleTimezone(data.timezone || scheduleTimezone || 'UTC');
+      setScheduleNextRunTime(data.next_run_time || null);
+      setScheduleLocked(true);
+      setMessage({ type: 'success', text: data.message || `Schedule saved: ${scheduleTime} every ${intervalDays} days` });
+      setTimeout(() => setMessage({ type: '', text: '' }), 3000);
+    } catch (e) {
+      const errorMsg = e.response
+        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        : e.code === 'ECONNABORTED'
+        ? 'Request timeout. Please try again.'
+        : `Network error: ${e.message}. Make sure the API server is running.`;
+      setMessage({ type: 'error', text: `Failed to save schedule: ${errorMsg}` });
+      console.error('applyMasterSchedule error:', e);
+    } finally {
+      setScheduleSaving(false);
+    }
+  };
+
+  const loadDistricts = async () => {
+    setDistrictsLoading(true);
+    try {
+      const response = await axios.get(`${API_BASE_URL}/api/districts`);
+      setDistricts(response.data.districts || []);
+    } catch (error) {
+      console.error('Failed to load districts:', error);
+      setMessage({ type: 'error', text: 'Failed to load districts from shapefile' });
+    } finally {
+      setDistrictsLoading(false);
+    }
+  };
+
+  // Set up scroll handler after data loads
+  useEffect(() => {
+    if (Object.keys(editing).length === 0) return;
+
+    const handleScroll = () => {
+      const backToTopBtn = document.querySelector('.back-to-top');
+      if (backToTopBtn) {
+        if (window.pageYOffset > 300) backToTopBtn.classList.add('visible');
+        else backToTopBtn.classList.remove('visible');
+      }
+
+      const allKeys = Object.keys(editing).sort();
+      const categorized = {};
+      Object.keys(groupedVariables).forEach((category) => {
+        categorized[category] = allKeys.filter((key) => groupedVariables[category].includes(key));
+      });
+      const categorizedKeys = Object.values(categorized).flat();
+      categorized.Other = allKeys.filter((key) => !categorizedKeys.includes(key));
+
+      const groups = ['Master Pipeline', ...Object.keys(categorized).filter((cat) => categorized[cat].length > 0)];
+      const scrollPosition = window.pageYOffset + 150;
+      for (let i = groups.length - 1; i >= 0; i--) {
+        const element = document.getElementById(getGroupId(groups[i]));
+        if (element && element.offsetTop <= scrollPosition) {
+          setActiveGroup(groups[i]);
+          break;
+        }
+      }
+    };
+
+    window.addEventListener('scroll', handleScroll);
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [editing]);
+
+  const loadConfig = async () => {
+    try {
+      setLoading(true);
+      setMessage({ type: '', text: '' });
+      const apiUrl = API_BASE_URL || '';
+      const response = await axios.get(`${apiUrl}/api/config`, {
+        timeout: 10000,
+        headers: { 'Content-Type': 'application/json' },
+      });
+      setVariables(response.data.variables || {});
+      setEditing(filterHiddenVars(response.data.variables || {}));
+    } catch (error) {
+      const errorMsg = error.response
+        ? `Server error: ${error.response.status} - ${error.response.data?.detail || error.message}`
+        : error.code === 'ECONNABORTED'
+        ? 'Request timeout. Is the API server running?'
+        : `Network error: ${error.message}. Make sure the API server is running on port 8000.`;
+      setMessage({ type: 'error', text: `Failed to load configuration: ${errorMsg}` });
+      console.error('Config load error:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadSchema = async () => {
+    try {
+      const apiUrl = API_BASE_URL || '';
+      const response = await axios.get(`${apiUrl}/api/config/schema`, {
+        timeout: 10000,
+        headers: { 'Content-Type': 'application/json' },
+      });
+      setSchema(response.data.variables || {});
+    } catch (error) {
+      console.error('Failed to load schema:', error);
+    }
+  };
+
+  const handleChange = (key, value) => {
+    setEditing((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const autoSaveConfigUpdates = async (updates, reason = 'Configuration updated') => {
+    if (aoiAutoSaveTimerRef.current) clearTimeout(aoiAutoSaveTimerRef.current);
+    aoiAutoSaveTimerRef.current = setTimeout(async () => {
+      try {
+        const apiUrl = API_BASE_URL || '';
+        const resp = await axios.post(`${apiUrl}/api/config`, updates, {
+          timeout: 10000,
+          headers: { 'Content-Type': 'application/json' },
+        });
+        setVariables(resp.data.variables || variables);
+        setEditing(filterHiddenVars(resp.data.variables || editing));
+        setMessage({ type: 'success', text: resp.data.message || reason });
+        setTimeout(() => setMessage({ type: '', text: '' }), 2000);
+      } catch (error) {
+        const errorMsg = error.response
+          ? `Server error: ${error.response.status} - ${error.response.data?.detail || error.message}`
+          : error.code === 'ECONNABORTED'
+          ? 'Request timeout. Please try again.'
+          : `Network error: ${error.message}. Make sure the API server is running.`;
+        setMessage({ type: 'error', text: `Auto-save failed: ${errorMsg}` });
+        console.error('Auto-save error:', error);
+      }
+    }, 400);
+  };
+
+  const handleSave = async () => {
+    try {
+      setSaving(true);
+      setMessage({ type: '', text: '' });
+      const apiUrl = API_BASE_URL || '';
+      const response = await axios.post(`${apiUrl}/api/config`, editing, {
+        timeout: 10000,
+        headers: { 'Content-Type': 'application/json' },
+      });
+      setVariables(response.data.variables);
+      setMessage({ type: 'success', text: response.data.message || 'Configuration saved successfully!' });
+      setTimeout(() => setMessage({ type: '', text: '' }), 3000);
+    } catch (error) {
+      const errorMsg = error.response
+        ? `Server error: ${error.response.status} - ${error.response.data?.detail || error.message}`
+        : error.code === 'ECONNABORTED'
+        ? 'Request timeout. Please try again.'
+        : `Network error: ${error.message}. Make sure the API server is running.`;
+      setMessage({ type: 'error', text: `Failed to save configuration: ${errorMsg}` });
+      console.error('Save error:', error);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleReset = () => {
+    setEditing(variables);
+    setMessage({ type: '', text: '' });
+  };
+
+  const handleAddNew = () => {
+    const newKey = prompt('Enter variable name:');
+    if (newKey && newKey.trim()) {
+      setEditing((prev) => ({ ...prev, [newKey.trim()]: '' }));
+    }
+  };
+
+  const handleDelete = (key) => {
+    if (window.confirm(`Are you sure you want to delete ${key}?`)) {
+      const newEditing = { ...editing };
+      delete newEditing[key];
+      setEditing(newEditing);
+    }
+  };
+
+  const getVariableInfo = (key) =>
+    schema[key] || { description: '', type: 'string', default: '', required: false, sensitive: false };
+
+  const scrollToGroup = (category) => {
+    const element = document.getElementById(`group-${category.replace(/\s+/g, '-').toLowerCase()}`);
+    if (element) {
+      const headerOffset = 100;
+      const elementPosition = element.getBoundingClientRect().top;
+      const offsetPosition = elementPosition + window.pageYOffset - headerOffset;
+      window.scrollTo({ top: offsetPosition, behavior: 'smooth' });
+      setActiveGroup(category);
+      setShowMobileNav(false);
+    }
+  };
+
+  const getGroupId = (category) => `group-${category.replace(/\s+/g, '-').toLowerCase()}`;
+
+  const formatMonths = (months) => {
+    if (!months) return null;
+    const monthNames = [
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
+    ];
+
+    if (Array.isArray(months)) {
+      return months
+        .map((m) => {
+          const monthNum = typeof m === 'string' ? parseInt(m.trim(), 10) : m;
+          if (monthNum >= 1 && monthNum <= 12) return monthNames[monthNum - 1];
+          return String(m);
+        })
+        .join(', ');
+    }
+    if (typeof months === 'string') {
+      const monthNums = months.split(',').map((m) => parseInt(m.trim(), 10)).filter((n) => n >= 1 && n <= 12);
+      return monthNums.map((m) => monthNames[m - 1]).join(', ');
+    }
+    const monthNum = parseInt(months, 10);
+    if (monthNum >= 1 && monthNum <= 12) return monthNames[monthNum - 1];
+    return String(months);
+  };
+
+  const deleteInferenceOutputs = async () => {
+    const baseDir = inferenceOutputs?.base_dir || '/app/data/results/inference';
+    const itemCount = inferenceOutputs?.items?.length || 0;
+    const confirmMessage = `Are you sure you want to delete all ${itemCount} items in:\n${baseDir}\n\nThis action cannot be undone.`;
+    if (!window.confirm(confirmMessage)) return;
+
+    try {
+      setDeletingOutputs(true);
+      setMessage({ type: '', text: '' });
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.delete(`${apiUrl}/api/results/inference`, { timeout: 30000 });
+      setMessage({ type: 'success', text: resp.data?.message || 'Successfully deleted all inference outputs' });
+      setInferenceOutputs({ exists: false, base_dir: baseDir, items: [] });
+      setTimeout(() => setMessage({ type: '', text: '' }), 3000);
+    } catch (e) {
+      const errorMsg = e.response
+        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        : e.code === 'ECONNABORTED'
+        ? 'Request timeout. Please try again.'
+        : `Network error: ${e.message}. Make sure the API server is running.`;
+      setMessage({ type: 'error', text: `Failed to delete inference outputs: ${errorMsg}` });
+      console.error('deleteInferenceOutputs error:', e);
+    } finally {
+      setDeletingOutputs(false);
+    }
+  };
+
+  const loadInferenceOutputs = async () => {
+    try {
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.get(`${apiUrl}/api/results/inference`, { timeout: 15000 });
+      setInferenceOutputs(resp.data || { exists: false, base_dir: '', items: [] });
+
+      // Refresh pipelines + job-id dropdowns
+      try {
+        const pipelinesResp = await axios.get(`${apiUrl}/api/pipelines`, { timeout: 15000, params: { limit: 50 } });
+        const pipelines = Array.isArray(pipelinesResp.data) ? pipelinesResp.data : [];
+
+        if (pipelineId) {
+          try {
+            const masterResp = await axios.get(`${apiUrl}/api/pipelines/${pipelineId}`, { timeout: 15000 });
+            setPipeline(masterResp.data);
+          } catch (e) {
+            console.error('Failed to refresh master pipeline:', e);
+          }
+        }
+
+        const step1Pipelines = pipelines.filter(
+          (p) => p.pipeline_name === 'step1_sentinel_download' || (p.steps && Array.isArray(p.steps) && p.steps.some((s) => s.type === 'sentinel_download'))
+        );
+        const step2Pipelines = pipelines.filter(
+          (p) => p.pipeline_name === 'step2_rs_preprocessing' || (p.steps && Array.isArray(p.steps) && p.steps.some((s) => s.type === 'rs_preprocessing'))
+        );
+        const step3Pipelines = pipelines.filter(
+          (p) => p.pipeline_name === 'step3_rice_inference' || (p.steps && Array.isArray(p.steps) && p.steps.some((s) => s.type === 'rice_inference'))
+        );
+
+        const completedStep1Pipelines = step1Pipelines
+          .filter((p) => p.status?.toLowerCase() === 'completed')
+          .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+        const step1JobIds = [];
+        const pipelineDetailsPromises = completedStep1Pipelines.map(async (p) => {
+          try {
+            const fullPipelineResp = await axios.get(`${apiUrl}/api/pipelines/${p.id}`, { timeout: 10000 });
+            return { pipeline: p, fullPipeline: fullPipelineResp.data || p };
+          } catch (e) {
+            console.error(`Failed to fetch full pipeline ${p.id}:`, e);
+            return { pipeline: p, fullPipeline: p };
+          }
+        });
+
+        const pipelineDetailsResults = await Promise.all(pipelineDetailsPromises);
+        pipelineDetailsResults.forEach(({ pipeline: p, fullPipeline }) => {
+          let aoi = null;
+          let collection = null;
+          let years = null;
+          let months = null;
+
+          if (fullPipeline.steps && Array.isArray(fullPipeline.steps)) {
+            const sentinelStep = fullPipeline.steps.find((s) => s.type === 'sentinel_download' || s.name === 'sentinel_download');
+            if (sentinelStep && sentinelStep.config) {
+              const config = sentinelStep.config;
+              aoi = config.aoi || config.AOI || null;
+              collection = config.collection || config.COLLECTION || null;
+              years = config.years || config.YEARS || null;
+              months = config.months || config.MONTHS || null;
+              if (Array.isArray(years)) years = years.join(', ');
+              else if (years) years = String(years);
+              months = formatMonths(months);
+              if (Array.isArray(aoi)) aoi = aoi.join(', ');
+              else if (aoi) aoi = String(aoi);
+              if (Array.isArray(collection)) collection = collection.join(', ');
+              else if (collection) collection = String(collection);
+            }
+          }
+
+          const mainParts = [];
+          if (aoi) mainParts.push(aoi);
+          if (collection) mainParts.push(collection);
+          const timeParts = [];
+          if (years) timeParts.push(years);
+          if (months) timeParts.push(months);
+          let infoStr = '';
+          if (mainParts.length > 0) infoStr = mainParts.join(', ');
+          if (timeParts.length > 0) infoStr += (infoStr ? ' ' : '') + `(${timeParts.join(' - ')})`;
+          infoStr = infoStr ? ` - ${infoStr}` : '';
+
+          if (p.id && !step1JobIds.some((j) => j.value === `pipeline_${p.id}`)) {
+            step1JobIds.push({ value: `pipeline_${p.id}`, label: `Pipeline ${p.id} - All jobs${infoStr}` });
+          }
+        });
+        setAvailableStep1JobIds(step1JobIds);
+
+        const completedStep2Pipelines = step2Pipelines
+          .filter((p) => p.status?.toLowerCase() === 'completed')
+          .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+        const step2JobIds = [];
+        completedStep2Pipelines.forEach((p) => {
+          if (p.results) {
+            Object.entries(p.results).forEach(([stepName, result]) => {
+              if (result.job_id) {
+                step2JobIds.push({
+                  value: result.job_id,
+                  label: `Job ${result.job_id} - ${stepName} (Pipeline ${p.id}, ${new Date(p.created_at).toLocaleDateString()})`,
+                });
+              }
+            });
+          }
+          if (p.id && !step2JobIds.some((j) => j.value === `pipeline_${p.id}`)) {
+            step2JobIds.push({
+              value: `pipeline_${p.id}`,
+              label: `Pipeline ${p.id} - All jobs (${new Date(p.created_at).toLocaleDateString()})`,
+            });
+          }
+        });
+        setAvailableStep2JobIds(step2JobIds);
+
+        if (step1Pipelines.length > 0) {
+          const latestStep1 = step1Pipelines.sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
+          setStep1Pipeline(latestStep1);
+        }
+        if (step2Pipelines.length > 0) {
+          const latestStep2 = step2Pipelines.sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
+          setStep2Pipeline(latestStep2);
+        }
+        if (step3Pipelines.length > 0) {
+          const latestStep3 = step3Pipelines.sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
+          setStep3Pipeline(latestStep3);
+        }
+      } catch (e) {
+        console.error('Failed to refresh pipeline statuses:', e);
+      }
+    } catch (e) {
+      console.error('Failed to load inference outputs:', e);
+    }
+  };
+
+  const pollPipelineStatus = (pipelineId, setPipelineState, stepName) => {
+    if (!pipelineId) return;
+    const pollInterval = setInterval(async () => {
+      try {
+        const apiUrl = API_BASE_URL || '';
+        const resp = await axios.get(`${apiUrl}/api/pipelines/${pipelineId}`, { timeout: 15000 });
+        const status = resp.data?.status;
+        setPipelineState(resp.data);
+        if (status === 'completed') {
+          clearInterval(pollInterval);
+          setMessage({ type: 'success', text: `${stepName} completed successfully!` });
+        } else if (status === 'failed') {
+          clearInterval(pollInterval);
+          setMessage({ type: 'error', text: `${stepName} failed: ${resp.data?.error_message || 'Unknown error'}` });
+        }
+      } catch (e) {
+        console.error(`Error polling ${stepName} status:`, e);
+      }
+    }, 5000);
+    setTimeout(() => clearInterval(pollInterval), 1800000);
+  };
+
+  const runStep1 = async () => {
+    try {
+      setStep1Loading(true);
+      setMessage({ type: '', text: '' });
+
+      const apiUrl = API_BASE_URL || '';
+      const defaultBounds = [
+        [114.431628, -8.061622],
+        [115.712436, -8.849259],
+      ];
+
+      const collections = Array.isArray(pipelineRequest.collection)
+        ? pipelineRequest.collection.length > 0
+          ? pipelineRequest.collection
+          : ['s1']
+        : [pipelineRequest.collection || 's1'];
+
+      const baseDir = variables.BALI_BASE_DIR || variables.DATA_BASE_DIR || '/app/data';
+      const sentinelWorkdir = variables.WORKDIR_SENTINEL || `${baseDir.replace(/\/$/, '')}/sentinel_downloads`;
+
+      const years = parseCsvInts(pipelineRequest.years) || [2024];
+      const months = Array.isArray(pipelineRequest.months) && pipelineRequest.months.length ? pipelineRequest.months : Array.from({ length: 12 }, (_, i) => i + 1);
+
+      const body = {
+        name: 'step1_sentinel_download',
+        cleanup_raw: false,
+        cleanup_after_publish: true,
+        steps: [
+          {
+            name: 'sentinel_download',
+            type: 'sentinel_download',
+            config: {
+              aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
+              workdir: sentinelWorkdir,
+              bounds: defaultBounds,
+              years: years,
+              months: months,
+              collection: collections.length === 1 ? collections[0] : collections,
+              frequency: Number(pipelineRequest.frequency || 30),
+              index: pipelineRequest.index || 'NDVI',
+              sensor: pipelineRequest.sensor || 'sentinel30',
+              search_method: 'intersect',
+              overlap: 25.0,
+              option: pipelineRequest.sentinel_option || 'fetch',
+              time_bounds: pipelineRequest.time_bounds || null,
+            },
+          },
+        ],
+      };
+
+      const resp = await axios.post(`${apiUrl}/api/pipelines`, body, { timeout: 60000 });
+      setStep1Pipeline(resp.data);
+      setMessage({ type: 'success', text: `Step 1 (Download) started (Pipeline ID: ${resp.data?.id})` });
+      pollPipelineStatus(resp.data?.id, setStep1Pipeline, `Step 1 (Download)`);
+    } catch (e) {
+      const errorMsg = e.response ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}` : e.message;
+      setMessage({ type: 'error', text: `Failed to start Step 1: ${errorMsg}` });
+      console.error('runStep1 error:', e);
+    } finally {
+      setStep1Loading(false);
+    }
+  };
+
+  const runStep2 = async () => {
+    try {
+      setStep2Loading(true);
+      setMessage({ type: '', text: '' });
+      if (availableStep1JobIds.length > 0 && !selectedStep1JobId) {
+        setMessage({ type: 'error', text: 'Please select a Step 1 job ID to proceed' });
+        setStep2Loading(false);
+        return;
+      }
+      const apiUrl = API_BASE_URL || '';
+      const years = parseCsvInts(pipelineRequest.years) || [2024];
+      const rs_year = years[0];
+      const collections = Array.isArray(pipelineRequest.collection)
+        ? pipelineRequest.collection.length > 0
+          ? pipelineRequest.collection
+          : ['s1']
+        : [pipelineRequest.collection || 's1'];
+      const months = Array.isArray(pipelineRequest.months) && pipelineRequest.months.length ? pipelineRequest.months : Array.from({ length: 12 }, (_, i) => i + 1);
+
+      const body = {
+        name: 'step2_rs_preprocessing',
+        cleanup_raw: false,
+        cleanup_after_publish: true,
+        steps: [
+          {
+            name: 'rs_preprocessing',
+            type: 'rs_preprocessing',
+            config: {
+              aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
+              collection: collections.length === 1 ? collections[0] : collections,
+              years: years,
+              months: months,
+              workdir: 'data',
+              year: rs_year,
+              sensor: pipelineRequest.sensor || 'sentinel30',
+              frequency: Number(pipelineRequest.frequency || 30),
+              overlap: false,
+              index: pipelineRequest.index || 'NDVI',
+              steps: ['mosaic', 'indices', 'merge', 'count_valid'],
+              outdir: 'mosaic_imageries',
+              ...(selectedStep1JobId && {
+                step1_job_id: String(selectedStep1JobId).startsWith('pipeline_') ? selectedStep1JobId.replace('pipeline_', '') : selectedStep1JobId,
+              }),
+            },
+          },
+        ],
+      };
+
+      const resp = await axios.post(`${apiUrl}/api/pipelines`, body, { timeout: 60000 });
+      setStep2Pipeline(resp.data);
+      setMessage({ type: 'success', text: `Step 2 (RS Preprocessing) started (Pipeline ID: ${resp.data?.id})` });
+      pollPipelineStatus(resp.data?.id, setStep2Pipeline, 'Step 2 (RS Preprocessing)');
+    } catch (e) {
+      const errorMsg = e.response ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}` : e.message;
+      setMessage({ type: 'error', text: `Failed to start Step 2: ${errorMsg}` });
+      console.error('runStep2 error:', e);
+    } finally {
+      setStep2Loading(false);
+    }
+  };
+
+  const runStep3 = async () => {
+    try {
+      setStep3Loading(true);
+      setMessage({ type: '', text: '' });
+      if (availableStep2JobIds.length > 0 && !selectedStep2JobId) {
+        setMessage({ type: 'error', text: 'Please select a Step 2 job ID to proceed' });
+        setStep3Loading(false);
+        return;
+      }
+      const apiUrl = API_BASE_URL || '';
+      const aoi = pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? (Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi[0] : pipelineRequest.aoi) : 'Tabanan';
+
+      const inference_steps = [
+        { name: 'timeseries', type: 'timeseries', config: { index: 0, aoi: aoi } },
+        { name: 'inference', type: 'inference', config: { index: 0, aoi: aoi } },
+        { name: 'merge', type: 'merge', config: { args: [] } },
+      ];
+
+      const body = {
+        name: 'step3_rice_inference',
+        cleanup_raw: false,
+        cleanup_after_publish: true,
+        steps: [
+          {
+            name: 'rice_inference',
+            type: 'rice_inference',
+            config: {
+              steps: inference_steps,
+              env: {},
+              ...(selectedStep2JobId && {
+                step2_job_id: String(selectedStep2JobId).startsWith('pipeline_') ? selectedStep2JobId.replace('pipeline_', '') : selectedStep2JobId,
+              }),
+            },
+          },
+        ],
+      };
+
+      const resp = await axios.post(`${apiUrl}/api/pipelines`, body, { timeout: 60000 });
+      setStep3Pipeline(resp.data);
+      setMessage({ type: 'success', text: `Step 3 (Rice Inference) started (Pipeline ID: ${resp.data?.id})` });
+      pollPipelineStatus(resp.data?.id, setStep3Pipeline, 'Step 3 (Rice Inference)');
+    } catch (e) {
+      const errorMsg = e.response ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}` : e.message;
+      setMessage({ type: 'error', text: `Failed to start Step 3: ${errorMsg}` });
+      console.error('runStep3 error:', e);
+    } finally {
+      setStep3Loading(false);
+    }
+  };
+
+  const _bestEffortCleanupContext = () => {
+    const step1Job =
+      (selectedStep1JobId && !String(selectedStep1JobId).startsWith('pipeline_') ? Number(selectedStep1JobId) : null) ||
+      step1Pipeline?.results?.sentinel_download?.job_id ||
+      null;
+    const step2Job =
+      (selectedStep2JobId && !String(selectedStep2JobId).startsWith('pipeline_') ? Number(selectedStep2JobId) : null) ||
+      step2Pipeline?.results?.rs_preprocessing?.job_id ||
+      null;
+    const step3Job = step3Pipeline?.results?.rice_inference?.job_id || null;
+    const ctx = {};
+    if (step1Job) ctx.step1_job_id = step1Job;
+    if (step2Job) ctx.step2_job_id = step2Job;
+    if (step3Job) ctx.step3_job_id = step3Job;
+    return ctx;
+  };
+
+  const publishToGeoServer = async () => {
+    try {
+      setGeoserverPublishing(true);
+      setMessage({ type: '', text: '' });
+      const apiUrl = API_BASE_URL || '';
+
+      const body = {
+        name: 'publish_to_geoserver',
+        cleanup_raw: pipelineRequest.cleanup_raw !== false,
+        cleanup_after_publish: true,
+        cleanup_context: _bestEffortCleanupContext(),
+        steps: [
+          {
+            name: 'geoserver_publish',
+            type: 'geoserver_publish',
+            config: {
+              input_dir: 'results/inference',
+              output_format: 'vector',
+              output_dir: 'results/inference/vectors',
+              class_value: 1,
+              pattern: '*_class_xgb.tif',
+              cleanup_raw: pipelineRequest.cleanup_raw !== false,
+              cleanup_context: _bestEffortCleanupContext(),
+            },
+          },
+        ],
+      };
+
+      const resp = await axios.post(`${apiUrl}/api/pipelines`, body, { timeout: 60000 });
+      setMessage({
+        type: 'success',
+        text: `GeoServer publishing started (Pipeline ID: ${resp.data?.id}). Layers will be available once processing completes.`,
+      });
+    } catch (e) {
+      const errorMsg = e.response ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}` : e.message;
+      setMessage({ type: 'error', text: `Failed to publish to GeoServer: ${errorMsg}` });
+      console.error('publishToGeoServer error:', e);
+    } finally {
+      setGeoserverPublishing(false);
+    }
+  };
+
+  const formatLogEntry = (logEntry) => {
+    const ts = logEntry?.timestamp ? new Date(logEntry.timestamp).toLocaleString() : '';
+    const level = logEntry?.level || 'INFO';
+    return { timestamp: ts, level, module: logEntry?.module || '', message: logEntry?.message || '', exception: logEntry?.exception || '', raw: logEntry };
+  };
+
+  const fetchJobLogs = async (jobId) => {
+    try {
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.get(`${apiUrl}/api/jobs/${jobId}/logs`, { timeout: 15000, params: { limit: 500 } });
+      const logs = Array.isArray(resp.data) ? resp.data : [];
+      const formatted = logs.slice().reverse().map(formatLogEntry);
+      setPipelineLogs((prev) => ({ ...prev, [jobId]: formatted }));
+    } catch (e) {
+      console.error(`Failed to load logs for job ${jobId}:`, e);
+    }
+  };
+
+  const startMasterPipeline = async () => {
+    try {
+      setPipelineLoading(true);
+      setMessage({ type: '', text: '' });
+      const apiUrl = API_BASE_URL || '';
+      const body = {
+        include_training: !!pipelineRequest.include_training,
+        aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
+        years: parseCsvInts(pipelineRequest.years),
+        months: Array.isArray(pipelineRequest.months) && pipelineRequest.months.length ? pipelineRequest.months : null,
+        sentinel_option: pipelineRequest.sentinel_option || 'fetch',
+        sensor: pipelineRequest.sensor || 'sentinel30',
+        frequency: Number(pipelineRequest.frequency || 30),
+        index: pipelineRequest.index || 'NDVI',
+        collection: Array.isArray(pipelineRequest.collection) ? (pipelineRequest.collection.length > 0 ? pipelineRequest.collection : ['s1']) : [pipelineRequest.collection || 's1'],
+        cleanup_raw: pipelineRequest.cleanup_raw !== false,
+      };
+      const resp = await axios.post(`${apiUrl}/api/pipelines/master`, body, { timeout: 30000 });
+      setPipeline(resp.data);
+      setPipelineId(resp.data?.id ?? null);
+      setPipelineLogs({});
+      setMessage({ type: 'success', text: `Started master pipeline (ID: ${resp.data?.id}). Steps run sequentially: 1 → 2 → 3 → 4.` });
+    } catch (e) {
+      const errorMsg = e.response
+        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        : e.code === 'ECONNABORTED'
+        ? 'Request timeout. The API may be busy starting the pipeline.'
+        : `Network error: ${e.message}`;
+      setMessage({ type: 'error', text: `Failed to start master pipeline: ${errorMsg}` });
+      console.error('startMasterPipeline error:', e);
+    } finally {
+      setPipelineLoading(false);
+    }
+  };
+
+  // Poll master pipeline
+  useEffect(() => {
+    if (!pipelineId) return;
+    let cancelled = false;
+    const apiUrl = API_BASE_URL || '';
+
+    const tick = async () => {
+      try {
+        const resp = await axios.get(`${apiUrl}/api/pipelines/${pipelineId}`, { timeout: 15000 });
+        if (cancelled) return;
+        const p = resp.data;
+        setPipeline(p);
+
+        const status = (p?.status || '').toLowerCase();
+        const results = p?.results || {};
+        const steps = Array.isArray(p?.steps) ? p.steps : [];
+        const currentStep = Number.isFinite(p?.current_step) ? p.current_step : 0;
+        const stepName = steps[currentStep]?.name;
+        const jobId = stepName && results[stepName]?.job_id ? results[stepName].job_id : null;
+        if (jobId) fetchJobLogs(jobId);
+
+        if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+          const jobIds = Object.values(results)
+            .map((v) => v?.job_id)
+            .filter(Boolean);
+          for (const jid of jobIds) fetchJobLogs(jid);
+          loadInferenceOutputs();
+        }
+      } catch (e) {
+        console.error('Pipeline poll error:', e);
+      }
+    };
+
+    tick();
+    const interval = setInterval(tick, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+    // We intentionally keep a minimal dependency list; poll uses latest function impls from closure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pipelineId]);
+
+  // Auto-scroll logs
+  useEffect(() => {
+    const nodes = document.querySelectorAll('.pipeline-logs-content');
+    nodes.forEach((n) => {
+      n.scrollTop = n.scrollHeight;
+    });
+  }, [pipelineLogs]);
+
+  useEffect(() => {
+    loadInferenceOutputs();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const categorized = useMemo(() => {
+    const allKeys = Object.keys(editing).sort();
+    const out = {};
+    Object.keys(groupedVariables).forEach((category) => {
+      out[category] = allKeys.filter((key) => groupedVariables[category].includes(key));
+    });
+    const categorizedKeys = Object.values(out).flat();
+    out.Other = allKeys.filter((key) => !categorizedKeys.includes(key));
+    return out;
+  }, [editing]);
+
+  const pipelineSummary = useMemo(() => {
+    if (!pipeline) return null;
+    const status = pipeline.status || '';
+    const results = pipeline.results || {};
+    const steps = Array.isArray(pipeline.steps) ? pipeline.steps : [];
+    const currentStep = Number.isFinite(pipeline.current_step) ? pipeline.current_step : 0;
+    const currentName = steps[currentStep]?.name || null;
+    const riceInferenceStep = steps.find((s) => s.name === 'rice_inference' || s.type === 'rice_inference');
+    const riceInferenceResult = riceInferenceStep ? results[riceInferenceStep.name] : null;
+    const riceInferenceCompleted = riceInferenceResult?.status === 'completed';
+    return { status, results, steps, currentStep, currentName, riceInferenceCompleted };
+  }, [pipeline]);
+
+  const hasInferenceOutputs = inferenceOutputs?.exists && Array.isArray(inferenceOutputs?.items) && inferenceOutputs.items.length > 0;
+  const hasPublishableInferenceTifs =
+    inferenceOutputs?.exists && Array.isArray(inferenceOutputs?.items) && (inferenceOutputs.items || []).some((it) => !it?.is_dir && /_class_xgb\.tif$/i.test(it?.path || ''));
+
+  const step2Enabled = (step1Pipeline?.status === 'completed') || hasInferenceOutputs;
+  const step3Enabled = (step2Pipeline?.status === 'completed') || hasInferenceOutputs;
+  const geoserverEnabled = (step3Pipeline?.status === 'completed') || hasPublishableInferenceTifs;
+
+  if (loading) {
+    return (
+      <div className="loading-container">
+        <div className="spinner"></div>
+        <p>Loading configuration...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="config-manager">
+      <div className="config-header">
+        <h2>Environment Variables</h2>
+        <div className="config-actions">
+          <button onClick={handleAddNew} className="btn btn-secondary">
+            + Add Variable
+          </button>
+          <button onClick={handleReset} className="btn btn-secondary">
+            Reset
+          </button>
+          <button onClick={handleSave} className="btn btn-primary" disabled={saving}>
+            {saving ? 'Saving...' : 'Save Configuration'}
+          </button>
+        </div>
+      </div>
+
+      {message.text && <div className={`message message-${message.type}`}>{message.text}</div>}
+
+      <div className="config-wrapper">
+        <NavSidebar
+          categorized={categorized}
+          activeGroup={activeGroup}
+          showMobileNav={showMobileNav}
+          setShowMobileNav={setShowMobileNav}
+          scrollToGroup={scrollToGroup}
+          getGroupId={getGroupId}
+        />
+
+        <div className="config-content">
+          <PipelinePanel
+            getGroupId={getGroupId}
+            pipelineId={pipelineId}
+            pipelineSummary={pipelineSummary}
+            pipeline={pipeline}
+            pipelineLoading={pipelineLoading}
+            step1Pipeline={step1Pipeline}
+            step2Pipeline={step2Pipeline}
+            step3Pipeline={step3Pipeline}
+            step1Loading={step1Loading}
+            step2Loading={step2Loading}
+            step3Loading={step3Loading}
+            geoserverPublishing={geoserverPublishing}
+            geoserverEnabled={geoserverEnabled}
+            hasPublishableInferenceTifs={hasPublishableInferenceTifs}
+            inferenceOutputs={inferenceOutputs}
+            deletingOutputs={deletingOutputs}
+            onDeleteInferenceOutputs={deleteInferenceOutputs}
+            onRefreshOutputs={loadInferenceOutputs}
+            pipelineRequest={pipelineRequest}
+            setPipelineRequest={setPipelineRequest}
+            districts={districts}
+            districtsLoading={districtsLoading}
+            autoSaveConfigUpdates={autoSaveConfigUpdates}
+            slugifyAoiNames={slugifyAoiNames}
+            scheduleTime={scheduleTime}
+            setScheduleTime={setScheduleTime}
+            scheduleTimezone={scheduleTimezone}
+            scheduleNextRunTime={scheduleNextRunTime}
+            scheduleLocked={scheduleLocked}
+            setScheduleLocked={setScheduleLocked}
+            scheduleSaving={scheduleSaving}
+            applyMasterSchedule={applyMasterSchedule}
+            startMasterPipeline={startMasterPipeline}
+            runStep1={runStep1}
+            runStep2={runStep2}
+            runStep3={runStep3}
+            publishToGeoServer={publishToGeoServer}
+            availableStep1JobIds={availableStep1JobIds}
+            availableStep2JobIds={availableStep2JobIds}
+            selectedStep1JobId={selectedStep1JobId}
+            setSelectedStep1JobId={setSelectedStep1JobId}
+            selectedStep2JobId={selectedStep2JobId}
+            setSelectedStep2JobId={setSelectedStep2JobId}
+            step2Enabled={step2Enabled}
+            step3Enabled={step3Enabled}
+            pipelineLogs={pipelineLogs}
+            fetchJobLogs={fetchJobLogs}
+          />
+
+          <VariablesPanel
+            categorized={categorized}
+            getGroupId={getGroupId}
+            editing={editing}
+            schema={schema}
+            getVariableInfo={getVariableInfo}
+            handleChange={handleChange}
+            handleDelete={handleDelete}
+          />
+        </div>
+      </div>
+
+      <button className="back-to-top" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} aria-label="Back to top">
+        ↑
+      </button>
+
+      <div className="config-footer">
+        <p className="help-text">Changes are saved to the .env file. Some services may need to be restarted for changes to take effect.</p>
+      </div>
+    </div>
+  );
+};
+
+export default ConfigManagerApp;
+
+

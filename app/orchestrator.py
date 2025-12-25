@@ -32,6 +32,54 @@ class PipelineOrchestrator:
         self.db_session.refresh(job)
         return job
 
+    def _record_artifacts(
+        self,
+        *,
+        pipeline_id: Optional[int],
+        job_id: Optional[int],
+        step_type: str,
+        paths: List[str],
+        artifact_type: str = "file",
+        collection: Optional[str] = None,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """
+        Best-effort insert into `pipeline_artifacts` for observability + cleanup wiring.
+        """
+        try:
+            from app.database import PipelineArtifact
+
+            for p in paths or []:
+                pp = Path(str(p))
+                if not pp.exists():
+                    continue
+                size = None
+                try:
+                    if pp.is_file():
+                        size = int(pp.stat().st_size)
+                except Exception:
+                    size = None
+
+                filename = pp.name
+                row = PipelineArtifact(
+                    pipeline_id=int(pipeline_id) if pipeline_id is not None else None,
+                    job_id=int(job_id) if job_id is not None else None,
+                    step_type=str(step_type),
+                    artifact_type=str(artifact_type),
+                    collection=str(collection) if collection else None,
+                    filename=str(filename),
+                    path=str(pp),
+                    size_bytes=size,
+                    extra=extra or None,
+                )
+                self.db_session.add(row)
+            self.db_session.commit()
+        except Exception:
+            try:
+                self.db_session.rollback()
+            except Exception:
+                pass
+
     def _refresh_env(self):
         """
         Refresh runtime environment variables from Postgres `config_vars`.
@@ -137,9 +185,9 @@ class PipelineOrchestrator:
                 job.id,
                 settings.LOG_LEVEL
             )
-
+            
             collection = config.get("COLLECTION") or config.get("collection", "HLS")
-
+            
             # Set working directory if specified
             workdir = config.get("WORKDIR") or config.get("workdir", os.getcwd())
             # If workdir is relative (e.g. "sentinel_downloads"), resolve it under the data base dir
@@ -153,7 +201,7 @@ class PipelineOrchestrator:
             # IMPORTANT: avoid os.chdir() here. Background jobs changing the process working directory
             # can break unrelated routes (e.g. /config) that used to rely on relative paths.
             # The unified downloader uses absolute paths (WORKDIR/OUTDIR_BASE), so cwd is unnecessary.
-            # Unified Step 1 downloader (HLS/ECO + S1/S2) routed through app/services/hls_download.py
+            # Unified Step 1 downloader (HLS/ECO + S1/S2) routed through `app/services/hls_download.py`
             bounds = config.get("BOUNDS") or config.get("bounds")
             if not bounds:
                 raise ValueError("BOUNDS must be provided for downloads")
@@ -163,7 +211,7 @@ class PipelineOrchestrator:
                 "OUTDIR_BASE": str(Path(settings.SENTINEL_DOWNLOADS_DIR)),
                 "BOUNDS": bounds,
                 "COLLECTION": collection,
-                "OPTION": config.get("option", "fetch"),
+                "OPTION": config.get("OPTION") or config.get("option", "fetch"),
                 "SEARCH_METHOD": config.get("SEARCH_METHOD") or config.get("search_method", "intersect"),
                 "OVERLAP": float(config.get("OVERLAP") or config.get("overlap", 25.0)),
             }
@@ -171,34 +219,34 @@ class PipelineOrchestrator:
             # TIME_BOUNDS is required by the unified downloader for both HLS/ECO and S1/S2.
             time_bounds = config.get("TIME_BOUNDS") or config.get("time_bounds")
             if not time_bounds:
-                years = config.get("YEARS") or config.get("years")
-                months = config.get("MONTHS") or config.get("months")
-                if years and months:
-                    if isinstance(years, (int, str)):
-                        years = [int(years)]
-                    elif isinstance(years, list):
-                        years = [int(y) for y in years]
-                    else:
-                        years = [2024]
+                years = config.get("YEARS") or config.get("years") or [2024]
+                months = config.get("MONTHS") or config.get("months") or list(range(1, 13))
 
-                    if isinstance(months, (int, str)):
-                        months = [int(months)]
-                    elif isinstance(months, list):
-                        months = [int(m) for m in months]
-                    else:
-                        months = list(range(1, 13))
-
-                    start_date = datetime(int(years[0]), int(months[0]), 1)
-                    end_date = datetime(int(years[-1]), int(months[-1]), 28)
-                    dl_config["TIME_BOUNDS"] = [
-                        start_date.strftime("%Y-%m-%d %H:%M:%S"),
-                        end_date.strftime("%Y-%m-%d %H:%M:%S"),
-                    ]
+                if isinstance(years, (int, str)):
+                    years = [int(years)]
+                elif isinstance(years, list):
+                    years = [int(y) for y in years]
                 else:
-                    raise ValueError("Either TIME_BOUNDS or YEARS/MONTHS must be provided for downloads")
+                    years = [2024]
+
+                if isinstance(months, (int, str)):
+                    months = [int(months)]
+                elif isinstance(months, list):
+                    months = [int(m) for m in months]
+                else:
+                    months = list(range(1, 13))
+
+                years = sorted(years)
+                months = sorted(months)
+                start_date = datetime(int(years[0]), int(months[0]), 1)
+                end_date = datetime(int(years[-1]), int(months[-1]), 28)
+                dl_config["TIME_BOUNDS"] = [
+                    start_date.strftime("%Y-%m-%d %H:%M:%S"),
+                    end_date.strftime("%Y-%m-%d %H:%M:%S"),
+                ]
             else:
-                if isinstance(time_bounds, list) and len(time_bounds) == 2:
-                    dl_config["TIME_BOUNDS"] = time_bounds
+                if isinstance(time_bounds, (list, tuple)) and len(time_bounds) == 2:
+                    dl_config["TIME_BOUNDS"] = [str(time_bounds[0]), str(time_bounds[1])]
                 else:
                     raise ValueError(f"TIME_BOUNDS must be a list of two datetime strings, got: {time_bounds}")
 
@@ -232,19 +280,17 @@ class PipelineOrchestrator:
                 return out
 
             def _cache_key(cfg: Dict[str, Any]) -> str:
-                # Use only the inputs that affect what files we download.
-                bounds = cfg.get("BOUNDS")
+                bounds_ = cfg.get("BOUNDS")
                 tb = cfg.get("TIME_BOUNDS") or []
                 tb_norm = [str(tb[0])[:10], str(tb[1])[:10]] if isinstance(tb, list) and len(tb) == 2 else tb
                 payload = {
-                    "bounds": bounds,
+                    "bounds": bounds_,
                     "time_bounds": tb_norm,
                     "collection": _normalize_collection_for_cache(cfg.get("COLLECTION")),
                     "search_method": str(cfg.get("SEARCH_METHOD") or ""),
                     "overlap": float(cfg.get("OVERLAP") or 0.0),
                     "option": str(cfg.get("OPTION") or ""),
                     "outdir_base": str(cfg.get("OUTDIR_BASE") or ""),
-                    # Include AOI (if present) to avoid accidental cache hits across different AOI presets.
                     "aoi": cfg.get("AOI") or cfg.get("aoi") or None,
                 }
                 raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -274,15 +320,13 @@ class PipelineOrchestrator:
                 )
                 for cand in candidates:
                     md = cand.job_metadata or {}
-                    cand_key = md.get("cache_key")
-                    if cand_key != cache_key:
+                    if md.get("cache_key") != cache_key:
                         continue
                     files = md.get("downloaded_files") or []
                     if not isinstance(files, list) or not files:
                         continue
                     # Only reuse if all files still exist
-                    missing = [p for p in files if not Path(str(p)).exists()]
-                    if missing:
+                    if any(not Path(str(p)).exists() for p in files):
                         continue
                     cached_from = cand
                     break
@@ -303,7 +347,7 @@ class PipelineOrchestrator:
                     "type": "unified_cache",
                     "cache_key": cache_key,
                     "cache_hit": True,
-                    "cached_from_job_id": cached_from.id,
+                    "cached_from_job_id": int(cached_from.id),
                     "outdir_base": prev_md.get("outdir_base"),
                     "results_by_collection": prev_md.get("results_by_collection"),
                     "granules_found": prev_md.get("granules_found", 0),
@@ -343,7 +387,19 @@ class PipelineOrchestrator:
                 "downloaded_files": result.downloaded_files,
                 "downloaded_filenames": [Path(str(p)).name for p in (result.downloaded_files or [])],
             }
-                
+
+            # Best-effort: record downloaded files as pipeline artifacts (pipeline_id may be unknown here).
+            try:
+                self._record_artifacts(
+                    pipeline_id=None,
+                    job_id=int(job.id),
+                    step_type="sentinel_download",
+                    paths=list(result.downloaded_files or []),
+                    artifact_type="file",
+                    extra={"outdir_base": result.outdir_base, "collections": list(result.collections or [])},
+                )
+            except Exception:
+                pass
             
         except Exception as e:
             job.status = JobStatus.FAILED
@@ -523,13 +579,6 @@ class PipelineOrchestrator:
                 settings.LOG_LEVEL
             )
             
-            # Add rice mapper to path
-            rice_path = Path(settings.RICE_MAPPER_PATH)
-            if not rice_path.exists():
-                raise FileNotFoundError(f"Rice mapper path not found: {rice_path}")
-            
-            sys.path.insert(0, str(rice_path))
-            
             # Set environment variables
             env_vars = config.get("env", {})
             for key, value in env_vars.items():
@@ -538,33 +587,26 @@ class PipelineOrchestrator:
             # Import and run training
             loguru_logger.info(f"Starting rice training job {job.id}")
             
-            # Change to rice mapper directory
-            original_cwd = os.getcwd()
-            try:
-                os.chdir(rice_path)
-                
-                aoi = config.get("aoi", "Tabanan")
-                # Handle aoi as list (from multiselect) or string
-                if isinstance(aoi, list):
-                    aoi = ",".join(aoi) if aoi else "Tabanan"
-                elif not aoi:
-                    aoi = "Tabanan"
-                try:
-                    script_path = rice_path / "main_ML.py"
-                    self._run_python_script(
-                        script_path=script_path,
-                        argv=["main_ML.py", "--aoi", aoi],
-                        cwd=rice_path
-                    )
-                    
-                    job.status = JobStatus.COMPLETED
-                    job.completed_at = datetime.utcnow()
-                    loguru_logger.info(f"Completed rice training job {job.id}")
-                finally:
-                    pass
-                
-            finally:
-                os.chdir(original_cwd)
+            from app.services.rice_mapper_lib import RiceTrainingService, RiceMapperRunConfig
+
+            aoi = config.get("aoi", "Tabanan")
+            if isinstance(aoi, list):
+                aoi = ",".join(aoi) if aoi else "Tabanan"
+            elif not aoi:
+                aoi = "Tabanan"
+
+            svc = RiceTrainingService(logger=loguru_logger)
+            run_cfg = RiceMapperRunConfig(
+                bali_base_dir=str(Path(settings.BALI_BASE_DIR)),
+                aoi=str(aoi),
+                extra_env={k: str(v) for k, v in (env_vars or {}).items()},
+            )
+            out = svc.run(cfg=run_cfg)
+
+            job.status = JobStatus.COMPLETED
+            job.completed_at = datetime.utcnow()
+            job.job_metadata = {"aoi": aoi, "outputs": out}
+            loguru_logger.info(f"Completed rice training job {job.id}")
             
         except Exception as e:
             job.status = JobStatus.FAILED
@@ -595,117 +637,40 @@ class PipelineOrchestrator:
                 settings.LOG_LEVEL
             )
             
-            # Add rice mapper to path
-            rice_path = Path(settings.RICE_MAPPER_PATH)
-            if not rice_path.exists():
-                raise FileNotFoundError(f"Rice mapper path not found: {rice_path}")
-            
-            sys.path.insert(0, str(rice_path))
-            
             # Set environment variables
             env_vars = config.get("env", {})
             for key, value in env_vars.items():
                 os.environ[key] = str(value)
             
-            # Execute inference steps
-            steps = config.get("steps", [])
-            original_cwd = os.getcwd()
-            
+            from app.services.rice_mapper_lib import RiceInferenceService, RiceMapperRunConfig
+
+            steps = config.get("steps", []) or []
+            svc = RiceInferenceService(logger=loguru_logger)
+            run_cfg = RiceMapperRunConfig(
+                bali_base_dir=str(Path(settings.BALI_BASE_DIR)),
+                aoi=None,
+                extra_env={k: str(v) for k, v in (env_vars or {}).items()},
+            )
+            out = svc.run(cfg=run_cfg, steps=list(steps) if isinstance(steps, list) else [])
+
+            job.status = JobStatus.COMPLETED
+            job.completed_at = datetime.utcnow()
+            job.job_metadata = {"steps_executed": [s.get("name") for s in (steps or [])], "outputs": out}
+            loguru_logger.info(f"Completed rice inference job {job.id}")
+                
+            # Record final inference GeoTIFF outputs as artifacts
             try:
-                os.chdir(rice_path)
-                
-                for step in steps:
-                    step_name = step.get("name", "unknown")
-                    step_type = step.get("type", "unknown")
-                    step_config = step.get("config", {})
-                    loguru_logger.info(f"Executing inference step: {step_name} (type: {step_type})")
-                    
-                    try:
-                        # Execute step based on type
-                        if step_type == "timeseries":
-                            # run_timeseries_slices.py uses --index argument
-                            index = step_config.get("index", 0)
-                            aoi = step_config.get("aoi", env_vars.get("BALI_AOI_NAMES", "Tabanan"))
-                            # Handle aoi as list (from multiselect), comma-separated string, or single string
-                            if isinstance(aoi, list):
-                                aoi_list = aoi if aoi else ["Tabanan"]
-                            elif isinstance(aoi, str) and "," in aoi:
-                                aoi_list = [a.strip() for a in aoi.split(",")]
-                            else:
-                                aoi_list = [aoi] if aoi else ["Tabanan"]
-                            
-                            for aoi_item in aoi_list:
-                                loguru_logger.info(f"Processing AOI: {aoi_item}")
-                                script_path = rice_path / "run_timeseries_slices.py"
-                                self._run_python_script(
-                                    script_path=script_path,
-                                    argv=["run_timeseries_slices.py", "--aoi", aoi_item, "--index", str(index)],
-                                    cwd=rice_path
-                                )
-                            
-                        elif step_type == "inference":
-                            # run_inference_slice.py uses --index argument
-                            index = step_config.get("index", 0)
-                            aoi = step_config.get("aoi", env_vars.get("BALI_AOI_NAMES", "Tabanan"))
-                            # Handle aoi as list (from multiselect), comma-separated string, or single string
-                            if isinstance(aoi, list):
-                                aoi_list = aoi if aoi else ["Tabanan"]
-                            elif isinstance(aoi, str) and "," in aoi:
-                                aoi_list = [a.strip() for a in aoi.split(",")]
-                            else:
-                                aoi_list = [aoi] if aoi else ["Tabanan"]
-                            
-                            for aoi_item in aoi_list:
-                                loguru_logger.info(f"Processing AOI: {aoi_item}")
-                                script_path = rice_path / "run_inference_slice.py"
-                                self._run_python_script(
-                                    script_path=script_path,
-                                    argv=["run_inference_slice.py", "--aoi", aoi_item, "--index", str(index)],
-                                    cwd=rice_path
-                                )
-                            
-                        elif step_type == "merge":
-                            # merge_inference_to_tif.py may have arguments
-                            script_path = rice_path / "merge_inference_to_tif.py"
-                            self._run_python_script(
-                                script_path=script_path,
-                                argv=["merge_inference_to_tif.py"] + step_config.get("args", []),
-                                cwd=rice_path
-                            )
-                            
-                        elif step_type == "ndvi":
-                            # main_ndvi.py has main(training, inference) function
-                            training = step_config.get("training", False)
-                            inference = step_config.get("inference", True)
-                            from main_ndvi import main as ndvi_main
-                            ndvi_main(training, inference)
-                            
-                        elif step_type == "lswi":
-                            # main_lswi.py has main(training, inference) function
-                            training = step_config.get("training", False)
-                            inference = step_config.get("inference", True)
-                            from main_lswi import main as lswi_main
-                            lswi_main(training, inference)
-                            
-                        elif step_type == "dem":
-                            # main_DEM.py has main(training, inference) function
-                            training = step_config.get("training", False)
-                            inference = step_config.get("inference", True)
-                            from main_DEM import main as dem_main
-                            dem_main(training, inference)
-                            
-                        else:
-                            loguru_logger.warning(f"Unknown step type: {step_type}")
-                    finally:
-                        pass
-                
-                job.status = JobStatus.COMPLETED
-                job.completed_at = datetime.utcnow()
-                job.job_metadata = {"steps_executed": [s.get("name") for s in steps]}
-                loguru_logger.info(f"Completed rice inference job {job.id}")
-                
-            finally:
-                os.chdir(original_cwd)
+                out_paths = list(out.get("outputs") or [])
+                self._record_artifacts(
+                    pipeline_id=None,
+                    job_id=int(job.id),
+                    step_type="rice_inference",
+                    paths=[str(p) for p in out_paths],
+                    artifact_type="file",
+                    extra={"base_dir": str(Path(settings.BALI_BASE_DIR))},
+                )
+            except Exception:
+                pass
             
         except Exception as e:
             job.status = JobStatus.FAILED
@@ -793,13 +758,14 @@ class PipelineOrchestrator:
                     # Interpret other relative paths as relative to /app (container WORKDIR)
                     w = str((Path("/app") / w).resolve())
                 workdir = w
-                os.environ["workdir"] = workdir
-                # Many rs-mapper scripts also look at DATA_DIR/BALI_BASE_DIR
-                os.environ["DATA_DIR"] = workdir
-                os.environ["BALI_BASE_DIR"] = workdir
+
+            os.environ["workdir"] = str(workdir)
+            # Many rs-mapper scripts also look at DATA_DIR/BALI_BASE_DIR
+            os.environ["DATA_DIR"] = str(workdir)
+            os.environ["BALI_BASE_DIR"] = str(workdir)
 
             loguru_logger.info(f"Preprocessing config: year={year}, sensor={sensor}, workdir={workdir}")
-
+                
             # -----------------------------------------------------------------
             # Stage HLS inputs:
             # Step 1 stores HLS tiles under: <SENTINEL_DOWNLOADS_DIR>/hls/<YYYY>/*.tif (flat)
@@ -869,6 +835,29 @@ class PipelineOrchestrator:
             job.completed_at = datetime.utcnow()
             job.job_metadata = {"steps_executed": steps, "year": year, "sensor": sensor, "outputs": outputs}
             loguru_logger.info(f"Completed RS preprocessing job {job.id}")
+                
+            # Record Step 2 outputs under canonical mosaic_imageries folder
+            try:
+                out_paths: List[str] = []
+                root = Path(str(workdir)) / "mosaic_imageries"
+                # primary folder
+                p1 = root / f"{int(frequency)}day"
+                if p1.exists():
+                    out_paths.extend([str(p) for p in sorted(p1.glob("*.tif"))])
+                # overlap folder (if used)
+                p2 = root / f"overlap_{int(frequency) * 2}day"
+                if p2.exists():
+                    out_paths.extend([str(p) for p in sorted(p2.glob("*.tif"))])
+                self._record_artifacts(
+                    pipeline_id=None,
+                    job_id=int(job.id),
+                    step_type="rs_preprocessing",
+                    paths=out_paths,
+                    artifact_type="file",
+                    extra={"workdir": str(workdir), "frequency": int(frequency), "year": int(year)},
+                )
+            except Exception:
+                pass
             
         except Exception as e:
             job.status = JobStatus.FAILED
@@ -947,6 +936,16 @@ class PipelineOrchestrator:
                 "output_format": output_format
             }
             loguru_logger.info(f"Completed GeoServer publish job {job.id}")
+
+            # Optional: sanity cleanup after publish (for sequential steps UI)
+            if bool(config.get("cleanup_raw", False)):
+                try:
+                    self._sanity_cleanup_after_success(
+                        context=config.get("cleanup_context") or {},
+                        logger=loguru_logger,
+                    )
+                except Exception as e:
+                    loguru_logger.warning(f"Sanity cleanup failed: {e}")
             
         except Exception as e:
             job.status = JobStatus.FAILED
@@ -958,6 +957,80 @@ class PipelineOrchestrator:
                 print(f"Failed GeoServer publish job {job.id}: {e}")
         finally:
             self.db_session.commit()
+
+    def _sanity_cleanup_after_success(self, *, context: Dict[str, Any], logger: Any) -> Dict[str, Any]:
+        """
+        Delete raw/intermediate data (Step 1/2/3) after a successful pipeline/publish.
+        This is best-effort and only deletes known directories under /app/data.
+        """
+        import shutil
+
+        base_dir = Path(settings.BALI_BASE_DIR)
+        deleted: List[str] = []
+        skipped: List[str] = []
+
+        def _safe_rm(p: Path) -> None:
+            try:
+                rp = p.resolve()
+            except Exception:
+                rp = p
+            # Safety: only delete under /app/data
+            if not str(rp).startswith("/app/data"):
+                skipped.append(str(rp))
+                return
+            if not rp.exists():
+                return
+            if rp.is_file():
+                rp.unlink(missing_ok=True)
+                deleted.append(str(rp))
+            else:
+                shutil.rmtree(rp, ignore_errors=True)
+                deleted.append(str(rp))
+
+        # Step 1 raw downloads
+        outdir_base = None
+        step1_job_id = context.get("step1_job_id")
+        if step1_job_id:
+            try:
+                j = self.db_session.query(Job).filter(Job.id == int(step1_job_id)).first()
+                if j and j.job_metadata:
+                    outdir_base = j.job_metadata.get("outdir_base")
+            except Exception:
+                outdir_base = None
+        outdir_base = str(outdir_base or settings.SENTINEL_DOWNLOADS_DIR)
+        if outdir_base and not Path(outdir_base).is_absolute():
+            outdir_base = str((Path("/app") / outdir_base).resolve())
+        _safe_rm(Path(outdir_base))
+
+        # Step 2 staging + outputs
+        _safe_rm(base_dir / "S30")
+        _safe_rm(base_dir / "L30")
+        _safe_rm(base_dir / "mosaic_imageries")
+
+        # Step 3 intermediates (keep final results/inference + vectors)
+        results_dir = base_dir / "results"
+        if results_dir.exists():
+            # delete known intermediate dirs
+            for pat in ("*_infer_shards", "*_ts_12d_sg_shards", "id_slices_*", "s1_pixels_*_ds"):
+                for d in results_dir.glob(pat):
+                    if d.is_dir():
+                        _safe_rm(d)
+
+        # Optionally delete imagery_files records that point into deleted sentinel_downloads
+        try:
+            from app.database import ImageryFile
+
+            self.db_session.query(ImageryFile).filter(ImageryFile.path.like(f"{outdir_base}%")).delete(synchronize_session=False)
+            self.db_session.commit()
+        except Exception:
+            try:
+                self.db_session.rollback()
+            except Exception:
+                pass
+
+        if logger:
+            logger.info(f"Sanity cleanup deleted {len(deleted)} paths. skipped_outside_base={len(skipped)}")
+        return {"deleted": deleted, "skipped": skipped}
     
     def execute_full_pipeline(self, pipeline_config: Dict[str, Any]) -> PipelineExecution:
         """Execute a full pipeline with multiple steps"""
@@ -1102,12 +1175,79 @@ class PipelineOrchestrator:
                     pipeline.results = results
                     self.db_session.commit()
 
+                    # Record pipeline-scoped artifacts (now we know pipeline_id)
+                    try:
+                        md = job.job_metadata or {}
+                        if step_type == "sentinel_download":
+                            self._record_artifacts(
+                                pipeline_id=int(pipeline.id),
+                                job_id=int(job.id),
+                                step_type="sentinel_download",
+                                paths=list(md.get("downloaded_files") or []),
+                                artifact_type="file",
+                                extra={"outdir_base": md.get("outdir_base"), "collections": md.get("collections")},
+                            )
+                        elif step_type == "rs_preprocessing":
+                            # scan canonical folder (fast)
+                            w = str(step_config.get("workdir") or settings.BALI_BASE_DIR)
+                            if w in ("data", "./data"):
+                                w = str(Path(settings.BALI_BASE_DIR))
+                            root = Path(w) / "mosaic_imageries"
+                            freq = int(step_config.get("frequency") or 30)
+                            out_paths: List[str] = []
+                            for d in (root / f"{freq}day", root / f"overlap_{freq*2}day"):
+                                if d.exists():
+                                    out_paths.extend([str(p) for p in sorted(d.glob("*.tif"))])
+                            self._record_artifacts(
+                                pipeline_id=int(pipeline.id),
+                                job_id=int(job.id),
+                                step_type="rs_preprocessing",
+                                paths=out_paths,
+                                artifact_type="file",
+                                extra={"workdir": w, "frequency": freq},
+                            )
+                        elif step_type == "rice_inference":
+                            out = (md.get("outputs") or {}) if isinstance(md, dict) else {}
+                            out_paths = list((out.get("outputs") or [])) if isinstance(out, dict) else []
+                            self._record_artifacts(
+                                pipeline_id=int(pipeline.id),
+                                job_id=int(job.id),
+                                step_type="rice_inference",
+                                paths=[str(p) for p in out_paths],
+                                artifact_type="file",
+                            )
+                    except Exception:
+                        pass
+
                 if results[step_name].get("status") == JobStatus.FAILED.value or results[step_name].get("status") == "failed":
                     raise Exception(f"Step {step_name} failed: {results[step_name].get('error')}")
 
             pipeline.status = JobStatus.COMPLETED
             pipeline.completed_at = datetime.utcnow()
             pipeline.results = results
+
+            # Sanity cleanup after successful pipeline (default ON)
+            cleanup_raw = bool(pipeline_config.get("cleanup_raw", True))
+            cleanup_after_publish = bool(pipeline_config.get("cleanup_after_publish", True))
+            if cleanup_raw:
+                has_publish = any((s.get("type") == "geoserver_publish") for s in (pipeline_config.get("steps") or []))
+                if (cleanup_after_publish and has_publish) or (not cleanup_after_publish):
+                    try:
+                        ctx = pipeline_config.get("cleanup_context") or {}
+                        # infer best step job ids from results
+                        for k in ("sentinel_download", "rs_preprocessing", "rice_inference"):
+                            if k in results and isinstance(results[k], dict) and results[k].get("job_id"):
+                                ctx = {**ctx, f"{k}_job_id": results[k]["job_id"]}
+                        # Also include legacy names for convenience
+                        if "sentinel_download_job_id" in ctx:
+                            ctx["step1_job_id"] = ctx["sentinel_download_job_id"]
+                        if "rs_preprocessing_job_id" in ctx:
+                            ctx["step2_job_id"] = ctx["rs_preprocessing_job_id"]
+                        if "rice_inference_job_id" in ctx:
+                            ctx["step3_job_id"] = ctx["rice_inference_job_id"]
+                        self._sanity_cleanup_after_success(context=ctx, logger=None)
+                    except Exception:
+                        pass
 
         except Exception as e:
             pipeline.status = JobStatus.FAILED

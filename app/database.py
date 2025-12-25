@@ -86,6 +86,38 @@ class ImageryFile(Base):
     )
 
 
+class PipelineArtifact(Base):
+    """
+    General artifact registry for pipeline outputs (Step 1/2/3/4).
+
+    This is separate from `ImageryFile`:
+    - `ImageryFile` = raw downloaded imagery artifacts (primarily Step 1)
+    - `PipelineArtifact` = any produced files/directories across steps (merged rasters, parquet shards, final inference tifs, vectors, etc.)
+    """
+
+    __tablename__ = "pipeline_artifacts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    pipeline_id = Column(Integer, ForeignKey("pipeline_executions.id"), nullable=True, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=True, index=True)
+
+    step_type = Column(String(64), nullable=True, index=True)  # e.g. sentinel_download, rs_preprocessing, rice_inference
+    artifact_type = Column(String(64), nullable=True, index=True)  # e.g. "file", "dir", "tif", "parquet"
+    collection = Column(String(32), nullable=True, index=True)  # optional (S1/S2/HLS etc.)
+
+    filename = Column(String(512), nullable=False, index=True)
+    path = Column(Text, nullable=False)
+    size_bytes = Column(BigInteger, nullable=True)
+
+    extra = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+    __table_args__ = (
+        UniqueConstraint("pipeline_id", "path", name="uq_pipeline_artifact_path"),
+        Index("idx_pipeline_artifacts_step", "pipeline_id", "step_type", "created_at"),
+    )
+
+
 class LogEntry(Base):
     """Log entry stored in PostgreSQL"""
     __tablename__ = "log_entries"

@@ -125,7 +125,7 @@ services:
       - ./app:/app/app
       - ./data:/app/data
       - ./.env:/app/.env
-      - ./frontend/build:/app/frontend/build
+      - ./web/build:/app/web/build
       # Mount .netrc for Sentinel data authentication
       # Python's netrc module looks for .netrc in HOME directory (/root/.netrc)
       - ./.netrc:/root/.netrc:ro

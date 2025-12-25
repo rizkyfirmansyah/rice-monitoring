@@ -215,3 +215,4 @@ class HLSMosaicer:
         return {"sensor": sensor_code, "year": int(year), "date_dirs": len(date_dirs), "written": written}
 
 
+

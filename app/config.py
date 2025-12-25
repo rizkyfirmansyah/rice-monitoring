@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     # Keep this setting only for backward compatibility with older .env files; it is no longer required.
     SENTINEL_TOOLKIT_PATH: Optional[str] = None
     RS_MAPPER_PATH: Optional[str] = None
+    # Rice ML is now implemented as a library (`app/services/rice_mapper_lib`).
+    # Keep this key only for backward compatibility with older .env files; it is no longer required.
     RICE_MAPPER_PATH: Optional[str] = None
     
     # Base directories
@@ -86,19 +88,9 @@ class Settings(BaseSettings):
             if potential_path.exists():
                 self.SENTINEL_TOOLKIT_PATH = str(potential_path)
         
-        # Auto-detect RICE_MAPPER_PATH if not set
-        if not self.RICE_MAPPER_PATH:
-            # Try different possible directory names
-            for dir_name in ["rice-mapper", "rice-mapper-main"]:
-                potential_path = app_dir / dir_name
-                if potential_path.exists():
-                    self.RICE_MAPPER_PATH = str(potential_path)
-                    break
-            else:
-                # Default to rice-mapper if not found
-                self.RICE_MAPPER_PATH = str(app_dir / "rice-mapper")
-        elif not Path(self.RICE_MAPPER_PATH).is_absolute():
-            # If set but relative, make it absolute relative to app_dir
+        # No more auto-detection for rice-mapper; the folder has been deprecated/removed.
+        # If a user still sets RICE_MAPPER_PATH in their .env, we only normalize it to an absolute path.
+        if self.RICE_MAPPER_PATH and not Path(self.RICE_MAPPER_PATH).is_absolute():
             potential_path = app_dir / self.RICE_MAPPER_PATH
             if potential_path.exists():
                 self.RICE_MAPPER_PATH = str(potential_path)

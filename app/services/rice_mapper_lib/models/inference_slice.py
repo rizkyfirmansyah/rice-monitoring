@@ -1,0 +1,361 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import geopandas as gpd
+import joblib
+import numpy as np
+import pandas as pd
+import rasterio
+from loguru import logger as _loguru_logger
+from skimage.morphology import remove_small_holes, remove_small_objects
+
+from .paths import RiceMapperPaths
+
+
+def _clean_cat(s: str) -> str:
+    s = str(s).strip()
+    s = re.sub(r"\s+", "_", s)
+    s = re.sub(r"[^0-9A-Za-z_]", "", s)
+    return s
+
+
+def _split_csv(s):
+    if s is None:
+        return []
+    return [x.strip() for x in str(s).split(",") if x.strip()]
+
+
+def _one_hot_fixed(series, prefix, categories):
+    if categories is None or len(categories) == 0:
+        return pd.DataFrame(index=series.index)
+    s = pd.Categorical(series, categories=categories)
+    d = pd.get_dummies(s, prefix=prefix).astype("uint8")
+    want = [f"{prefix}_{c}" for c in categories]
+    return d.reindex(columns=want, fill_value=0)
+
+
+def _prepare_X(df, feature_cols, medians):
+    for c in feature_cols:
+        if c not in df.columns:
+            df[c] = np.nan
+    X = df[feature_cols].replace([np.inf, -np.inf], np.nan)
+    X = X.fillna(medians.to_dict())
+    return X.astype("float32")
+
+
+def _add_minmaxrange(df, filepath, band_prefix, data_year):
+    out_min = f"{band_prefix}_{data_year}_min"
+    out_max = f"{band_prefix}_{data_year}_max"
+    out_rng = f"{band_prefix}_{data_year}_range"
+
+    if not filepath or not os.path.isfile(filepath):
+        df[out_min] = np.nan
+        df[out_max] = np.nan
+        df[out_rng] = np.nan
+        return df
+
+    dat = pd.read_parquet(filepath)
+    if "pixel_id" not in dat.columns:
+        raise KeyError(f"{filepath} must contain 'pixel_id'.")
+
+    band_cols = [c for c in dat.columns if c.startswith(f"{band_prefix}_b")]
+    if not band_cols:
+        raise RuntimeError(f"No {band_prefix}_bXX bands found in {filepath}")
+
+    dat = dat[dat["pixel_id"].isin(df["pixel_id"])].drop_duplicates("pixel_id")
+    if dat.empty:
+        df[out_min] = np.nan
+        df[out_max] = np.nan
+        df[out_rng] = np.nan
+        return df
+
+    arr = dat[band_cols].to_numpy(dtype="float32")
+    valid_row = np.isfinite(arr).any(axis=1)
+
+    vmin = np.full(len(arr), np.nan, dtype="float32")
+    vmax = np.full(len(arr), np.nan, dtype="float32")
+    vrng = np.full(len(arr), np.nan, dtype="float32")
+
+    if valid_row.any():
+        arr_v = arr[valid_row]
+        vmin[valid_row] = np.nanmin(arr_v, axis=1)
+        vmax[valid_row] = np.nanmax(arr_v, axis=1)
+        vrng[valid_row] = vmax[valid_row] - vmin[valid_row]
+
+    stats = pd.DataFrame({"pixel_id": dat["pixel_id"].values, out_min: vmin, out_max: vmax, out_rng: vrng})
+    return df.merge(stats, on="pixel_id", how="left")
+
+
+def _rasterize(arr1d, agg, H, W, fill=0, dtype=np.uint8):
+    out2d = np.full((H, W), fill, dtype=dtype)
+    rr = agg["row"].to_numpy(np.int64)
+    cc = agg["col"].to_numpy(np.int64)
+    m = (rr >= 0) & (rr < H) & (cc >= 0) & (cc < W)
+    out2d[rr[m], cc[m]] = arr1d[m]
+    return out2d
+
+
+def _derasterize(arr2d, agg):
+    rr = agg["row"].to_numpy(np.int64)
+    cc = agg["col"].to_numpy(np.int64)
+    vals = np.zeros(len(agg), dtype=arr2d.dtype)
+    m = (rr >= 0) & (rr < arr2d.shape[0]) & (cc >= 0) & (cc < arr2d.shape[1])
+    vals[m] = arr2d[rr[m], cc[m]]
+    return vals
+
+
+def run_inference_slice(
+    *,
+    paths: RiceMapperPaths,
+    slice_id: int,
+    template_tif: Optional[str] = None,
+    ts_shards_dir: Optional[str] = None,
+    out_dir: Optional[str] = None,
+    xgb_model_path: Optional[str] = None,
+    dem_parquet: Optional[str] = None,
+    ndvi_parquet: Optional[str] = None,
+    lswi_parquet: Optional[str] = None,
+    regency_shp: Optional[str] = None,
+    regency_field: str = "district",
+    district_shp: Optional[str] = None,
+    district_field: str = "village",
+    district_rice_json: Optional[str] = None,
+    district_shp_ind3: Optional[str] = None,
+    district_field_ind3: str = "subdist",
+    district_rice_json_ind3: Optional[str] = None,
+    keep_only_direction: Optional[str] = None,
+    data_year: int = 2025,
+    logger: Optional[Any] = None,
+) -> str:
+    """
+    Library-style inference slice runner (ported from app/rice-mapper/run_inference_slice.py).
+    Returns the output parquet path.
+    """
+    log = logger or _loguru_logger
+    paths.ensure_dirs()
+    aoi_name = paths.aoi_slug
+
+    tpl = Path(template_tif) if template_tif else (paths.boundaries_dir / "bali_10m_template.tif")
+    ts_dir = Path(ts_shards_dir) if ts_shards_dir else (paths.results_dir / f"{aoi_name}_ts_12d_sg_shards")
+    out_dir_p = Path(out_dir) if out_dir else (paths.results_dir / f"{aoi_name}_infer_shards")
+    out_dir_p.mkdir(parents=True, exist_ok=True)
+
+    model_p = Path(xgb_model_path) if xgb_model_path else (paths.results_dir / "model" / "xgb_rice_model.joblib")
+    dem_p = Path(dem_parquet) if dem_parquet else (paths.boundaries_dir / "dem" / f"{aoi_name}_elev_slope.parquet")
+    ndvi_p = Path(ndvi_parquet) if ndvi_parquet else (paths.ndvi_dir / f"{aoi_name}_ndvi.parquet")
+    lswi_p = Path(lswi_parquet) if lswi_parquet else (paths.lswi_dir / f"{aoi_name}_lswi.parquet")
+
+    reg_shp = Path(regency_shp) if regency_shp else (paths.boundaries_dir / "administrative" / "district.shp")
+    dist_shp = Path(district_shp) if district_shp else (paths.boundaries_dir / "administrative" / "village.shp")
+    dist_json = Path(district_rice_json) if district_rice_json else (paths.results_dir / "district_rice_frac_IND_4.json")
+
+    dist3_shp = Path(district_shp_ind3) if district_shp_ind3 else (paths.boundaries_dir / "administrative" / "sub_district.shp")
+    dist3_json = Path(district_rice_json_ind3) if district_rice_json_ind3 else (paths.results_dir / "district_rice_frac_IND_3.json")
+
+    keep_only_direction = keep_only_direction or os.environ.get("KEEP_ONLY_DIRECTION", "descending")
+
+    in_path = ts_dir / f"ts_slice_{int(slice_id):04d}.parquet"
+    out_path = out_dir_p / f"infer_slice_{int(slice_id):04d}_xgb.parquet"
+
+    if not in_path.exists():
+        log.warning(f"[rice_mapper_lib] inference: Missing slice: {in_path}")
+        pd.DataFrame().to_parquet(out_path)
+        return str(out_path)
+
+    df = pd.read_parquet(in_path)
+    if df.empty:
+        pd.DataFrame().to_parquet(out_path)
+        return str(out_path)
+
+    if keep_only_direction and "direction" in df.columns:
+        df = df[df["direction"].str.lower() == str(keep_only_direction).lower()]
+    if df.empty:
+        pd.DataFrame().to_parquet(out_path)
+        return str(out_path)
+
+    if "date" in df.columns:
+        df["date"] = pd.to_datetime(df["date"], utc=True).dt.tz_convert(None)
+
+    with rasterio.open(str(tpl)) as src:
+        W, H = src.width, src.height
+        transform = src.transform
+        tpl_crs = src.crs
+
+    # aggregate S1 per pixel
+    gb = df.groupby("pixel_id", sort=False)
+    agg_dict: Dict[str, Any] = {}
+    if "row" in df.columns:
+        agg_dict["row"] = "first"
+    if "col" in df.columns:
+        agg_dict["col"] = "first"
+    agg_dict.update({"VV_sg": ["max", "min", "std"], "VH_sg": ["max", "min", "std"], "VVVH_linear_sg": ["max", "min", "std"]})
+
+    agg = gb.agg(agg_dict)
+    agg.columns = ["_".join([str(x) for x in col if x != ""]).strip("_") for col in agg.columns.to_flat_index()]
+    agg = agg.reset_index()
+
+    if "row" not in agg.columns or "col" not in agg.columns:
+        log.warning("[rice_mapper_lib] inference: row/col missing; deriving from pixel_id == row*width + col")
+        pid = pd.to_numeric(agg["pixel_id"], errors="coerce").fillna(-1).astype(np.int64)
+        agg["row"] = (pid // W).astype(np.int32)
+        agg["col"] = (pid % W).astype(np.int32)
+
+    # DEM merge + categorical bins + one-hot
+    if dem_p.exists():
+        dem = pd.read_parquet(dem_p).drop_duplicates("pixel_id")
+        dem = dem.drop(columns=[c for c in ["row", "col"] if c in dem.columns])
+        if "slope_pct" in dem.columns:
+            if "slope_deg" not in dem.columns or dem["slope_deg"].max() <= 1.0:
+                dem["slope_deg"] = dem["slope_pct"] * 100.0
+        if "elevation" in dem.columns:
+            e = dem["elevation"].astype("float64")
+            dem["elev_cat"] = np.select([(e <= 500), (e <= 1000)], [1, 2], default=3).astype("float32")
+        if "slope_deg" in dem.columns:
+            sp = dem["slope_deg"].astype("float64")
+            dem["slope_cat"] = np.select([(sp <= 5), (sp <= 15)], [1, 2], default=3).astype("float32")
+        agg = agg.merge(dem, on="pixel_id", how="left")
+        elev_oh = _one_hot_fixed(agg.get("elev_cat", np.nan), "elevcat", [1, 2, 3])
+        slope_oh = _one_hot_fixed(agg.get("slope_cat", np.nan), "slopecat", [1, 2, 3])
+        agg = pd.concat([agg, elev_oh, slope_oh], axis=1)
+
+    # spatial joins
+    r = agg["row"].to_numpy()
+    c = agg["col"].to_numpy()
+    xs, ys = rasterio.transform.xy(transform, r, c, offset="center")
+    pts = gpd.GeoDataFrame(agg[["pixel_id", "row", "col"]], geometry=gpd.points_from_xy(xs, ys), crs=tpl_crs)
+
+    if reg_shp.exists():
+        reg = gpd.read_file(reg_shp).to_crs(tpl_crs)
+        join = gpd.sjoin(pts, reg[[regency_field, "geometry"]], predicate="within", how="left")
+        agg["regency_name"] = join[regency_field].fillna("").astype(str)
+    else:
+        agg["regency_name"] = ""
+
+    if dist_shp.exists():
+        dist = gpd.read_file(dist_shp).to_crs(tpl_crs)
+        join = gpd.sjoin(pts, dist[[district_field, "geometry"]], predicate="within", how="left")
+        agg["district_name"] = join[district_field].fillna("").astype(str).map(_clean_cat)
+    else:
+        agg["district_name"] = ""
+
+    if dist3_shp.exists():
+        dist3 = gpd.read_file(dist3_shp).to_crs(tpl_crs)
+        join3 = gpd.sjoin(pts, dist3[[district_field_ind3, "geometry"]], predicate="within", how="left")
+        agg["district_name_3"] = join3[district_field_ind3].fillna("").astype(str).map(_clean_cat)
+    else:
+        agg["district_name_3"] = ""
+
+    # NDVI/LSWI stats
+    agg = _add_minmaxrange(agg, str(ndvi_p), "ndvi", data_year)
+    agg = _add_minmaxrange(agg, str(lswi_p), "lswi", data_year)
+
+    # model
+    art = joblib.load(str(model_p))
+    model = art["model"]
+    features = art["feature_cols"]
+    medians = art["feature_medians"]
+    subprov_cats = art.get("subprov_categories", [])
+    agg["subprov_name"] = agg["regency_name"].astype(str).map(_clean_cat)
+    subprov_oh = _one_hot_fixed(agg["subprov_name"], "subprov", subprov_cats)
+    agg = pd.concat([agg, subprov_oh], axis=1)
+    X = _prepare_X(agg, features, medians)
+    proba = model.predict_proba(X)[:, 1].astype("float32")
+
+    # per-regency threshold (kept as in legacy script)
+    reg_norm = (
+        agg["regency_name"].astype(str).str.lower().str.replace(r"[\s_]+", "", regex=True).map(_clean_cat)
+    )
+    core_regencies = [_clean_cat(x).lower().replace("_", "") for x in _split_csv(os.environ.get("CORE_REGENCIES", "Tabanan,Gianyar"))]
+    is_core = reg_norm.isin(core_regencies)
+    thresh = np.full(len(reg_norm), 0.4, dtype=float)
+
+    is_karang = reg_norm.str.contains("karangasem", na=False)
+    is_denpasar = reg_norm.str.contains("denpasar", na=False)
+    is_special = is_karang | is_denpasar
+    thresh[is_special] = 0.65
+
+    pred = (proba >= thresh).astype(np.uint8)
+
+    # hard rules (kept as in legacy script; thresholds configurable by env if needed)
+    ndvi_range_thresh = float(os.environ.get("NDVI_RANGE_THRESH", "0.198"))
+    lswi_min_noncore = float(os.environ.get("LSWI_MIN_NONCORE", "0.04"))
+    elev_min = float(os.environ.get("ELEV_MIN", "0.0"))
+    elev_max = float(os.environ.get("ELEV_MAX", "800.0"))
+    slope_max_deg = float(os.environ.get("SLOPE_MAX_DEG", "15.0"))
+
+    ndvi_rng = agg.get(f"ndvi_{data_year}_range", np.nan).to_numpy(float)
+    valid_ndvi = np.isfinite(ndvi_rng) & (ndvi_rng > ndvi_range_thresh)
+    is_noncore = ~is_core
+
+    if {"slope_deg", "elevation"}.issubset(agg.columns):
+        slope = agg["slope_deg"].to_numpy(float)
+        elev = agg["elevation"].to_numpy(float)
+        pass_topo = np.isfinite(slope) & np.isfinite(elev) & (slope <= slope_max_deg) & (elev >= elev_min) & (elev <= elev_max)
+        valid_topo = np.where(is_noncore, pass_topo, True)
+    else:
+        valid_topo = np.ones(len(agg), dtype=bool)
+
+    lswi_min = agg.get(f"lswi_{data_year}_min", np.nan).to_numpy(float)
+    valid_lswi = np.where(is_noncore, np.isfinite(lswi_min) & (lswi_min >= lswi_min_noncore), True)
+    valid_mask = valid_ndvi & valid_topo & valid_lswi
+    pred = np.where(valid_mask, pred, 0).astype(np.uint8)
+    proba = np.where(valid_mask, proba, 0.0).astype(np.float32)
+
+    # district no-rice override
+    if not dist_json.exists():
+        raise RuntimeError(f"Could not locate weighting scheme json file: {dist_json}")
+
+    dist_frac_4 = pd.Series(0.0, index=agg.index, dtype="float32")
+    dist_frac_3 = pd.Series(0.0, index=agg.index, dtype="float32")
+    if dist_json.exists():
+        with open(dist_json) as f:
+            dist_frac_dict_4 = json.load(f)
+        dist_frac_4 = agg["district_name"].astype(str).map(dist_frac_dict_4).fillna(0.0).astype("float32")
+    if dist3_json.exists():
+        with open(dist3_json) as f:
+            dist_frac_dict_3 = json.load(f)
+        dist_frac_3 = agg["district_name_3"].astype(str).map(dist_frac_dict_3).fillna(0.0).astype("float32")
+
+    reg_norm2 = reg_norm
+    is_buleleng = reg_norm2.str.contains("buleleng", na=False)
+    is_badung = reg_norm2.str.contains("badung", na=False)
+    is_bangli = reg_norm2.str.contains("bangli", na=False)
+    is_jembrana = reg_norm2.str.contains("jembrana", na=False)
+    is_klungkung = reg_norm2.str.contains("klungkung", na=False)
+
+    use_ind4 = is_special
+    use_ind3 = is_buleleng | is_badung | is_bangli | is_jembrana | is_klungkung
+    dist_frac = pd.Series(0.0, index=agg.index, dtype="float32")
+    dist_frac[use_ind4] = dist_frac_4[use_ind4]
+    dist_frac[use_ind3] = dist_frac_3[use_ind3]
+    no_rice_zone = (dist_frac == 0.0) & is_noncore
+    pred[no_rice_zone] = 0
+    proba[no_rice_zone] = 0.0
+
+    # morphology smoothing
+    MIN_RICE_PATCH = int(os.environ.get("MIN_RICE_PATCH", "10"))
+    MAX_HOLE_SIZE = int(os.environ.get("MAX_HOLE_SIZE", "14"))
+    pred2d = _rasterize(pred.astype(np.uint8), agg, H, W, fill=0, dtype=np.uint8)
+    rice = pred2d.astype(bool)
+    rice_clean = remove_small_objects(rice, min_size=MIN_RICE_PATCH, connectivity=2)
+    rice_clean = remove_small_holes(rice_clean, area_threshold=MAX_HOLE_SIZE, connectivity=2)
+    pred_smooth2d = rice_clean.astype(np.uint8)
+    pred = _derasterize(pred_smooth2d, agg).astype(np.uint8)
+
+    pred = np.where(valid_mask, pred, 0).astype(np.uint8)
+    proba = np.where(valid_mask, proba, 0.0).astype(np.float32)
+    pred[no_rice_zone] = 0
+    proba[no_rice_zone] = 0.0
+
+    out = pd.DataFrame({"row": agg["row"].astype(np.int32), "col": agg["col"].astype(np.int32), "pred": pred, "prob": proba})
+    out.to_parquet(out_path, index=False)
+    log.info(f"[rice_mapper_lib] inference: wrote {out_path} rows={len(out)}")
+    return str(out_path)
+
+
+
