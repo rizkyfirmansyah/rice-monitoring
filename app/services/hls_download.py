@@ -98,6 +98,8 @@ class SentinelToolkitService:
         bounds: Any,
         time_bounds: Any,
         option: str = "fetch",
+        db_session: Optional[Any] = None,
+        job_id: Optional[int] = None,
     ) -> SentinelToolkitRunResult:
         col = str(collection).lower().strip()
         if col not in ("s1", "s2"):
@@ -123,9 +125,61 @@ class SentinelToolkitService:
             "downloaded_zips": 0,
             "processed_tifs": 0,
             "skipped_existing": 0,
+            "skipped_db": 0,
             "skipped_processing": 0,
             "errors": [],
         }
+
+        def _db_get_existing(collection_uc: str, filename: str) -> Optional[str]:
+            if db_session is None:
+                return None
+            try:
+                from app.database import ImageryFile
+
+                row = (
+                    db_session.query(ImageryFile)
+                    .filter(ImageryFile.collection == collection_uc, ImageryFile.filename == filename)
+                    .first()
+                )
+                return str(row.path) if row and row.path else None
+            except Exception:
+                return None
+
+        def _db_upsert(collection_uc: str, filename: str, path: Path, extra: Optional[Dict[str, Any]] = None) -> None:
+            if db_session is None:
+                return
+            try:
+                from app.database import ImageryFile
+
+                existing = (
+                    db_session.query(ImageryFile)
+                    .filter(ImageryFile.collection == collection_uc, ImageryFile.filename == filename)
+                    .first()
+                )
+                if existing is not None:
+                    # Best-effort update path/size/job
+                    existing.path = str(path)
+                    existing.size_bytes = int(path.stat().st_size) if path.exists() else existing.size_bytes
+                    existing.job_id = int(job_id) if job_id is not None else existing.job_id
+                    if extra:
+                        existing.extra = {**(existing.extra or {}), **extra}
+                else:
+                    db_session.add(
+                        ImageryFile(
+                            job_id=int(job_id) if job_id is not None else None,
+                            collection=collection_uc,
+                            filename=filename,
+                            path=str(path),
+                            size_bytes=int(path.stat().st_size) if path.exists() else None,
+                            extra=extra or None,
+                        )
+                    )
+                db_session.commit()
+            except Exception:
+                try:
+                    db_session.rollback()
+                except Exception:
+                    pass
 
         for year in years:
             year_dir = out_base / str(year)
@@ -168,9 +222,33 @@ class SentinelToolkitService:
                     local_zip = year_dir / local_name
                     local_tif = year_dir / (Path(local_name).stem + ".tif")
 
+                    # DB-driven skip: if we already have the final artifact recorded, and it's present on disk,
+                    # skip download/processing.
+                    collection_uc = col.upper()
+                    if col == "s2":
+                        final_name = local_zip.name
+                        final_path = local_zip
+                    else:
+                        # S1 final artifact is usually a GeoTIFF after SNAP
+                        final_name = local_tif.name
+                        final_path = local_tif
+
+                    existing_path = _db_get_existing(collection_uc, final_name)
+                    if existing_path and Path(existing_path).exists():
+                        summary["skipped_db"] += 1
+                        produced_files.append(str(Path(existing_path)))
+                        continue
+                    # If file exists on disk but DB doesn't know, register and skip.
+                    if final_path.exists() and final_path.stat().st_size > 0:
+                        _db_upsert(collection_uc, final_name, final_path, extra={"source": "sentinel_toolkit_lib"})
+                        summary["skipped_existing"] += 1
+                        produced_files.append(str(final_path))
+                        continue
+
                     # If already processed, keep it.
                     if local_tif.exists():
                         summary["skipped_existing"] += 1
+                        _db_upsert(collection_uc, local_tif.name, local_tif, extra={"source": "sentinel_toolkit_lib"})
                         produced_files.append(str(local_tif))
                         continue
 
@@ -195,6 +273,7 @@ class SentinelToolkitService:
                     # processing decide how to handle them.
                     if col == "s2":
                         summary["skipped_processing"] += 1
+                        _db_upsert(collection_uc, local_zip.name, local_zip, extra={"source": "sentinel_toolkit_lib"})
                         produced_files.append(str(local_zip))
                         continue
 
@@ -226,9 +305,11 @@ class SentinelToolkitService:
                         except Exception:
                             pass
 
+                        _db_upsert(collection_uc, local_tif.name, local_tif, extra={"source": "sentinel_toolkit_lib"})
                         produced_files.append(str(local_tif))
                     else:
                         # Non-zip file: treat as final artifact
+                        _db_upsert(collection_uc, local_zip.name, local_zip, extra={"source": "sentinel_toolkit_lib"})
                         produced_files.append(str(local_zip))
 
         return SentinelToolkitRunResult(
@@ -440,6 +521,8 @@ def download_collections(
     search_method: str = "intersect",
     overlap: float = 25.0,
     logger: Optional[Any] = None,
+    db_session: Optional[Any] = None,
+    job_id: Optional[int] = None,
 ) -> CollectionDownloadResult:
     """
     - Supports HLS collections via earthaccess: HLSS30, HLSL30, ECO_L2T_STARS (+ aliases HLS/ALL).
@@ -489,6 +572,39 @@ def download_collections(
             all_files.extend(organized)
             total_granules += int(res.granules_found or 0)
             total_files += int(res.files_downloaded or 0)
+
+            # Record in DB (best-effort)
+            if db_session is not None:
+                try:
+                    from app.database import ImageryFile
+
+                    for p in organized:
+                        fp = Path(str(p))
+                        if not fp.exists():
+                            continue
+                        fname = fp.name
+                        existing = (
+                            db_session.query(ImageryFile)
+                            .filter(ImageryFile.collection == col, ImageryFile.filename == fname)
+                            .first()
+                        )
+                        if existing is None:
+                            db_session.add(
+                                ImageryFile(
+                                    job_id=int(job_id) if job_id is not None else None,
+                                    collection=col,
+                                    filename=fname,
+                                    path=str(fp),
+                                    size_bytes=int(fp.stat().st_size),
+                                    extra={"source": "earthaccess"},
+                                )
+                            )
+                    db_session.commit()
+                except Exception:
+                    try:
+                        db_session.rollback()
+                    except Exception:
+                        pass
         elif col in ("S1", "S2"):
             if not time_bounds:
                 raise ValueError("TIME_BOUNDS is required for S1/S2 downloads")
@@ -499,7 +615,7 @@ def download_collections(
                 overlap=float(overlap),
                 logger=logger,
             )
-            res = svc.run(collection=col, bounds=bounds, time_bounds=time_bounds, option=option)
+            res = svc.run(collection=col, bounds=bounds, time_bounds=time_bounds, option=option, db_session=db_session, job_id=job_id)
             results_by_collection[col] = {
                 "outdir": res.outdir,
                 "years": res.years,

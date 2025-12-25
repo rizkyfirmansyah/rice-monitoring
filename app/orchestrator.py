@@ -323,6 +323,8 @@ class PipelineOrchestrator:
                 search_method=dl_config.get("SEARCH_METHOD", "intersect"),
                 overlap=dl_config.get("OVERLAP", 25.0),
                 logger=loguru_logger,
+                db_session=self.db_session,
+                job_id=int(job.id),
             )
 
             loguru_logger.info(f"Completed unified download job {job.id}")
@@ -734,11 +736,6 @@ class PipelineOrchestrator:
                 settings.LOG_LEVEL
             )
             
-            # Add RS mapper to path
-            rs_path = Path(settings.RS_MAPPER_PATH)
-            if not rs_path.exists():
-                raise FileNotFoundError(f"RS mapper path not found: {rs_path}")
-            
             # CRITICAL: Disable OpenCL BEFORE adding to sys.path or importing anything
             # This must happen before any GeoStack/GDAL/OpenCV imports to prevent OpenCL initialization errors
             
@@ -756,8 +753,6 @@ class PipelineOrchestrator:
                     # Additional OpenCL disable flags for GeoStack
                     os.environ.setdefault("OPENCL_DEVICE", "OFF")
                     os.environ.setdefault("OPENCL_DRIVER", "OFF")
-            
-            sys.path.insert(0, str(rs_path))
             
             # Set environment variables
             env_vars = config.get("env", {})
@@ -778,160 +773,102 @@ class PipelineOrchestrator:
                     os.environ.setdefault("OPENCL_DRIVER", "OFF")
             
             loguru_logger.info(f"Starting RS preprocessing job {job.id}")
-            
-            # Change to RS mapper directory
-            original_cwd = os.getcwd()
+
+            # Get preprocessing steps from config
+            steps = config.get("steps", ["mosaic", "indices", "merge"])
+            year = config.get("year", 2024)
+            sensor = config.get("sensor", "sentinel30")  # or "landsat30"
+            workdir = config.get("workdir", str(Path(settings.BALI_BASE_DIR)))
+            frequency = config.get("frequency", 30)
+            overlap = config.get("overlap", False)
+            index = config.get("index", "NDVI")
+
+            # Normalize workdir: UI often sends "data" (relative), but inside the container
+            # the canonical data volume is settings.BALI_BASE_DIR (/app/data).
+            if workdir:
+                w = str(workdir).strip()
+                if w in ("data", "./data"):
+                    w = str(Path(settings.BALI_BASE_DIR))
+                elif not Path(w).is_absolute():
+                    # Interpret other relative paths as relative to /app (container WORKDIR)
+                    w = str((Path("/app") / w).resolve())
+                workdir = w
+                os.environ["workdir"] = workdir
+                # Many rs-mapper scripts also look at DATA_DIR/BALI_BASE_DIR
+                os.environ["DATA_DIR"] = workdir
+                os.environ["BALI_BASE_DIR"] = workdir
+
+            loguru_logger.info(f"Preprocessing config: year={year}, sensor={sensor}, workdir={workdir}")
+
+            # -----------------------------------------------------------------
+            # Stage HLS inputs:
+            # Step 1 stores HLS tiles under: <SENTINEL_DOWNLOADS_DIR>/hls/<YYYY>/*.tif (flat)
+            # The mosaicker expects inputs under: <workdir>/{S30,L30}/<YYYYDDD>/*.tif
+            # -----------------------------------------------------------------
             try:
-                os.chdir(rs_path)
-                
-                # Get preprocessing steps from config
-                steps = config.get("steps", ["mosaic", "indices", "merge"])
-                year = config.get("year", 2024)
-                sensor = config.get("sensor", "sentinel30")  # or "landsat30"
-                workdir = config.get("workdir", str(Path(settings.BALI_BASE_DIR)))
-                frequency = config.get("frequency", 30)
-                overlap = config.get("overlap", False)
-                index = config.get("index", "NDVI")
-                
-                # Normalize workdir: UI often sends "data" (relative), but inside the container
-                # the canonical data volume is settings.BALI_BASE_DIR (/app/data).
-                if workdir:
-                    w = str(workdir).strip()
-                    if w in ("data", "./data"):
-                        w = str(Path(settings.BALI_BASE_DIR))
-                    elif not Path(w).is_absolute():
-                        # Interpret other relative paths as relative to /app (container WORKDIR)
-                        w = str((Path("/app") / w).resolve())
-                    workdir = w
-                    os.environ["workdir"] = workdir
-                    # Many rs-mapper scripts also look at DATA_DIR/BALI_BASE_DIR
-                    os.environ["DATA_DIR"] = workdir
-                    os.environ["BALI_BASE_DIR"] = workdir
-                
-                loguru_logger.info(f"Preprocessing config: year={year}, sensor={sensor}, workdir={workdir}")
-                
-                # Step 1: Mosaicking
-                if "mosaic" in steps:
-                    loguru_logger.info("Step 1: Running mosaicking...")
-                    # Run mosaicking script
-                    import subprocess
-                    mosaic_script = rs_path / "run_mosaicer.sh"
-                    if mosaic_script.exists():
-                        result = subprocess.run(
-                            ["bash", str(mosaic_script), sensor, str(year)],
-                            cwd=str(rs_path),
-                            capture_output=True,
-                            text=True
-                            ,
-                            env=dict(os.environ, DATA_DIR=str(workdir), BALI_BASE_DIR=str(workdir)),
-                        )
-                        if result.returncode != 0:
-                            raise RuntimeError(f"Mosaicking failed: {result.stderr}")
-                        loguru_logger.info("Mosaicking completed")
-                    else:
-                        # Fallback: run Python script directly
-                        loguru_logger.info("Running Python mosaicking...")
-                        from mosaic_L30_job import main as mosaic_main
-                        # This would need date_doy and band parameters
-                        # For now, log that manual configuration is needed
-                        loguru_logger.warning("Python mosaicking requires date_doy and band parameters")
-                
-                # Step 2: Compute indices (NDVI, LSWI)
-                if "indices" in steps:
-                    loguru_logger.info("Step 2: Computing indices...")
-                    import subprocess
-                    
-                    # Compute NDVI
-                    ndvi_script = rs_path / "compute_ndvi.sh"
-                    if ndvi_script.exists():
-                        result = subprocess.run(
-                            ["bash", str(ndvi_script), str(year)],
-                            cwd=str(rs_path),
-                            capture_output=True,
-                            text=True
-                            ,
-                            env=dict(os.environ, DATA_DIR=str(workdir), BALI_BASE_DIR=str(workdir)),
-                        )
-                        if result.returncode != 0:
-                            loguru_logger.warning(f"NDVI computation warning: {result.stderr}")
-                        else:
-                            loguru_logger.info("NDVI computation completed")
-                    
-                    # Compute LSWI
-                    lswi_script = rs_path / "compute_lswi.sh"
-                    if lswi_script.exists():
-                        result = subprocess.run(
-                            ["bash", str(lswi_script), str(year)],
-                            cwd=str(rs_path),
-                            capture_output=True,
-                            text=True
-                            ,
-                            env=dict(os.environ, DATA_DIR=str(workdir), BALI_BASE_DIR=str(workdir)),
-                        )
-                        if result.returncode != 0:
-                            loguru_logger.warning(f"LSWI computation warning: {result.stderr}")
-                        else:
-                            loguru_logger.info("LSWI computation completed")
-                
-                # Step 3: Merge L30 and S30
-                if "merge" in steps:
-                    loguru_logger.info("Step 3: Merging L30 and S30 data...")
-                    # Run merger.py for each DOY
-                    from merger import main as merge_main
-                    import argparse
-                    
-                    # Run merger for frequency intervals
-                    half_length = frequency // 2 if overlap else frequency
-                    doy_range = range(half_length, 365, half_length) if overlap else range(0, 365, frequency)
-                    
-                    for doy in doy_range:
-                        if doy >= 365:
-                            continue
-                        loguru_logger.info(f"Merging DOY {doy}...")
-                        original_argv = sys.argv
-                        merge_args = [
-                            "--doy", str(doy),
-                            "--year", str(year),
-                            "--frequency", str(half_length if overlap else frequency),
-                            "--outdir", config.get("outdir", "mosaic_optical/merged_L30_S30"),
-                            "--index", index
-                        ]
-                        if overlap:
-                            merge_args.append("--overlap")
-                        sys.argv = ["merger.py"] + merge_args
-                        try:
-                            merge_main()
-                        finally:
-                            sys.argv = original_argv
-                    
-                    loguru_logger.info("Merging completed")
-                
-                # Step 4: Count valid values
-                if "count_valid" in steps:
-                    loguru_logger.info("Step 4: Counting valid values...")
-                    from count_valid import main as count_main
-                    original_argv = sys.argv
-                    count_args = [
-                        "--year", str(year),
-                        "--frequency", str(frequency),
-                        "--index", index
-                    ]
-                    if overlap:
-                        count_args.append("--overlap")
-                    sys.argv = ["count_valid.py"] + count_args
+                step1_job_id = config.get("step1_job_id") or config.get("STEP1_JOB_ID")
+                sentinel_base = None
+                if step1_job_id:
                     try:
-                        count_main()
-                    finally:
-                        sys.argv = original_argv
-                    loguru_logger.info("Valid value counting completed")
-                
-                job.status = JobStatus.COMPLETED
-                job.completed_at = datetime.utcnow()
-                job.job_metadata = {"steps_executed": steps, "year": year, "sensor": sensor}
-                loguru_logger.info(f"Completed RS preprocessing job {job.id}")
-                
-            finally:
-                os.chdir(original_cwd)
+                        step1_job = self.db_session.query(Job).filter(Job.id == int(step1_job_id)).first()
+                        if step1_job and step1_job.job_metadata:
+                            sentinel_base = step1_job.job_metadata.get("outdir_base")
+                    except Exception:
+                        sentinel_base = None
+
+                if not sentinel_base:
+                    sentinel_base = str(Path(settings.SENTINEL_DOWNLOADS_DIR))
+
+                # Normalize sentinel_base to an absolute, container-friendly path.
+                # UI/DB may contain "data/sentinel_downloads" while container expects "/app/data/sentinel_downloads".
+                sb = str(sentinel_base).strip()
+                if sb and not Path(sb).is_absolute():
+                    sb = str((Path("/app") / sb).resolve())
+                hls_year_dir = Path(sb) / "hls" / str(int(year))
+                from app.services.rs_mapper_lib.utils import stage_hls_tiles_from_downloads
+
+                stage_res = stage_hls_tiles_from_downloads(workdir=str(workdir), hls_year_dir=hls_year_dir, logger=loguru_logger)
+                loguru_logger.info(f"HLS staging result: {stage_res}")
+
+                # If Step 2 is asked to run mosaicking (or anything downstream) but Step 1 didn't download HLS,
+                # fail early with a clear message. (S2 downloads live under <sentinel_base>/s2/... and are not
+                # consumed by rs_mapper_lib yet.)
+                requested_steps = config.get("steps") or steps
+                requested_steps = list(requested_steps) if isinstance(requested_steps, list) else [str(requested_steps)]
+                needs_hls = any(s in ("mosaic", "indices", "merge", "count_valid") for s in requested_steps)
+                if needs_hls:
+                    has_any_hls = bool(hls_year_dir.exists() and any(hls_year_dir.glob("HLS.*.tif")))
+                    if not has_any_hls:
+                        raise RuntimeError(
+                            f"Step 2 requires HLS inputs, but none were found under {hls_year_dir}. "
+                            f"Step 1 outputs are under {sb}. If you downloaded only S2 (/s2/...), "
+                            "select an HLS collection (HLSS30/HLSL30) for Step 1, or extend Step 2 to handle S2."
+                        )
+            except Exception as e:
+                # Non-fatal: allow pipeline to run even if staging fails; downstream may still work.
+                loguru_logger.warning(f"HLS staging skipped/failed: {e}")
+
+            # Library-style RS preprocessing (refactor of app/rs-mapper)
+            from app.services.rs_mapper_lib import RSPreprocessor, RSPreprocessConfig
+
+            pre = RSPreprocessor(logger=loguru_logger)
+            rs_cfg = RSPreprocessConfig(
+                workdir=str(workdir),
+                year=int(year),
+                sensor=str(sensor),
+                frequency=int(frequency),
+                overlap=bool(overlap),
+                index=str(index),
+                outdir=str(config.get("outdir", "mosaic_imageries")),
+                steps=list(steps) if isinstance(steps, list) else None,
+            )
+            outputs = pre.run(cfg=rs_cfg)
+            loguru_logger.info(f"RS preprocessing outputs: {outputs}")
+
+            job.status = JobStatus.COMPLETED
+            job.completed_at = datetime.utcnow()
+            job.job_metadata = {"steps_executed": steps, "year": year, "sensor": sensor, "outputs": outputs}
+            loguru_logger.info(f"Completed RS preprocessing job {job.id}")
             
         except Exception as e:
             job.status = JobStatus.FAILED

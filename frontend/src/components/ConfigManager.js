@@ -689,18 +689,6 @@ const ConfigManager = () => {
             }
             infoStr = infoStr ? ` - ${infoStr}` : '';
             
-            // Extract job IDs from pipeline results
-            if (fullPipeline.results) {
-              Object.entries(fullPipeline.results).forEach(([stepName, result]) => {
-                if (result.job_id) {
-                  step1JobIds.push({
-                    value: result.job_id,
-                    label: `Job ${result.job_id} - ${stepName} (Pipeline ${p.id}${infoStr})`
-                  });
-                }
-              });
-            }
-            // Also add pipeline ID as an option (most recent first)
             if (p.id && !step1JobIds.some(j => j.value === `pipeline_${p.id}`)) {
               step1JobIds.push({
                 value: `pipeline_${p.id}`,
@@ -931,7 +919,7 @@ const ConfigManager = () => {
               overlap: false,
               index: pipelineRequest.index || 'NDVI',
               steps: ["mosaic", "indices", "merge", "count_valid"],
-              outdir: "merged_L30_S30",
+              outdir: "mosaic_imageries",
               // Add reference to Step 1 job ID (if selected)
               ...(selectedStep1JobId && {
                 step1_job_id: selectedStep1JobId.startsWith('pipeline_') 

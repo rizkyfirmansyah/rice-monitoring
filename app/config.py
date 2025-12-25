@@ -103,16 +103,9 @@ class Settings(BaseSettings):
             if potential_path.exists():
                 self.RICE_MAPPER_PATH = str(potential_path)
 
-        # Auto-detect RS_MAPPER_PATH if not set
-        if not self.RS_MAPPER_PATH:
-            for dir_name in ["rs-mapper", "rs-mapper-main"]:
-                potential_path = app_dir / dir_name
-                if potential_path.exists():
-                    self.RS_MAPPER_PATH = str(potential_path)
-                    break
-            else:
-                self.RS_MAPPER_PATH = str(app_dir / "rs-mapper")
-        elif self.RS_MAPPER_PATH is not None and not Path(self.RS_MAPPER_PATH).is_absolute():
+        # RS preprocessing is now implemented as a library (`app/services/rs_mapper_lib`).
+        # Keep RS_MAPPER_PATH only for backward compatibility with older .env files.
+        if self.RS_MAPPER_PATH is not None and self.RS_MAPPER_PATH and not Path(self.RS_MAPPER_PATH).is_absolute():
             potential_path = app_dir / self.RS_MAPPER_PATH
             if potential_path.exists():
                 self.RS_MAPPER_PATH = str(potential_path)

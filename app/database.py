@@ -3,7 +3,7 @@ import enum
 from datetime import datetime
 from sqlalchemy import (
     create_engine, Column, Integer, String, DateTime, 
-    Text, Float, JSON, Enum, Index, ForeignKey
+    Text, Float, JSON, Enum, Index, ForeignKey, BigInteger, UniqueConstraint
 )
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
@@ -46,6 +46,44 @@ class Job(Base):
     
     # Relationship to log entries
     logs = relationship("LogEntry", back_populates="job", cascade="all, delete-orphan")
+
+
+class ImageryFile(Base):
+    """
+    One row per downloaded imagery artifact.
+
+    This enables Step 1 to skip downloads/processing when a file is already present,
+    without relying solely on job-level cache keys.
+    """
+
+    __tablename__ = "imagery_files"
+
+    id = Column(Integer, primary_key=True, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=True, index=True)
+
+    # e.g. "HLSS30", "HLSL30", "ECO_L2T_STARS", "S1", "S2"
+    collection = Column(String(32), nullable=False, index=True)
+
+    # Basename, e.g. "HLS.S30....tif" or "S2A_MSIL2A....zip"
+    filename = Column(String(512), nullable=False, index=True)
+
+    # Absolute path inside container, e.g. "/app/data/sentinel_downloads/hls/2024/<file>"
+    path = Column(Text, nullable=False)
+
+    size_bytes = Column(BigInteger, nullable=True)
+    extra = Column(JSON, nullable=True)
+
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, index=True)
+
+    # Relationship to Job (optional)
+    job = relationship("Job")
+
+    __table_args__ = (
+        # De-dupe globally by (collection, filename) — filenames already encode product+time+tile.
+        UniqueConstraint("collection", "filename", name="uq_imagery_collection_filename"),
+        Index("idx_imagery_collection_created", "collection", "created_at"),
+    )
 
 
 class LogEntry(Base):

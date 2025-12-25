@@ -302,7 +302,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                 "overlap": req.rs_overlap,
                 "index": req.index,
                 "steps": rs_steps,
-                "outdir": "merged_L30_S30",
+                "outdir": "mosaic_imageries",
                 "env": {"workdir": str(Path(settings.BALI_BASE_DIR))},
             },
         },
@@ -789,7 +789,7 @@ def start_master_pipeline(
     """
     Start the end-to-end master pipeline:
     - Sentinel download (sentinel_toolkit)
-    - RS preprocessing (rs-mapper)
+    - RS preprocessing (rs_mapper_lib)
     - Rice ML (rice-mapper) training(optional) + inference
     """
     steps = _build_master_steps(req)
