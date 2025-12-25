@@ -36,7 +36,7 @@ def _cpu_merge(
     outdir: str,
     index: str,
     doy: int,
-) -> Path:
+) -> Optional[Path]:
     """
     CPU fallback for merging rasters when OpenCL is unavailable.
 
@@ -47,6 +47,7 @@ def _cpu_merge(
     import numpy as np
     import rasterio
     import rasterio.warp
+    import rasterio.windows
     from rasterio.enums import Resampling
     from rasterio.features import rasterize
     # Window is unused; keep imports minimal
@@ -54,10 +55,9 @@ def _cpu_merge(
 
     all_files = [*s30_files, *l30_files]
     if not all_files:
-        raise RuntimeError(
-            "No input rasters found to merge. "
-            f"workdir={workdir} year={year} index={index} doy={doy} overlap={overlap} frequency={frequency}"
-        )
+        # This is expected for early/empty DOY windows (e.g., doy=0) when the first
+        # available granules start later in the year. Treat as a no-op.
+        return None
 
     ref_path = Path(all_files[0])
     if not ref_path.exists():
@@ -104,74 +104,124 @@ def _cpu_merge(
             outpath = Path(workdir, outdir, f"{frequency:d}day", f"{year:d}")
         outpath.mkdir(exist_ok=True, parents=True)
         outfile = Path(outpath, f"merged_{index}_doy{doy:03d}.tif")
+        tmpfile = Path(str(outfile) + ".part")
 
         # Open all datasets once
         datasets = [rasterio.open(p) for p in all_files]
         try:
             profile = ref.profile.copy()
+            # NOTE: Some GTiff builds enforce that tile/block sizes are multiples of 16.
+            # If we write tiled GeoTIFFs, ensure block sizes satisfy that constraint,
+            # otherwise fall back to striped output.
+            use_tiling = True
+            if width < 16 or height < 16:
+                use_tiling = False
+
             profile.update(
                 driver="GTiff",
                 count=1,
                 dtype="float32",
                 nodata=float(out_nodata),
                 compress="LZW",
-                tiled=True,
                 BIGTIFF="IF_SAFER",
+                tiled=use_tiling,
             )
+            if use_tiling:
+                bx = min(256, int(width))
+                by = min(256, int(height))
+                # Round down to nearest multiple of 16, but keep at least 16
+                bx = max(16, (bx // 16) * 16)
+                by = max(16, (by // 16) * 16)
+                # If rounding caused blocks to exceed raster dims, fall back to striped output.
+                if bx > width or by > height:
+                    profile["tiled"] = False
+                    profile.pop("blockxsize", None)
+                    profile.pop("blockysize", None)
+                else:
+                    profile.update(blockxsize=bx, blockysize=by)
 
-            with rasterio.open(outfile, "w", **profile) as dst:
-                # Process in windows to avoid huge memory usage
-                for _, window in ref.block_windows(1):
-                    # `window` is a rasterio.windows.Window
-                    win_h, win_w = int(window.height), int(window.width)
-                    sum_arr = np.zeros((win_h, win_w), dtype="float32")
-                    cnt_arr = np.zeros((win_h, win_w), dtype="uint16")
+            # Always write atomically so a crash never leaves a corrupt .tif behind.
+            if tmpfile.exists():
+                try:
+                    tmpfile.unlink()
+                except Exception:
+                    pass
 
-                    # Slice mask for window
-                    r0 = int(window.row_off)
-                    c0 = int(window.col_off)
-                    mask_win = mask[r0 : r0 + win_h, c0 : c0 + win_w]
+            try:
+                with rasterio.open(tmpfile, "w", **profile) as dst:
+                    # Process in windows to avoid huge memory usage
+                    for _, window in ref.block_windows(1):
+                        win_h, win_w = int(window.height), int(window.width)
+                        sum_arr = np.zeros((win_h, win_w), dtype="float32")
+                        cnt_arr = np.zeros((win_h, win_w), dtype="uint16")
 
-                    for ds in datasets:
-                        # If CRS differs, reproject into reference grid for the window
-                        if ds.crs != ref_crs:
-                            data = np.empty((win_h, win_w), dtype="float32")
-                            rasterio.warp.reproject(
-                                source=rasterio.band(ds, 1),
-                                destination=data,
-                                src_transform=ds.transform,
-                                src_crs=ds.crs,
-                                dst_transform=ref_transform,
-                                dst_crs=ref_crs,
-                                dst_nodata=float(out_nodata),
-                                resampling=Resampling.nearest,
-                                dst_window=window,
-                            )
-                            arr = np.ma.masked_invalid(data)
-                            if ds.nodata is not None:
-                                arr = np.ma.masked_where(data == ds.nodata, arr)
-                        else:
-                            arr = ds.read(1, window=window, masked=True).astype("float32")
+                        # Slice mask for window
+                        r0 = int(window.row_off)
+                        c0 = int(window.col_off)
+                        mask_win = mask[r0 : r0 + win_h, c0 : c0 + win_w]
 
-                        valid = (~arr.mask) & np.isfinite(arr.data) & (mask_win == 1)
-                        if valid.any():
-                            sum_arr[valid] += arr.data[valid]
-                            cnt_arr[valid] += 1
+                        # Window transform for the destination grid
+                        dst_win_transform = rasterio.windows.transform(window, ref_transform)
 
-                    out = np.full((win_h, win_w), float(out_nodata), dtype="float32")
-                    has = cnt_arr > 0
-                    out[has] = sum_arr[has] / cnt_arr[has].astype("float32")
+                        for ds in datasets:
+                            # Fast path: aligned datasets can be window-read directly.
+                            try:
+                                arr = ds.read(
+                                    1,
+                                    window=window,
+                                    masked=True,
+                                    boundless=True,
+                                    fill_value=float(ds.nodata) if ds.nodata is not None else float(out_nodata),
+                                ).astype("float32")
 
-                    # Clamp to expected range, else nodata
-                    in_range = has & (out > -1.5) & (out < 2.5)
-                    out[has & ~in_range] = float(out_nodata)
+                                # Some sources return unexpected shapes; fall back to reprojection.
+                                if arr.shape != (win_h, win_w):
+                                    raise ValueError("shape mismatch")
+                                if ds.crs != ref_crs or ds.transform != ref_transform or ds.width != width or ds.height != height:
+                                    raise ValueError("grid mismatch")
+                            except Exception:
+                                data = np.full((win_h, win_w), float(out_nodata), dtype="float32")
+                                rasterio.warp.reproject(
+                                    source=rasterio.band(ds, 1),
+                                    destination=data,
+                                    src_transform=ds.transform,
+                                    src_crs=ds.crs,
+                                    dst_transform=dst_win_transform,
+                                    dst_crs=ref_crs,
+                                    src_nodata=float(ds.nodata) if ds.nodata is not None else None,
+                                    dst_nodata=float(out_nodata),
+                                    resampling=Resampling.nearest,
+                                )
+                                arr = np.ma.masked_where(data == float(out_nodata), data)
 
-                    # Ensure outside mask is nodata
-                    out[mask_win != 1] = float(out_nodata)
+                            valid = (~arr.mask) & np.isfinite(arr.data) & (mask_win == 1)
+                            if valid.any():
+                                sum_arr[valid] += arr.data[valid]
+                                cnt_arr[valid] += 1
 
-                    dst.write(out, 1, window=window)
+                        out = np.full((win_h, win_w), float(out_nodata), dtype="float32")
+                        has = cnt_arr > 0
+                        out[has] = sum_arr[has] / cnt_arr[has].astype("float32")
 
-            return outfile
+                        # Clamp to expected range, else nodata
+                        in_range = has & (out > -1.5) & (out < 2.5)
+                        out[has & ~in_range] = float(out_nodata)
+
+                        # Ensure outside mask is nodata
+                        out[mask_win != 1] = float(out_nodata)
+
+                        dst.write(out, 1, window=window)
+
+                # Atomic replace
+                os.replace(tmpfile, outfile)
+                return outfile
+            finally:
+                # Best-effort cleanup
+                if tmpfile.exists():
+                    try:
+                        tmpfile.unlink()
+                    except Exception:
+                        pass
         finally:
             for ds in datasets:
                 try:
@@ -196,10 +246,6 @@ def _gpu_merge_geostack(
     Original GeoStack GPU/OpenCL merge path.
     Only call this when OpenCL is available (ENABLE_GPU=1).
     """
-    # Optional override to use a local GeoStack source build instead of a pip/conda install.
-    geostack_src = os.environ.get("GEOSTACK_SRC") or os.environ.get("GEOSTACK_PATH")
-    if geostack_src:
-        sys.path.insert(0, geostack_src)
 
     from geostack.core import ProjectionParameters
     from geostack.raster import Raster
@@ -338,6 +384,13 @@ def main():
     )
 
     enable_gpu = _is_truthy(os.environ.get("ENABLE_GPU"))
+    if not s30_files and not l30_files:
+        # No data for this DOY window; skip quietly so orchestrator can continue.
+        print(
+            f"[merger.py] Skip: no input rasters for window "
+            f"(workdir={workdir} year={args.year} index={args.index} doy={args.doy} overlap={args.overlap} frequency={args.frequency})"
+        )
+        return
     if not enable_gpu:
         # CPU-safe default for macOS/CPU-only Docker
         outfile = _cpu_merge(
@@ -351,6 +404,12 @@ def main():
             index=args.index,
             doy=args.doy,
         )
+        if outfile is None:
+            print(
+                f"[merger.py] Skip: no input rasters for window "
+                f"(workdir={workdir} year={args.year} index={args.index} doy={args.doy} overlap={args.overlap} frequency={args.frequency})"
+            )
+            return
         print(f"[merger.py] CPU merge complete: {outfile}")
         return
 

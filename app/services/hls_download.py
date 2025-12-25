@@ -1,15 +1,19 @@
-"""HLS downloader utilities (no sentinel_toolkit dependency).
+"""
 
-This module provides a minimal HLS fetch implementation using NASA's earthaccess
+This module provides:
+- HLS/ECO downloads using NASA's earthaccess (via ~/.netrc)
+- Sentinel-1/2 downloads via a vendored subset of sentinel_toolkit (library-style; no subprocess)
 library, authenticated via ~/.netrc (mounted in Docker as /root/.netrc).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+import os
+import uuid
 
 
 @dataclass(frozen=True)
@@ -21,6 +25,221 @@ class HLSDownloadResult:
     granules_found: int
     files_downloaded: int
     downloaded_files: List[str]
+
+
+@dataclass(frozen=True)
+class CollectionDownloadResult:
+    """
+    Aggregated result for one or more collections downloaded in a single "Step 1" run.
+    All paths are stored under a single base directory: /app/data/sentinel_downloads (by default).
+    """
+    outdir_base: str
+    collections: List[str]
+    results_by_collection: Dict[str, Dict[str, Any]]
+    downloaded_files: List[str]
+    granules_found: int
+    files_downloaded: int
+
+
+@dataclass(frozen=True)
+class SentinelToolkitRunResult:
+    collection: str
+    outdir: str
+    years: List[int]
+    months: List[int]
+    option: str
+    files: List[str]
+    details: Dict[str, Any]
+
+
+def _months_in_range(start_yyyy_mm_dd: str, end_yyyy_mm_dd: str) -> List[Tuple[int, int]]:
+    s = date.fromisoformat(start_yyyy_mm_dd)
+    e = date.fromisoformat(end_yyyy_mm_dd)
+    months: List[Tuple[int, int]] = []
+    y, m = s.year, s.month
+    while (y, m) <= (e.year, e.month):
+        months.append((y, m))
+        if m == 12:
+            y += 1
+            m = 1
+        else:
+            m += 1
+    return months
+
+
+class SentinelToolkitService:
+    """
+    Library-style (no subprocess, no tests import) wrapper around the vendored toolkit
+    in `app/services/sentinel_toolkit_lib`.
+
+    Notes:
+    - `S1` uses SNAP GPT for processing (via `pre_processing.process_with_snap`), which requires
+      `GPT_EXE` to exist inside the container.
+    - Output layout is normalized under: <outdir_base>/<collection>/<YYYY>/...
+    """
+
+    def __init__(
+        self,
+        *,
+        outdir_base: str = "/app/data/sentinel_downloads",
+        search_method: str = "intersect",
+        overlap: float = 25.0,
+        logger: Optional[Any] = None,
+    ):
+        self.outdir_base = str(outdir_base)
+        self.search_method = str(search_method)
+        self.overlap = float(overlap)
+        self.logger = logger
+
+    def run(
+        self,
+        *,
+        collection: str,
+        bounds: Any,
+        time_bounds: Any,
+        option: str = "fetch",
+    ) -> SentinelToolkitRunResult:
+        col = str(collection).lower().strip()
+        if col not in ("s1", "s2"):
+            raise ValueError(f"SentinelToolkitService supports only s1/s2, got: {collection!r}")
+
+        start_date, end_date = _parse_time_bounds(time_bounds)
+        ym = _months_in_range(start_date, end_date)
+        years = sorted({y for y, _ in ym})
+        months = sorted({m for _, m in ym})
+
+        out_base = Path(self.outdir_base) / col
+        out_base.mkdir(parents=True, exist_ok=True)
+
+        # Import vendored toolkit modules (no tests, no subprocess)
+        from app.services.sentinel_toolkit_lib.build_catalog import get_data_collection
+        from app.services.sentinel_toolkit_lib.common import convert_to_COG, fetch_file
+        from app.services.sentinel_toolkit_lib.pre_processing import process_with_snap
+        from app.services.sentinel_toolkit_lib.validate_cloud_optimized_geotiff import validate
+
+        produced_files: List[str] = []
+        summary: Dict[str, Any] = {
+            "requested": {"collection": col, "years": years, "months": months, "option": option},
+            "downloaded_zips": 0,
+            "processed_tifs": 0,
+            "skipped_existing": 0,
+            "skipped_processing": 0,
+            "errors": [],
+        }
+
+        for year in years:
+            year_dir = out_base / str(year)
+            year_dir.mkdir(parents=True, exist_ok=True)
+
+            for month in months:
+                if self.logger:
+                    self.logger.info(f"[sentinel_toolkit_lib] {col}: year={year} month={month} searching...")
+
+                rc = get_data_collection(
+                    collection=col,
+                    yyyy=int(year),
+                    mm=int(month),
+                    bbox=bounds,
+                    search_method=self.search_method,
+                )
+                if rc is None:
+                    continue
+
+                # Apply overlap threshold if present
+                try:
+                    if "overlap" in rc.columns:
+                        rc = rc[rc["overlap"] >= float(self.overlap)].reset_index(drop=True)
+                except Exception:
+                    pass
+
+                if rc is None or len(rc) == 0:
+                    continue
+
+                for _, row in rc.iterrows():
+                    filename = str(row.get("filename") or "")
+                    full_path = str(row.get("fullPath") or "")
+                    direction = str(row.get("direction") or "").strip()
+
+                    # Toolkit sometimes puts dataset id in "filename"; fall back to basename of fullPath.
+                    local_name = Path(filename).name if filename else Path(full_path).name
+                    if not local_name:
+                        continue
+
+                    local_zip = year_dir / local_name
+                    local_tif = year_dir / (Path(local_name).stem + ".tif")
+
+                    # If already processed, keep it.
+                    if local_tif.exists():
+                        summary["skipped_existing"] += 1
+                        produced_files.append(str(local_tif))
+                        continue
+
+                    if option == "metadata":
+                        # metadata mode does not fetch/process; just report what's there
+                        continue
+
+                    # Download if needed
+                    if not local_zip.exists():
+                        ok = fetch_file(full_path, str(local_zip))
+                        if not ok:
+                            summary["errors"].append(f"download_failed:{full_path}")
+                            continue
+                        summary["downloaded_zips"] += 1
+                    # Hard guard: never call SNAP unless the zip is truly present.
+                    if not local_zip.exists() or local_zip.stat().st_size == 0:
+                        summary["errors"].append(f"missing_zip_after_download:{local_zip}")
+                        continue
+
+                    # S2 SAFE products are not compatible with the Sentinel-1 SNAP workflow used here.
+                    # For Step 1, we treat S2 as "download-only" artifacts (zip files) and let downstream
+                    # processing decide how to handle them.
+                    if col == "s2":
+                        summary["skipped_processing"] += 1
+                        produced_files.append(str(local_zip))
+                        continue
+
+                    # Process S1 via SNAP to GeoTIFF when input is a .zip.
+                    if col == "s1" and local_zip.suffix.lower() == ".zip":
+                        rc_code = process_with_snap(
+                            str(local_zip),
+                            str(local_tif),
+                            GEO_BOUNDS=bounds,
+                            direction=direction or None,
+                        )
+                        if rc_code != 0 or not local_tif.exists():
+                            summary["errors"].append(f"process_failed:{local_zip.name}")
+                            continue
+                        summary["processed_tifs"] += 1
+
+                        # Validate/COG
+                        try:
+                            errors, _ = validate(str(local_tif))
+                            if errors:
+                                convert_to_COG(str(local_tif))
+                        except Exception:
+                            # non-fatal
+                            pass
+
+                        # Remove the zip after successful processing (keeps disk usage down)
+                        try:
+                            local_zip.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+
+                        produced_files.append(str(local_tif))
+                    else:
+                        # Non-zip file: treat as final artifact
+                        produced_files.append(str(local_zip))
+
+        return SentinelToolkitRunResult(
+            collection=col,
+            outdir=str(out_base),
+            years=[int(y) for y in years],
+            months=[int(m) for m in months],
+            option=str(option),
+            files=sorted(set(produced_files)),
+            details=summary,
+        )
 
 
 def _parse_bbox(bounds: Any) -> Tuple[float, float, float, float]:
@@ -140,5 +359,232 @@ def download_hls(
         files_downloaded=len(downloaded_files),
         downloaded_files=downloaded_files,
     )
+
+
+def _normalize_collections(collection: Any) -> List[str]:
+    """
+    Normalize collection config to a list of strings.
+    Supports aliases:
+      - HLS / HLS_ALL / ALL -> HLSS30 + HLSL30
+    """
+    if isinstance(collection, (list, tuple, set)):
+        cols = [str(c).upper() for c in collection]
+    else:
+        cols = [str(collection).upper()]
+
+    normalized: List[str] = []
+    for c in cols:
+        if c in ("HLS", "HLS_ALL", "ALL", "HLSBOTH", "HLS_BOTH"):
+            normalized.extend(["HLSS30", "HLSL30"])
+        else:
+            normalized.append(c)
+
+    # De-dupe while keeping order
+    seen = set()
+    out: List[str] = []
+    for c in normalized:
+        if c not in seen:
+            out.append(c)
+            seen.add(c)
+    return out
+
+
+def _organize_by_year(downloaded_files: List[str], outdir_base: Path) -> List[str]:
+    """
+    Ensure files are placed under: outdir_base/<YYYY>/filename.tif
+    We infer YYYY from HLS filename convention: HLS.<S30|L30>....<YYYYDDDThhmmss>....
+    If parsing fails, keep file at base.
+    """
+    moved: List[str] = []
+    outdir_base.mkdir(parents=True, exist_ok=True)
+    for p in downloaded_files:
+        src = Path(p)
+        if not src.exists():
+            continue
+        name = src.name
+        parts = name.split(".")
+        year = None
+        if len(parts) >= 4 and len(parts[3]) >= 4 and parts[3][:4].isdigit():
+            year = parts[3][:4]
+        if year is None:
+            moved.append(str(src))
+            continue
+        dest_dir = outdir_base / year
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / name
+        if dest.exists():
+            moved.append(str(dest))
+            continue
+        try:
+            src.replace(dest)
+            moved.append(str(dest))
+        except Exception:
+            # If cross-device move fails, fall back to copy+unlink
+            try:
+                import shutil
+                shutil.copy2(src, dest)
+                src.unlink(missing_ok=True)  # py3.10 supports missing_ok
+                moved.append(str(dest))
+            except Exception:
+                moved.append(str(src))
+    return moved
+
+
+def download_collections(
+    *,
+    bounds: Any,
+    time_bounds: Any,
+    collection: Any,
+    outdir_base: str = "/app/data/sentinel_downloads",
+    option: str = "fetch",
+    search_method: str = "intersect",
+    overlap: float = 25.0,
+    logger: Optional[Any] = None,
+) -> CollectionDownloadResult:
+    """
+    - Supports HLS collections via earthaccess: HLSS30, HLSL30, ECO_L2T_STARS (+ aliases HLS/ALL).
+    - Supports Sentinel Toolkit-backed collections: S1, S2 (via `SentinelToolkitService` + `sentinel_toolkit_lib`).
+    - Stores everything under one base directory: outdir_base
+      - HLS-derived products are stored under: outdir_base/hls/<YYYY>/
+      - Sentinel Toolkit-derived products are stored under: outdir_base/<s1|s2>/<YYYY>/
+    """
+    collections = _normalize_collections(collection)
+    out_base = Path(outdir_base)
+    out_base.mkdir(parents=True, exist_ok=True)
+
+    results_by_collection: Dict[str, Dict[str, Any]] = {}
+    all_files: List[str] = []
+    total_granules = 0
+    total_files = 0
+
+    # We intentionally put HLSS30+HLSL30 under the same "hls" directory.
+    for col in collections:
+        if col in ("HLSS30", "HLSL30", "ECO_L2T_STARS"):
+            target_root = out_base / "hls"
+            tmp_dir = target_root / "_tmp"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            res = download_hls(
+                bounds=bounds,
+                time_bounds=time_bounds,
+                collection=col,
+                outdir=str(tmp_dir),
+                logger=logger,
+            )
+            organized = _organize_by_year(res.downloaded_files, target_root)
+            # best-effort cleanup of tmp dir
+            try:
+                if tmp_dir.exists() and not any(tmp_dir.iterdir()):
+                    tmp_dir.rmdir()
+            except Exception:
+                pass
+
+            results_by_collection[col] = {
+                "outdir": str(target_root),
+                "granules_found": res.granules_found,
+                "files_downloaded": res.files_downloaded,
+                "downloaded_files": organized,
+                "time_bounds": list(res.time_bounds),
+                "bbox": list(res.bbox),
+            }
+            all_files.extend(organized)
+            total_granules += int(res.granules_found or 0)
+            total_files += int(res.files_downloaded or 0)
+        elif col in ("S1", "S2"):
+            if not time_bounds:
+                raise ValueError("TIME_BOUNDS is required for S1/S2 downloads")
+
+            svc = SentinelToolkitService(
+                outdir_base=str(out_base),
+                search_method=search_method,
+                overlap=float(overlap),
+                logger=logger,
+            )
+            res = svc.run(collection=col, bounds=bounds, time_bounds=time_bounds, option=option)
+            results_by_collection[col] = {
+                "outdir": res.outdir,
+                "years": res.years,
+                "months": res.months,
+                "option": res.option,
+                "files_downloaded": len(res.files),
+                "details": res.details,
+                "downloaded_files": res.files,
+            }
+            all_files.extend(res.files)
+            total_files += len(res.files)
+        else:
+            raise RuntimeError(
+                f"Unsupported collection '{col}'. "
+                "This revamp routes Step 1 through app/services/hls_download.py. "
+                "Supported: HLSS30, HLSL30, HLS/ALL (alias), ECO_L2T_STARS, S1, S2."
+            )
+
+    return CollectionDownloadResult(
+        outdir_base=str(out_base),
+        collections=collections,
+        results_by_collection=results_by_collection,
+        downloaded_files=all_files,
+        granules_found=total_granules,
+        files_downloaded=total_files,
+    )
+
+
+def self_check_step1(
+    *,
+    outdir_base: str = "/app/data/sentinel_downloads",
+) -> Dict[str, Any]:
+    """
+    Lightweight readiness check for Step 1 downloads.
+
+    This endpoint intentionally avoids network calls (no auth/login/search).
+    It verifies:
+    - The output directory exists and is writable
+    - HLS dependency (`earthaccess`) is importable
+    - Sentinel toolkit vendored library is importable
+    - SNAP GPT path (GPT_EXE) is present and exists on disk (best-effort)
+    """
+    checks: Dict[str, Any] = {"ok": True, "checks": {}}
+
+    # Output dir writability
+    out_path = Path(outdir_base)
+    try:
+        out_path.mkdir(parents=True, exist_ok=True)
+        probe = out_path / f".selfcheck_write_{uuid.uuid4().hex}"
+        probe.write_text("ok")
+        probe.unlink(missing_ok=True)
+        checks["checks"]["outdir_writable"] = {"ok": True, "path": str(out_path)}
+    except Exception as e:
+        checks["ok"] = False
+        checks["checks"]["outdir_writable"] = {"ok": False, "path": str(out_path), "error": str(e)}
+
+    # HLS dependency
+    try:
+        import earthaccess  # type: ignore
+
+        checks["checks"]["earthaccess_import"] = {"ok": True, "version": getattr(earthaccess, "__version__", None)}
+    except Exception as e:
+        checks["ok"] = False
+        checks["checks"]["earthaccess_import"] = {"ok": False, "error": str(e)}
+
+    # netrc presence (earthaccess uses it)
+    netrc_path = Path("/root/.netrc")
+    checks["checks"]["netrc_present"] = {"ok": netrc_path.exists(), "path": str(netrc_path)}
+    if not netrc_path.exists():
+        # Not necessarily fatal for S1/S2, but fatal for HLS/ECO.
+        checks["ok"] = False
+
+    # Sentinel toolkit vendored library import
+    try:
+        from app.services import sentinel_toolkit_lib as _stk  # noqa: F401
+
+        checks["checks"]["sentinel_toolkit_lib_import"] = {"ok": True, "path": str(Path(_stk.__file__ or "").resolve())}
+    except Exception as e:
+        checks["ok"] = False
+        checks["checks"]["sentinel_toolkit_lib_import"] = {"ok": False, "error": str(e)}
+
+    # SNAP GPT (used by S1/S2 processing)
+    gpt_exe = os.environ.get("GPT_EXE") or ""
+    checks["checks"]["gpt_exe"] = {"value": gpt_exe, "exists": bool(gpt_exe and Path(gpt_exe).exists())}
+
+    return checks
 
 

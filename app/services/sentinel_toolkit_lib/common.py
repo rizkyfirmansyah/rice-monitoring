@@ -1,0 +1,306 @@
+import atexit
+import logging
+import os
+import os.path as pth
+import re
+import shlex
+import shutil
+import subprocess as subp
+import tempfile
+import urllib
+import urllib.parse
+import uuid
+from datetime import datetime
+from functools import partial
+from pathlib import Path
+from typing import List, Tuple
+
+import fsspec
+import netCDF4 as nc
+import numpy as np
+import paramiko
+import requests
+import shapely
+from fsspec.generic import GenericFileSystem
+from fsspec.implementations.http import HTTPFileSystem
+from shapely import Geometry
+from shapely.geometry import LineString, box
+from siphon.catalog import CatalogRef, TDSCatalog
+
+from .config.config import config
+
+global ON_NCI, GPT_EXE
+
+GPT_EXE = config["GPT_EXE"]
+
+assert Path(GPT_EXE).is_file(), "GPT installation is not valid"
+
+if "gadi" in os.uname().nodename or "raijin" in os.uname().nodename:
+    ON_NCI = True
+else:
+    ON_NCI = False
+
+
+def delete_file(filename: str):
+    if Path(filename).exists():
+        os.remove(filename)
+
+
+def get_server_status(server_path: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(server_path)
+        newpath = f"{parsed.scheme}://{parsed.hostname}"
+        rc = requests.get(newpath, allow_redirects=True)
+        return rc.status_code == 200
+    except Exception as e:
+        return False
+
+
+def close_ssh_client(ssh_client: paramiko.SSHClient):
+    try:
+        ssh_client.get_transport()
+        ssh_client.close()
+    except Exception as e:
+        pass
+
+
+def get_ssh_client(server_path: str, **kwargs) -> paramiko.SSHClient:
+    try:
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        client.connect(
+            server_path,
+            username=kwargs.get("username"),
+            key_filename=kwargs.get("key_filename"),
+        )
+        atexit.register(partial(close_ssh_client, client))
+        return client
+    except Exception as e:
+        raise RuntimeError("Unable to access ssh server")
+
+
+def get_landsat_prefix(collection: str) -> str:
+    if collection == "ls5":
+        prefix = "ga_ls5t_ard_3"
+    elif collection == "ls7":
+        prefix = "ga_ls7e_ard_3"
+    elif collection == "ls8":
+        prefix = "ga_ls8c_ard_3"
+    return prefix
+
+
+def get_distance(inp_bounds: List[float], bbox: List[float]) -> float:
+    """_summary_
+
+    Args:
+        inp_bounds (List[float]): _description_
+        bbox (List[float]): _description_
+
+    Returns:
+        float: _description_
+    """
+    inp_centroid = [
+        (inp_bounds[0] + inp_bounds[1]) / 2,
+        (inp_bounds[2] + inp_bounds[3]) / 2,
+    ]
+    bbox_centroid = [(bbox[0] + bbox[1]) / 2, (bbox[2] + bbox[3]) / 2]
+    out = np.sqrt(
+        (inp_centroid[0] - bbox_centroid[0]) ** 2
+        + (inp_centroid[1] - bbox_centroid[1]) ** 2
+    )
+    return out
+
+
+def get_bounds(inp_str: str, collection: str) -> Tuple[float]:
+    if collection in ["s2", "s1"]:
+        parsed_values = re.search(
+            "(\\d{2})(\\w{1})(\\d{3})(\\w{1})-(\\d{2})(\\w{1})(\\d{3})(\\w{1})", inp_str
+        )
+        (
+            lat_min,
+            min_hemisphere_y,
+            lon_min,
+            min_hemisphere_x,
+            lat_max,
+            max_hemisphere_y,
+            lon_max,
+            max_hemisphere_x,
+        ) = parsed_values.groups()
+
+        lon_min = -1 * int(lon_min) if min_hemisphere_x == "W" else int(lon_min)
+        lon_max = -1 * int(lon_max) if max_hemisphere_x == "W" else int(lon_max)
+        lat_min = -1 * int(lat_min) if min_hemisphere_y == "S" else int(lat_min)
+        lat_max = -1 * int(lat_max) if max_hemisphere_y == "S" else int(lat_max)
+    elif collection in ["ls5", "ls7", "ls8"]:
+        lat_min = float(inp_str.split("_")[0])
+        lat_max = float(inp_str.split("_")[1])
+        lon_min = np.nan
+        lon_max = np.nan
+    return lon_min, lon_max, lat_min, lat_max
+
+
+def get_landsat_datasets(catalog: CatalogRef, yyyy: int, mm: int) -> List[str]:
+    obj = catalog.follow()
+    out_files = []
+    for year in obj.catalog_refs:
+        if year.name == f"{yyyy:04d}":
+            year_catalog: TDSCatalog = year.follow()
+            for month in year_catalog.catalog_refs:
+                if month.name == f"{mm:02d}":
+                    month_catalog: TDSCatalog = month.follow()
+                    out_files += month_catalog.datasets
+    return out_files
+
+
+def prune_landsat(inplist: List[str], bbox: List[float]) -> List[str]:
+    out = []
+    bounding_box = box(*bbox)
+    for item in inplist:
+        bounds = list(get_tile_bounds(item).bounds)
+        if bounding_box.intersects(box(*bounds)):
+            out.append(item)
+    return out
+
+
+def check_intersection(bbox: List[float], y1: float, y2: float) -> bool:
+    bounding_box = box(*bbox)
+
+    x_mid = (bbox[0] + bbox[2]) / 2
+
+    line_segment = LineString([(x_mid, y1), (x_mid, y2)])
+    return bounding_box.intersects(line_segment)
+
+
+def get_tile_bounds(file_url: str) -> Geometry:
+    if ON_NCI:
+        prefix = config["DATA_SOURCE"]["local"]
+    else:
+        # prefix = "http://dapds00.nci.org.au/thredds/dodsC"
+        prefix = config["DATA_SOURCE"]["remote"]
+
+    with nc.Dataset(pth.join(prefix, file_url)) as file_handle:
+        geo_bounds = file_handle.getncattr("geospatial_bounds")
+    return shapely.wkt.loads(geo_bounds)
+
+
+def get_date_time(filelist: List[str], collection: str = None) -> List[str]:
+    out_times = []
+    for item in filelist:
+        if len(item) > 1:
+            if collection == "s2":
+                dt_str = pth.basename(item).split(".")[0].split("_")[-1]
+            elif collection == "s1":
+                dt_str = pth.basename(item).split(".")[0].split("_")[5]
+            elif collection in ["ls5", "ls7", "ls8"]:
+                if ON_NCI:
+                    prefix = config["DATA_SOURCE"]["local"]
+                else:
+                    # prefix = "http://dapds00.nci.org.au/thredds/dodsC"
+                    prefix = config["DATA_SOURCE"]["remote"]
+                with nc.Dataset(pth.join(prefix, item)) as inpfile:
+                    dt_str = nc.num2date(
+                        inpfile.variables["time"][:],
+                        units=inpfile.variables["time"].units,
+                    )
+            if isinstance(dt_str, str):
+                out_times.append(datetime.strptime(dt_str, "%Y%m%dT%H%M%S"))
+            elif isinstance(dt_str, datetime):
+                out_times.append(dt_str)
+    return out_times
+
+
+def prune_data_sets(filelist: List[str]) -> List[str]:
+    out_list = []
+    for file_name in filelist:
+        if file_name.endswith("zip"):
+            out_list.append(file_name)
+    return out_list
+
+
+def get_file_server(thredds_base: str) -> str:
+    """swap opendap path to http path
+
+    Args:
+        thredds_base (str): opendap path
+
+    Returns:
+        str: http path
+    """
+    out = re.sub("catalog\\/catalogs", "fileServer", thredds_base)
+    return out
+
+
+def fetch_files_ssh(
+    ssh_client: paramiko.SSHClient, remotepath: List[str], localpath: List[str]
+) -> bool:
+    try:
+        sftp = ssh_client.open_sftp()
+        for fin, fout in zip(remotepath, localpath):
+            sftp.get(fin, fout)
+        sftp.close()
+        return True
+    except Exception as e:
+        logging.debug("Unable to fetch file over sftp")
+        return False
+
+
+def fetch_file(filepath: str, filename: str, **kwargs) -> bool:
+    """_summary_
+
+    Args:
+        filepath (str): _description_
+        filename (str): _description_
+    """
+    try:
+        Path(filename).parent.mkdir(parents=True, exist_ok=True)
+
+        # If a pre-authenticated session is provided (e.g., s3fs), defer to it.
+        if kwargs and "session" in kwargs and kwargs["session"] is not None:
+            fs = kwargs["session"]
+            fs.get(filepath, filename)
+            return Path(filename).exists()
+
+        # Generic HTTP/HTTPS fetch via fsspec, but write atomically to avoid partial/corrupt files.
+        # This avoids relying on generic->file:// copying semantics.
+        import uuid
+
+        tmp = f"{filename}.part.{uuid.uuid4().hex}"
+        with fsspec.open(filepath, "rb") as src, open(tmp, "wb") as dst:
+            shutil.copyfileobj(src, dst, length=1024 * 1024)
+        os.replace(tmp, filename)
+        return Path(filename).exists() and Path(filename).stat().st_size > 0
+    except Exception as e:
+        logging.error("Failure in downloading file", exc_info=e)
+        # best-effort cleanup
+        try:
+            for p in Path(filename).parent.glob(Path(filename).name + ".part.*"):
+                p.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False
+
+
+def convert_to_COG(inpfile: str) -> bool:
+    try:
+        out_tmp_file: Path = Path(tempfile.gettempdir(), (str(uuid.uuid4()) + ".tif"))
+        proc = subp.Popen(
+            shlex.split(
+                f"gdal_translate -of COG -co COMPRESS=DEFLATE -co BLOCKSIZE=256 "
+                + "-mo Band_1=VH -mo Band_2=VV "
+                + f"{inpfile} {out_tmp_file.absolute()}"            ),
+            stdout=subp.PIPE,
+            stderr=subp.PIPE,
+        )
+        while proc.poll() is None:
+            out = proc.stdout.readline()
+            err = proc.stderr.readline()
+            logging.info(out.decode())
+            logging.error(err.decode())
+        assert proc.returncode == 0, "Processing failed"
+        if out_tmp_file.exists():
+            shutil.move(out_tmp_file, inpfile)
+    except Exception as e:
+        if out_tmp_file.exists():
+            os.remove(out_tmp_file)
+        return False
+    return True

@@ -12,6 +12,12 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql://user:password@localhost:5432/rice_monitoring"
     
     # Paths to modules (now under app directory)
+    #
+    # NOTE: Sentinel download is now implemented as services:
+    # - HLS/ECO via `app/services/hls_download.py` (earthaccess)
+    # - S1/S2 via `app/services/hls_download.py` (vendored library code under app/services/sentinel_toolkit_lib)
+    #
+    # Keep this setting only for backward compatibility with older .env files; it is no longer required.
     SENTINEL_TOOLKIT_PATH: Optional[str] = None
     RS_MAPPER_PATH: Optional[str] = None
     RICE_MAPPER_PATH: Optional[str] = None
@@ -72,37 +78,10 @@ class Settings(BaseSettings):
         super().__init__(**kwargs)
         # Resolve relative paths
         app_dir = Path(__file__).parent  # app directory
-        
-        # Auto-detect SENTINEL_TOOLKIT_PATH if not set or not absolute
-        if not self.SENTINEL_TOOLKIT_PATH:
-            # Try different possible directory names; prefer the one that actually contains
-            # the expected toolkit entry scripts under tests/ (used by the orchestrator).
-            candidates = [app_dir / "sentinel_toolkit-main", app_dir / "sentinel_toolkit"]
 
-            def toolkit_score(p: Path) -> int:
-                score = 0
-                if not p.exists():
-                    return -1
-                tests_dir = p / "tests"
-                if tests_dir.is_dir():
-                    score += 2
-                if (tests_dir / "test_sentinel_collection.py").exists():
-                    score += 5
-                if (tests_dir / "test_hls.py").exists():
-                    score += 5
-                # Small bump if it looks like actual code is present
-                if any(p.glob("**/*.py")):
-                    score += 1
-                return score
-
-            best = max(candidates, key=toolkit_score)
-            if best.exists():
-                self.SENTINEL_TOOLKIT_PATH = str(best)
-            else:
-                # Default location (may be mounted in Docker)
-                self.SENTINEL_TOOLKIT_PATH = str(app_dir / "sentinel_toolkit")
-        elif not Path(self.SENTINEL_TOOLKIT_PATH).is_absolute():
-            # If set but relative, make it absolute relative to app_dir
+        # Back-compat: if SENTINEL_TOOLKIT_PATH is set but relative, normalize it.
+        # We no longer auto-detect `app/sentinel_toolkit` (directory has been removed).
+        if self.SENTINEL_TOOLKIT_PATH and not Path(self.SENTINEL_TOOLKIT_PATH).is_absolute():
             potential_path = app_dir / self.SENTINEL_TOOLKIT_PATH
             if potential_path.exists():
                 self.SENTINEL_TOOLKIT_PATH = str(potential_path)

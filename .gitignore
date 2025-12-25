@@ -60,6 +60,8 @@ data/results/**/*.parquet
 data/sentinel_downloads/**/*
 data/cache/**/*
 
+*.tif
+
 # Keep directory structure but ignore large files
 !data/**/.gitkeep
 !data/**/README.md

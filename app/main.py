@@ -13,7 +13,7 @@ from datetime import timedelta
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
-from app.database import Base, engine, get_db, SessionLocal, Job, PipelineExecution, LogEntry, JobStatus
+from app.database import Base, engine, get_db, SessionLocal, Job, PipelineExecution, LogEntry, JobStatus, ConfigVar
 from app.orchestrator import PipelineOrchestrator
 from app.config import settings
 
@@ -34,10 +34,134 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+def _project_root_dir() -> Path:
+    """
+    Best-effort resolve of the project root directory.
+
+    In Docker, `app/main.py` is typically `/app/app/main.py` → project root `/app`.
+    In local dev, it is `<repo>/app/main.py` → project root `<repo>`.
+    """
+    return Path(__file__).resolve().parent.parent
+
+
+def _env_file_path() -> Path:
+    """Absolute `.env` path (avoid cwd-dependent Path('.env'))."""
+    return _project_root_dir() / ".env"
+
+
+def _frontend_build_dir() -> Path:
+    """
+    Resolve the React build directory robustly.
+
+    Background jobs may call os.chdir(...), so using relative paths (like "frontend/build")
+    can intermittently fail. We anchor paths to the project root (parent of app/).
+    """
+    candidates = [
+        _project_root_dir() / "frontend" / "build",  # preferred (repo root)
+        Path("/app/frontend/build"),  # common Docker layout
+        Path.cwd() / "frontend" / "build",  # last-resort (old behavior)
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+    # Default to the most likely location even if it doesn't exist yet
+    return candidates[0]
+
+
 # Mount static files for React frontend (if built)
-frontend_build = Path("frontend/build")
+frontend_build = _frontend_build_dir()
 if frontend_build.exists():
     app.mount("/static", StaticFiles(directory=str(frontend_build / "static")), name="static")
+
+
+def _load_config_vars_from_db_into_environ() -> None:
+    """
+    Best-effort: load config vars from Postgres into os.environ at startup.
+
+    This makes runtime config available to code that reads os.environ (including subprocesses),
+    without relying on a mutable `.env` file.
+    """
+    import os
+
+    if SessionLocal is None:
+        return
+    db = SessionLocal()
+    try:
+        rows = db.query(ConfigVar).all()
+        for r in rows:
+            if not r.key:
+                continue
+            # Keep empty string if user explicitly set it; allow None to unset.
+            if r.value is None:
+                os.environ.pop(r.key, None)
+            else:
+                os.environ[r.key] = str(r.value)
+    finally:
+        db.close()
+
+    # After loading, resolve template variables (e.g. <AOI_SLUG>, $BALI_BASE_DIR)
+    try:
+        from app.services.config_resolver import resolve_templates
+
+        snapshot = {k: str(v) for k, v in os.environ.items()}
+        resolved = resolve_templates(snapshot)
+        os.environ.update(resolved)
+    except Exception:
+        pass
+
+
+def _seed_config_vars_from_env_if_empty() -> None:
+    """
+    One-time bootstrap: if config_vars is empty, seed it from `.env`.
+
+    This allows migrating from a legacy `.env`-backed config to DB-backed config without
+    manually re-entering everything. We only seed keys that are meant to be runtime-editable
+    (AOI_SLUG and BALI_*).
+    """
+    if SessionLocal is None:
+        return
+
+    env_file = _env_file_path()
+    if not env_file.exists():
+        return
+
+    db = SessionLocal()
+    try:
+        exists_any = db.query(ConfigVar).limit(1).first() is not None
+        if exists_any:
+            return
+
+        seeded: Dict[str, str] = {}
+        with open(env_file, "r") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                value = value.strip()
+                if not (key == "AOI_SLUG" or key.startswith("BALI_")):
+                    continue
+                if (value.startswith('"') and value.endswith('"')) or (value.startswith("'") and value.endswith("'")):
+                    value = value[1:-1]
+                seeded[key] = value
+
+        if not seeded:
+            return
+
+        for k, v in seeded.items():
+            db.add(ConfigVar(key=k, value=v))
+        db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
+@app.on_event("startup")
+def _startup_load_config_vars():
+    _seed_config_vars_from_env_if_empty()
+    _load_config_vars_from_db_into_environ()
 
 
 # Pydantic models for request/response
@@ -102,13 +226,10 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     Shared by HTTP endpoint and the cron scheduler so behavior is consistent.
     """
     import os
-    from dotenv import load_dotenv
 
-    # Reload .env (so config UI changes apply immediately)
-    try:
-        load_dotenv(dotenv_path=Path(".env"), override=True)
-    except Exception:
-        pass
+    # Refresh runtime config from Postgres (so UI changes apply immediately).
+    # `.env` is treated as static baseline and is not reloaded at runtime.
+    _load_config_vars_from_db_into_environ()
 
     default_bounds = [[114.431628, -8.061622], [115.712436, -8.849259]]
     bounds = req.bounds or default_bounds
@@ -433,7 +554,7 @@ class LogEntryResponse(BaseModel):
 @app.get("/", response_class=HTMLResponse)
 def root():
     """Root endpoint - serve frontend if available, otherwise return API info"""
-    frontend_build = Path("frontend/build")
+    frontend_build = _frontend_build_dir()
     index_file = frontend_build / "index.html"
     if index_file.exists():
         with open(index_file, "r") as f:
@@ -461,7 +582,7 @@ def root():
 @app.get("/config", response_class=HTMLResponse)
 def config_page():
     """Serve React frontend at /config route"""
-    frontend_build = Path("frontend/build")
+    frontend_build = _frontend_build_dir()
     index_file = frontend_build / "index.html"
     if index_file.exists():
         with open(index_file, "r") as f:
@@ -484,6 +605,17 @@ def config_page():
 def health_check():
     """Health check endpoint"""
     return {"status": "healthy", "timestamp": datetime.utcnow().isoformat()}
+
+
+@app.get("/api/sentinel/self-check")
+def sentinel_self_check():
+    """
+    Tiny Step-1 readiness check (no network calls).
+    Verifies local dependencies and basic filesystem/credential presence.
+    """
+    from app.services.hls_download import self_check_step1
+
+    return self_check_step1()
 
 
 @app.post("/api/jobs", response_model=JobResponse, status_code=201)
@@ -857,42 +989,40 @@ class EnvVarsResponse(BaseModel):
 
 @app.get("/api/config", response_model=EnvVarsResponse)
 def get_config():
-    """Get all environment variables from .env file"""
+    """Get all environment variables (prefers Postgres config_vars; falls back to .env)."""
     import os
-    
-    env_file = Path(".env")
-    env_vars = {}
-    comments = []
-    
-    if env_file.exists():
-        with open(env_file, "r") as f:
-            for line in f:
-                original_line = line
-                line = line.strip()
-                
-                # Preserve comments
-                if line.startswith("#"):
-                    comments.append(original_line)
-                    continue
-                
-                # Skip empty lines
-                if not line:
-                    continue
-                
-                # Parse variable
-                if "=" in line:
-                    # Handle cases where value might contain = sign
-                    parts = line.split("=", 1)
-                    if len(parts) == 2:
-                        key = parts[0].strip()
-                        value = parts[1].strip()
-                        
-                        # Remove quotes if present
-                        if (value.startswith('"') and value.endswith('"')) or \
-                           (value.startswith("'") and value.endswith("'")):
-                            value = value[1:-1]
-                        
-                        env_vars[key] = value
+
+    env_vars: Dict[str, str] = {}
+
+    # 1) Prefer DB-backed config vars if available
+    try:
+        if SessionLocal is not None:
+            db = SessionLocal()
+            try:
+                rows = db.query(ConfigVar).all()
+                for r in rows:
+                    env_vars[r.key] = "" if r.value is None else str(r.value)
+            finally:
+                db.close()
+    except Exception:
+        # Non-fatal; fall back to .env parsing below
+        pass
+
+    # 2) Fallback to .env only if DB has no rows
+    if not env_vars:
+        env_file = _env_file_path()
+        if env_file.exists():
+            with open(env_file, "r") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, value = line.split("=", 1)
+                    key = key.strip()
+                    value = value.strip()
+                    if (value.startswith('"') and value.endswith('"')) or (value.startswith("'") and value.endswith("'")):
+                        value = value[1:-1]
+                    env_vars[key] = value
     
     # Also include any environment variables that might be set but not in .env
     # This ensures we show all available variables
@@ -907,70 +1037,64 @@ def get_config():
             ]):
                 env_vars[key] = os.environ[key]
     
+    # Return a resolved view so template values reflect current AOI_SLUG etc.
+    try:
+        from app.services.config_resolver import resolve_templates
+
+        env_vars = resolve_templates(env_vars)
+    except Exception:
+        pass
+
     return {"variables": env_vars}
 
 
 @app.post("/api/config", response_model=EnvVarsResponse)
 def update_config(updates: dict):
-    """Update environment variables in .env file"""
-    import re
-    
-    env_file = Path(".env")
-    
-    # Read existing file
-    lines = []
-    existing_vars = {}
-    comments = []
-    
-    if env_file.exists():
-        with open(env_file, "r") as f:
-            for line in f:
-                original_line = line
-                stripped = line.strip()
-                
-                # Preserve comments and empty lines
-                if not stripped or stripped.startswith("#"):
-                    comments.append(original_line)
-                    continue
-                
-                # Parse variable
-                if "=" in stripped:
-                    parts = stripped.split("=", 1)
-                    if len(parts) == 2:
-                        key = parts[0].strip()
-                        value = parts[1].strip()
-                        existing_vars[key] = {"value": value, "line": original_line}
-    
-    # Update with new values
-    for key, value in updates.items():
-        if key:  # Skip empty keys
-            existing_vars[key] = {"value": str(value), "line": None}
-    
-    # Write updated file
+    """Update environment variables (writes to Postgres config_vars; also updates os.environ)."""
+    import os
+
+    if SessionLocal is None:
+        raise HTTPException(status_code=500, detail="Database not configured; cannot persist config vars.")
+
+    # Persist to DB
+    db = SessionLocal()
     try:
-        with open(env_file, "w") as f:
-            # Write comments first
-            for comment in comments:
-                f.write(comment)
-            
-            # Write variables
-            for key, var_info in sorted(existing_vars.items()):
-                value = var_info["value"]
-                # Escape special characters if needed
-                if " " in value or "#" in value or "$" in value:
-                    value = f'"{value}"'
-                f.write(f"{key}={value}\n")
-        
-        return {
-            "variables": {k: v["value"] for k, v in existing_vars.items()},
-            "success": True,
-            "message": "Configuration updated successfully"
-        }
+        for key, value in (updates or {}).items():
+            if not key:
+                continue
+            key = str(key).strip()
+            if not key:
+                continue
+            val_str = "" if value is None else str(value)
+            row = db.query(ConfigVar).filter(ConfigVar.key == key).first()
+            if row is None:
+                row = ConfigVar(key=key, value=val_str)
+                db.add(row)
+            else:
+                row.value = val_str
+        db.commit()
+
+        # Also update in-process environment so changes take effect without restart
+        for key, value in (updates or {}).items():
+            if not key:
+                continue
+            key = str(key).strip()
+            if not key:
+                continue
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = str(value)
+
+        # Return the full set
+        rows = db.query(ConfigVar).all()
+        merged = {r.key: ("" if r.value is None else str(r.value)) for r in rows}
+        return {"variables": merged, "success": True, "message": "Configuration updated successfully (stored in Postgres)"}
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to update configuration: {str(e)}"
-        )
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to update configuration: {str(e)}")
+    finally:
+        db.close()
 @app.get("/api/districts")
 async def get_districts(
     shp_path: Optional[str] = None,
@@ -1037,21 +1161,40 @@ async def get_districts(
 def get_config_schema():
     """Get schema/description of available environment variables"""
     # Read actual .env file to get current values as defaults
-    env_file = Path(".env")
-    current_values = {}
-    
-    if env_file.exists():
-        with open(env_file, "r") as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    parts = line.split("=", 1)
-                    if len(parts) == 2:
-                        key = parts[0].strip()
-                        value = parts[1].strip()
-                        # Remove quotes if present
-                        if (value.startswith('"') and value.endswith('"')) or \
-                           (value.startswith("'") and value.endswith("'")):
+    current_values: Dict[str, str] = {}
+
+    # Prefer DB-backed values if present
+    try:
+        if SessionLocal is not None:
+            db = SessionLocal()
+            try:
+                rows = db.query(ConfigVar).all()
+                for r in rows:
+                    current_values[r.key] = "" if r.value is None else str(r.value)
+            finally:
+                db.close()
+    except Exception:
+        pass
+
+    # Fallback to .env if DB is empty
+    # Resolve template values so schema defaults show concrete paths for the current AOI_SLUG.
+    try:
+        from app.services.config_resolver import resolve_templates
+
+        current_values = resolve_templates(current_values)
+    except Exception:
+        pass
+    if not current_values:
+        env_file = _env_file_path()
+        if env_file.exists():
+            with open(env_file, "r") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        key, value = line.split("=", 1)
+                        key = key.strip()
+                        value = value.strip()
+                        if (value.startswith('"') and value.endswith('"')) or (value.startswith("'") and value.endswith("'")):
                             value = value[1:-1]
                         current_values[key] = value
     
@@ -1096,12 +1239,6 @@ def get_config_schema():
             "description": "Base directory for Bali-specific data",
             "type": "string",
             "default": current_values.get("BALI_BASE_DIR", "/app/data"),
-            "required": False
-        },
-        "GEOSTACK_PATH": {
-            "description": "Path to geostack library",
-            "type": "string",
-            "default": current_values.get("GEOSTACK_PATH", ""),
             "required": False
         },
         "GPT_EXE": {

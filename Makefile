@@ -55,7 +55,7 @@ shell-redis: ## Access Redis CLI
 	docker-compose exec redis redis-cli
 
 shell-postgres: ## Access PostgreSQL
-	docker-compose exec postgres psql -U rice_user -d rice_monitoring
+	docker-compose exec postgres psql -U rice_admin -d rice_monitoring
 
 scale-workers: ## Scale workers (usage: make scale-workers QUEUE=sentinel_download COUNT=3)
 	docker-compose up -d --scale worker-$(QUEUE)=$(COUNT)
@@ -70,7 +70,7 @@ stats: ## Show container resource usage
 	docker stats
 
 backup-db: ## Backup PostgreSQL database
-	docker-compose exec postgres pg_dump -U rice_user rice_monitoring > backup_$(shell date +%Y%m%d_%H%M%S).sql
+	docker-compose exec postgres pg_dump -U rice_admin rice_monitoring > backup_$(shell date +%Y%m%d_%H%M%S).sql
 
 backup-redis: ## Backup Redis data
 	docker-compose exec redis redis-cli SAVE

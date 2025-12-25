@@ -7,26 +7,35 @@ import './ConfigManager.css';
 const API_BASE_URL = process.env.REACT_APP_API_URL || 
   (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:8000');
 
+// Hide runtime-managed variables from the UI.
+// These are now stored/managed server-side (Postgres config_vars) and should not be edited from the browser.
+const HIDDEN_PREFIXES = ['BALI_'];
+const HIDDEN_KEYS = ['AOI_SLUG'];
+
+const isHiddenKey = (key) => {
+  if (!key) return false;
+  const k = String(key);
+  if (HIDDEN_KEYS.includes(k)) return true;
+  return HIDDEN_PREFIXES.some((p) => k.startsWith(p));
+};
+
+const filterHiddenVars = (varsObj) => {
+  const out = {};
+  const src = varsObj || {};
+  Object.keys(src).forEach((k) => {
+    if (isHiddenKey(k)) return;
+    out[k] = src[k];
+  });
+  return out;
+};
+
 // Define groupedVariables outside component so it's accessible in useEffect
 const groupedVariables = {
   'Database': [
     'DATABASE_URL', 'POSTGRES_USER', 'POSTGRES_PASSWORD', 'POSTGRES_DB', 'POSTGRES_PORT'
   ],
   'Paths & Directories': [
-    'WORKDIR_SENTINEL', 'WORKDIR', 'BALI_BASE_DIR', 'BALI_BASE_DIR',
-    'GEOSTACK_PATH', 'BASE_ENV_FILE'
-  ],
-  'Bali Configuration': [
-    'BALI_TEMPLATE', 'BALI_SUBPROV_SHP', 'BALI_SUBPROV_FIELD',
-    'BALI_AOI_NAMES', 'BALI_PIXEL_DATASET', 'BALI_ID_SLICE_DIR',
-    'BALI_TS_SHARDS_DIR', 'BALI_INFER_DIR', 'BALI_CACHE_DIR',
-    'BALI_DEM_4326_PATH', 'BALI_DEM_TEMPLATE_TIF', 'BALI_NDVI_TIF_PATH',
-    'BALI_LSWI_TIF_PATH', 'BALI_NDVI_TEMPLATE_TIF', 'BALI_DISTRICT_SHP',
-    'BALI_DISTRICT_FIELD', 'BALI_DISTRICT_SHP_IND3', 'BALI_DISTRICT_FIELD_IND3',
-    'BALI_DIST_FRAC_JSON', 'BALI_DIST_FRAC_JSON_IND3', 'BALI_LABEL_SEASON1_TIF',
-    'BALI_LABEL_SEASON2_TIF', 'BALI_INFER_NDVI_TIF', 'BALI_INFER_NDVI_PARQUET',
-    'BALI_INFER_LSWI_PARQUET', 'BALI_INFER_DEM_PARQUET', 'BALI_IN_PARQUET',
-    'BALI_JOB_DIR_COL', 'BALI_JOB_FILE_COL', 'BALI_ERODE_PIXELS', 'BALI_KEEP_DIRECTION'
+    'WORKDIR_SENTINEL', 'WORKDIR', 'BALI_BASE_DIR', 'BASE_ENV_FILE'
   ],
   'Sentinel-1 Configuration': [
     'S1_INDIR', 'S1_OUTDIR'
@@ -250,7 +259,8 @@ const ConfigManager = () => {
         }
       });
       setVariables(response.data.variables || {});
-      setEditing(response.data.variables || {});
+      // Hide runtime-managed keys (BALI_* / AOI_SLUG) from the editor UI.
+      setEditing(filterHiddenVars(response.data.variables || {}));
     } catch (error) {
       const errorMsg = error.response 
         ? `Server error: ${error.response.status} - ${error.response.data?.detail || error.message}`
@@ -324,6 +334,33 @@ const ConfigManager = () => {
         });
         setVariables(resp.data.variables || nextEditing);
         setEditing(resp.data.variables || nextEditing);
+        setMessage({ type: 'success', text: resp.data.message || reason });
+        setTimeout(() => setMessage({ type: '', text: '' }), 2000);
+      } catch (error) {
+        const errorMsg = error.response
+          ? `Server error: ${error.response.status} - ${error.response.data?.detail || error.message}`
+          : error.code === 'ECONNABORTED'
+          ? 'Request timeout. Please try again.'
+          : `Network error: ${error.message}. Make sure the API server is running.`;
+        setMessage({ type: 'error', text: `Auto-save failed: ${errorMsg}` });
+        console.error('Auto-save error:', error);
+      }
+    }, 400);
+  };
+
+  const autoSaveConfigUpdates = async (updates, reason = 'Configuration updated') => {
+    // Debounced save for small patch updates (preferred).
+    if (aoiAutoSaveTimerRef.current) clearTimeout(aoiAutoSaveTimerRef.current);
+    aoiAutoSaveTimerRef.current = setTimeout(async () => {
+      try {
+        const apiUrl = API_BASE_URL || '';
+        const resp = await axios.post(`${apiUrl}/api/config`, updates, {
+          timeout: 10000,
+          headers: { 'Content-Type': 'application/json' }
+        });
+        // Keep full variables from server response, but keep editor filtered.
+        setVariables(resp.data.variables || variables);
+        setEditing(filterHiddenVars(resp.data.variables || editing));
         setMessage({ type: 'success', text: resp.data.message || reason });
         setTimeout(() => setMessage({ type: '', text: '' }), 2000);
       } catch (error) {
@@ -797,90 +834,51 @@ const ConfigManager = () => {
       const collections = Array.isArray(pipelineRequest.collection) 
         ? (pipelineRequest.collection.length > 0 ? pipelineRequest.collection : ['s1'])
         : [pipelineRequest.collection || 's1'];
-      // For Step 1, we'll process the first collection (can be extended to handle multiple)
-      const collection = collections[0];
-      const isHLS = ['HLSS30', 'HLSL30', 'ECO_L2T_STARS'].includes(collection.toUpperCase());
 
       // Prefer absolute workdirs inside containers to avoid cwd resolution issues.
       const baseDir = variables.BALI_BASE_DIR || variables.DATA_BASE_DIR || '/app/data';
       const sentinelWorkdir = variables.WORKDIR_SENTINEL || `${baseDir.replace(/\/$/, '')}/sentinel_downloads`;
 
-      let body;
-      if (isHLS) {
-        // HLS config format
-        const years = parseCsvInts(pipelineRequest.years) || [2024];
-        const months = (Array.isArray(pipelineRequest.months) && pipelineRequest.months.length)
-          ? pipelineRequest.months
-          : Array.from({ length: 12 }, (_, i) => i + 1);
-        
-        // Construct TIME_BOUNDS from years/months if not explicitly provided
-        let timeBounds = pipelineRequest.time_bounds;
-        if (!timeBounds && years.length > 0 && months.length > 0) {
-          const startMonth = months[0];
-          const endMonth = months[months.length - 1];
-          const startYear = years[0];
-          const endYear = years[years.length - 1];
-          
-          // Format: "YYYY-MM-DD HH:MM:SS"
-          const startDate = `${startYear}-${String(startMonth).padStart(2, '0')}-01 00:00:00`;
-          const endDate = `${endYear}-${String(endMonth).padStart(2, '0')}-28 23:59:59`;
-          timeBounds = [startDate, endDate];
-        }
-        
-        body = {
-          name: "step1_sentinel_download",
-          steps: [
-            {
-              name: "sentinel_download",
-              type: "sentinel_download",
-              config: {
-                workdir: sentinelWorkdir,
-                bounds: defaultBounds,
-                collection: collections.length === 1 ? collections[0] : collections,
-                TIME_BOUNDS: timeBounds,
-                OUTDIR: `${sentinelWorkdir}/hls/${years[0]}`,
-                // Also provide years/months for fallback
-                years: years,
-                months: months,
-              }
+      // Unified Step 1 payload: backend routes each collection internally and writes
+      // everything under /app/data/sentinel_downloads/<collection>/<year> (and hls/<year>).
+      const years = parseCsvInts(pipelineRequest.years) || [2024];
+      const months = (Array.isArray(pipelineRequest.months) && pipelineRequest.months.length)
+        ? pipelineRequest.months
+        : Array.from({ length: 12 }, (_, i) => i + 1);
+
+      const body = {
+        name: "step1_sentinel_download",
+        steps: [
+          {
+            name: "sentinel_download",
+            type: "sentinel_download",
+            config: {
+              aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
+              workdir: sentinelWorkdir,
+              bounds: defaultBounds,
+              years: years,
+              months: months,
+              collection: collections.length === 1 ? collections[0] : collections,
+              // Carry forward step params so they are stored on the Job row and can be reused by later steps.
+              frequency: Number(pipelineRequest.frequency || 30),
+              index: pipelineRequest.index || 'NDVI',
+              sensor: pipelineRequest.sensor || 'sentinel30',
+              search_method: "intersect",
+              overlap: 25.0,
+              option: pipelineRequest.sentinel_option || 'fetch',
+              // Optional: users can still provide explicit TIME_BOUNDS for HLS/ECO in the future.
+              time_bounds: pipelineRequest.time_bounds || null,
             }
-          ]
-        };
-      } else {
-        // Sentinel-1/2/Landsat config format (existing)
-        const years = parseCsvInts(pipelineRequest.years) || [2024];
-        const months = (Array.isArray(pipelineRequest.months) && pipelineRequest.months.length)
-          ? pipelineRequest.months
-          : Array.from({ length: 12 }, (_, i) => i + 1);
-        
-        body = {
-          name: "step1_sentinel_download",
-          steps: [
-            {
-              name: "sentinel_download",
-              type: "sentinel_download",
-              config: {
-                workdir: sentinelWorkdir,
-                bounds: defaultBounds,
-                years: years,
-                months: months,
-                collection: collections.length === 1 ? collections[0] : collections,
-                search_method: "intersect",
-                overlap: 25.0,
-                option: pipelineRequest.sentinel_option || 'fetch',
-              }
-            }
-          ]
-        };
-      }
+          }
+        ]
+      };
       
       const resp = await axios.post(`${apiUrl}/api/pipelines`, body, { timeout: 60000 });
       setStep1Pipeline(resp.data);
-      const collectionName = isHLS ? 'HLS' : 'Sentinel';
-      setMessage({ type: 'success', text: `Step 1 (${collectionName} Download) started (Pipeline ID: ${resp.data?.id})` });
+      setMessage({ type: 'success', text: `Step 1 (Download) started (Pipeline ID: ${resp.data?.id})` });
       
       // Poll for completion
-      pollPipelineStatus(resp.data?.id, setStep1Pipeline, `Step 1 (${collectionName} Download)`);
+      pollPipelineStatus(resp.data?.id, setStep1Pipeline, `Step 1 (Download)`);
       
     } catch (e) {
       const errorMsg = e.response
@@ -908,6 +906,12 @@ const ConfigManager = () => {
       const apiUrl = API_BASE_URL || '';
       const years = parseCsvInts(pipelineRequest.years) || [2024];
       const rs_year = years[0];
+      const collections = Array.isArray(pipelineRequest.collection)
+        ? (pipelineRequest.collection.length > 0 ? pipelineRequest.collection : ['s1'])
+        : [pipelineRequest.collection || 's1'];
+      const months = (Array.isArray(pipelineRequest.months) && pipelineRequest.months.length)
+        ? pipelineRequest.months
+        : Array.from({ length: 12 }, (_, i) => i + 1);
       
       const body = {
         name: "step2_rs_preprocessing",
@@ -916,6 +920,10 @@ const ConfigManager = () => {
             name: "rs_preprocessing",
             type: "rs_preprocessing",
             config: {
+              aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
+              collection: collections.length === 1 ? collections[0] : collections,
+              years: years,
+              months: months,
               workdir: "data",
               year: rs_year,
               sensor: pipelineRequest.sensor || 'sentinel30',
@@ -1538,18 +1546,16 @@ const ConfigManager = () => {
                       const values = selected ? selected.map(option => option.value) : [];
                       setPipelineRequest(prev => ({ ...prev, aoi: values }));
 
-                      // Apply immediately: update .env via API (no need to click Save).
+                      // Apply immediately: update runtime config via API (stored server-side).
                       const aoiSlug = slugifyAoiNames(values);
-                      const next = applyAoiPlaceholders(
+                      autoSaveConfigUpdates(
                         {
-                          ...editing,
+                          // Keep these runtime-managed keys in the backend store (Postgres config_vars)
                           BALI_AOI_NAMES: values.join(', '),
                           AOI_SLUG: aoiSlug,
                         },
-                        aoiSlug
+                        `AOI updated: ${values.join(', ')} (AOI_SLUG=${aoiSlug})`
                       );
-                      setEditing(next);
-                      autoSaveConfig(next, `AOI updated: ${values.join(', ')} (AOI_SLUG=${aoiSlug})`);
                     }}
                     placeholder={districtsLoading ? "Loading districts..." : districts.length === 0 ? "No districts found" : "Select districts..."}
                     className="pipeline-input"
@@ -1805,16 +1811,16 @@ const ConfigManager = () => {
                   <button
                     onClick={startMasterPipeline}
                     className="btn btn-primary"
-                    disabled={isAnyStepRunning}
+                    disabled={pipelineLoading}
                   >
                     {pipelineLoading ? 'Starting...' : 'Run All Steps Now'}
                   </button>
                   <button
                     onClick={loadInferenceOutputs}
                     className="btn btn-secondary"
-                    disabled={isAnyStepRunning}
+                    title="Refresh inference outputs, pipeline statuses, and available Step 1/2 job IDs"
                   >
-                    Refresh Outputs
+                    Refresh Outputs & Status
                   </button>
                 </div>
 
@@ -1847,8 +1853,8 @@ const ConfigManager = () => {
                       <button
                         onClick={runStep1}
                         className="btn btn-primary btn-step"
-                        disabled={isAnyStepRunning}
-                        title={isAnyStepRunning ? 'Another step is running' : step1Completed ? 'Click to re-run Step 1' : 'Run Sentinel download'}
+                        disabled={step1Loading}
+                        title={step1Completed ? 'Click to re-run Step 1' : 'Run Sentinel download'}
                       >
                         {step1Loading ? 'Running...' : step1Completed ? '✓ Completed (Re-run)' : 'Run Step 1'}
                       </button>
@@ -1898,11 +1904,11 @@ const ConfigManager = () => {
                       <button
                         onClick={runStep2}
                         className="btn btn-primary btn-step"
-                        disabled={isAnyStepRunning || !step2Enabled || (availableStep1JobIds.length > 0 && !selectedStep1JobId)}
-                        title={isAnyStepRunning ? 'Another step is running' : !step2Enabled ? 'Complete Step 1 first or refresh outputs' : (availableStep1JobIds.length > 0 && !selectedStep1JobId) ? 'Please select a Step 1 job ID' : step2Completed ? 'Click to re-run Step 2' : 'Run RS preprocessing'}
+                        disabled={step2Loading || !step2Enabled || (availableStep1JobIds.length > 0 && !selectedStep1JobId)}
+                        title={!step2Enabled ? 'Complete Step 1 first or refresh outputs' : (availableStep1JobIds.length > 0 && !selectedStep1JobId) ? 'Please select a Step 1 job ID' : step2Completed ? 'Click to re-run Step 2' : 'Run RS preprocessing'}
                         style={{
-                          opacity: (step2Enabled && !isAnyStepRunning && (availableStep1JobIds.length === 0 || selectedStep1JobId)) ? 1 : 0.5,
-                          cursor: (step2Enabled && !isAnyStepRunning && (availableStep1JobIds.length === 0 || selectedStep1JobId)) ? 'pointer' : 'not-allowed'
+                          opacity: (step2Enabled && !step2Loading && (availableStep1JobIds.length === 0 || selectedStep1JobId)) ? 1 : 0.5,
+                          cursor: (step2Enabled && !step2Loading && (availableStep1JobIds.length === 0 || selectedStep1JobId)) ? 'pointer' : 'not-allowed'
                         }}
                       >
                         {step2Loading ? 'Running...' : step2Completed ? '✓ Completed (Re-run)' : 'Run Step 2'}
@@ -1953,11 +1959,11 @@ const ConfigManager = () => {
                       <button
                         onClick={runStep3}
                         className="btn btn-primary btn-step"
-                        disabled={isAnyStepRunning || !step3Enabled || (availableStep2JobIds.length > 0 && !selectedStep2JobId)}
-                        title={isAnyStepRunning ? 'Another step is running' : !step3Enabled ? 'Complete Step 2 first or refresh outputs' : (availableStep2JobIds.length > 0 && !selectedStep2JobId) ? 'Please select a Step 2 job ID' : step3Completed ? 'Click to re-run Step 3' : 'Run rice inference'}
+                        disabled={step3Loading || !step3Enabled || (availableStep2JobIds.length > 0 && !selectedStep2JobId)}
+                        title={!step3Enabled ? 'Complete Step 2 first or refresh outputs' : (availableStep2JobIds.length > 0 && !selectedStep2JobId) ? 'Please select a Step 2 job ID' : step3Completed ? 'Click to re-run Step 3' : 'Run rice inference'}
                         style={{
-                          opacity: (step3Enabled && !isAnyStepRunning && (availableStep2JobIds.length === 0 || selectedStep2JobId)) ? 1 : 0.5,
-                          cursor: (step3Enabled && !isAnyStepRunning && (availableStep2JobIds.length === 0 || selectedStep2JobId)) ? 'pointer' : 'not-allowed'
+                          opacity: (step3Enabled && !step3Loading && (availableStep2JobIds.length === 0 || selectedStep2JobId)) ? 1 : 0.5,
+                          cursor: (step3Enabled && !step3Loading && (availableStep2JobIds.length === 0 || selectedStep2JobId)) ? 'pointer' : 'not-allowed'
                         }}
                       >
                         {step3Loading ? 'Running...' : step3Completed ? '✓ Completed (Re-run)' : 'Run Step 3'}
@@ -1972,17 +1978,15 @@ const ConfigManager = () => {
                       <button
                         onClick={publishToGeoServer}
                         className="btn btn-primary btn-step"
-                        disabled={isAnyStepRunning || !geoserverEnabled}
+                        disabled={geoserverPublishing || !geoserverEnabled}
                         title={
-                          isAnyStepRunning
-                            ? 'Another step is running'
-                            : !geoserverEnabled
+                          !geoserverEnabled
                               ? 'Complete Step 3 or ensure a *_class_xgb.tif exists in results/inference (then Refresh Outputs)'
                               : 'Publish inference results to GeoServer'
                         }
                         style={{
-                          opacity: (geoserverEnabled && !isAnyStepRunning) ? 1 : 0.5,
-                          cursor: (geoserverEnabled && !isAnyStepRunning) ? 'pointer' : 'not-allowed'
+                          opacity: (geoserverEnabled && !geoserverPublishing) ? 1 : 0.5,
+                          cursor: (geoserverEnabled && !geoserverPublishing) ? 'pointer' : 'not-allowed'
                         }}
                       >
                         {geoserverPublishing ? 'Publishing...' : 'Publish to GeoServer'}

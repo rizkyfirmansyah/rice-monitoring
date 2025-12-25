@@ -393,9 +393,6 @@ If you see platform mismatch warnings on Apple Silicon Macs, this is normal. Doc
 
 See `env.example` for a complete list of available environment variables.
 
-GeoStack note:
-- If you are using a GeoStack *source build*, set `GEOSTACK_SRC` (or `GEOSTACK_PATH`) to your built GeoStack Python src path (e.g. `.../py_build/python/src`).
-
 Key categories:
 - **Database**: `POSTGRES_*`, `DATABASE_URL`
 - **GeoServer**: `GEOSERVER_*`

@@ -11,13 +11,6 @@ services:
       - ./data:/app/data
     environment:
       - API_RELOAD=true
-      # Optional: mount a GeoStack source build into the container and point GEOSTACK_SRC at it.
-      # - Example mount (add under api.volumes):
-      #   - /ABS/PATH/TO/geostack:/opt/geostack:ro
-      # - Example env:
-      #   - GEOSTACK_SRC=/opt/geostack/py_build/python/src
-      - GEOSTACK_SRC=${GEOSTACK_SRC:-}
-      - GEOSTACK_PATH=${GEOSTACK_PATH:-}
 
   worker-sentinel:
     volumes:

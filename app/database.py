@@ -88,6 +88,20 @@ class PipelineExecution(Base):
     results = Column(JSON, nullable=True)
 
 
+class ConfigVar(Base):
+    """
+    Runtime configuration variables stored in Postgres.
+
+    This is intended to replace using `.env` as a mutable runtime store.
+    """
+
+    __tablename__ = "config_vars"
+
+    key = Column(String(255), primary_key=True)
+    value = Column(Text, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, index=True)
+
+
 # Database engine and session
 try:
     engine = create_engine(

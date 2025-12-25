@@ -7,12 +7,12 @@ import os
 import sys
 from pathlib import Path
 import runpy
+import json
+import hashlib
 
-from app.database import Job, JobStatus, PipelineExecution
+from app.database import Job, JobStatus, PipelineExecution, ConfigVar
 from app.logging_handler import setup_logging
 from app.config import settings
-from dotenv import load_dotenv
-
 
 class PipelineOrchestrator:
     """Orchestrates the execution of pipeline steps"""
@@ -33,11 +33,28 @@ class PipelineOrchestrator:
         return job
 
     def _refresh_env(self):
-        """Reload .env into process environment so UI changes apply without restart."""
+        """
+        Refresh runtime environment variables from Postgres `config_vars`.
+
+        We intentionally do NOT reload `.env` at runtime anymore. `.env` should be treated as
+        static/container-level configuration, while runtime-editable variables (AOI_SLUG, BALI_*, etc.)
+        live in the database and are updated via `/api/config`.
+        """
         try:
-            load_dotenv(dotenv_path=Path(".env"), override=True)
+            rows = self.db_session.query(ConfigVar).all()
+            raw: Dict[str, str] = {}
+            for r in rows:
+                if not r.key:
+                    continue
+                raw[r.key] = "" if r.value is None else str(r.value)
+
+            # Resolve templates before exporting to os.environ so downstream tools never see "<AOI_SLUG>"
+            from app.services.config_resolver import resolve_templates
+
+            resolved = resolve_templates({**dict(os.environ), **raw})
+            os.environ.update(resolved)
         except Exception:
-            # Non-fatal: container may inject env directly
+            # Non-fatal: allow running even if DB isn't reachable
             pass
 
     def _run_python_script(self, script_path: Path, argv: List[str], cwd: Path):
@@ -120,22 +137,9 @@ class PipelineOrchestrator:
                 job.id,
                 settings.LOG_LEVEL
             )
-            
-            # Add sentinel toolkit to path
-            sentinel_path = Path(settings.SENTINEL_TOOLKIT_PATH)
-            if not sentinel_path.exists():
-                raise FileNotFoundError(f"Sentinel toolkit path not found: {sentinel_path}")
-            
-            sys.path.insert(0, str(sentinel_path))
-            
-            # Check if this is an HLS collection
-            collection = config.get("COLLECTION") or config.get("collection", "s1")
-            is_hls = collection.upper() in ["HLSS30", "HLSL30", "ECO_L2T_STARS"]
-            
-            # Prepare config file
-            import yaml
-            import tempfile
-            
+
+            collection = config.get("COLLECTION") or config.get("collection", "HLS")
+
             # Set working directory if specified
             workdir = config.get("WORKDIR") or config.get("workdir", os.getcwd())
             # If workdir is relative (e.g. "sentinel_downloads"), resolve it under the data base dir
@@ -146,280 +150,198 @@ class PipelineOrchestrator:
             # Convert to absolute path for subprocess (no-op if already absolute)
             workdir = os.path.abspath(str(workdir))
             os.makedirs(workdir, exist_ok=True)
-            original_cwd = os.getcwd()
-            config_path = None
-            
-            try:
-                os.chdir(workdir)
-                
-                if is_hls:
-                    # HLS download: use in-app earthaccess-based downloader to avoid any dependency
-                    # on external sentinel_toolkit "tests" scripts (which may not be present/mounted).
-                    # Normalize HLS config
-                    bounds = config.get("BOUNDS") or config.get("bounds")
-                    if not bounds:
-                        raise ValueError("BOUNDS must be provided for HLS downloads")
-                    
-                    # HLS config needs TIME_BOUNDS, OUTDIR, BOUNDS, COLLECTION
-                    #
-                    # IMPORTANT (requested): keep ALL downloaded imagery collections under ONE directory
-                    # so downstream steps can scan a single canonical location.
-                    # Canonical: /app/data/sentinel_downloads/hls
-                    outdir_base = Path(settings.SENTINEL_DOWNLOADS_DIR) / "hls"
-                    outdir = os.path.abspath(str(outdir_base))
-                    os.makedirs(outdir, exist_ok=True)
-                    
-                    hls_config = {
-                        "WORKDIR": workdir,
-                        "OUTDIR": outdir,
-                        "BOUNDS": bounds,
-                        "COLLECTION": collection,
-                    }
-                    
-                    # If TIME_BOUNDS not provided, construct from YEARS/MONTHS
-                    time_bounds = config.get("TIME_BOUNDS") or config.get("time_bounds")
-                    if not time_bounds:
-                        years = config.get("YEARS") or config.get("years")
-                        months = config.get("MONTHS") or config.get("months")
-                        if years and months:
-                            if isinstance(years, (int, str)):
-                                years = [int(years)]
-                            elif isinstance(years, list):
-                                years = [int(y) for y in years]
-                            else:
-                                years = [2024]
-                            
-                            if isinstance(months, (int, str)):
-                                months = [int(months)]
-                            elif isinstance(months, list):
-                                months = [int(m) for m in months]
-                            else:
-                                months = list(range(1, 13))
-                            
-                            # Use first year/month for start, last year/month for end
-                            start_date = datetime(int(years[0]), int(months[0]), 1)
-                            # Get last month, assume 28 days for safety
-                            end_month = int(months[-1])
-                            end_year = int(years[-1])
-                            # Handle year rollover if needed
-                            if len(months) > 1 and months[-1] < months[0]:
-                                end_year = int(years[-1]) if len(years) > 1 else int(years[0])
-                            
-                            end_date = datetime(end_year, end_month, 28)
-                            hls_config["TIME_BOUNDS"] = [
-                                start_date.strftime("%Y-%m-%d %H:%M:%S"),
-                                end_date.strftime("%Y-%m-%d %H:%M:%S")
-                            ]
-                        else:
-                            raise ValueError("Either TIME_BOUNDS or YEARS/MONTHS must be provided for HLS downloads")
+            # IMPORTANT: avoid os.chdir() here. Background jobs changing the process working directory
+            # can break unrelated routes (e.g. /config) that used to rely on relative paths.
+            # The unified downloader uses absolute paths (WORKDIR/OUTDIR_BASE), so cwd is unnecessary.
+            # Unified Step 1 downloader (HLS/ECO + S1/S2) routed through app/services/hls_download.py
+            bounds = config.get("BOUNDS") or config.get("bounds")
+            if not bounds:
+                raise ValueError("BOUNDS must be provided for downloads")
+
+            dl_config: Dict[str, Any] = {
+                "WORKDIR": workdir,
+                "OUTDIR_BASE": str(Path(settings.SENTINEL_DOWNLOADS_DIR)),
+                "BOUNDS": bounds,
+                "COLLECTION": collection,
+                "OPTION": config.get("option", "fetch"),
+                "SEARCH_METHOD": config.get("SEARCH_METHOD") or config.get("search_method", "intersect"),
+                "OVERLAP": float(config.get("OVERLAP") or config.get("overlap", 25.0)),
+            }
+
+            # TIME_BOUNDS is required by the unified downloader for both HLS/ECO and S1/S2.
+            time_bounds = config.get("TIME_BOUNDS") or config.get("time_bounds")
+            if not time_bounds:
+                years = config.get("YEARS") or config.get("years")
+                months = config.get("MONTHS") or config.get("months")
+                if years and months:
+                    if isinstance(years, (int, str)):
+                        years = [int(years)]
+                    elif isinstance(years, list):
+                        years = [int(y) for y in years]
                     else:
-                        # Ensure TIME_BOUNDS is a list of two datetime strings
-                        if isinstance(time_bounds, list) and len(time_bounds) == 2:
-                            hls_config["TIME_BOUNDS"] = time_bounds
-                        else:
-                            raise ValueError(f"TIME_BOUNDS must be a list of two datetime strings, got: {time_bounds}")
-                    
-                    # Log the config for debugging
-                    loguru_logger.info(f"HLS config to be written: {hls_config}")
-                    
-                    with tempfile.NamedTemporaryFile(mode='w', suffix='.yml', delete=False) as f:
-                        yaml.dump(hls_config, f, default_flow_style=False)
-                        config_path = f.name
-                    
-                    # Verify config file was created and is readable
-                    if not Path(config_path).exists():
-                        raise FileNotFoundError(f"Failed to create config file: {config_path}")
-                    loguru_logger.info(f"Created HLS config file: {config_path}")
-                    
-                    # Verify .netrc authentication file exists (HLS uses earthaccess)
-                    netrc_path = Path.home() / ".netrc"
-                    if not netrc_path.exists():
-                        loguru_logger.warning(f".netrc file not found at {netrc_path}. HLS downloads require NASA Earthdata authentication.")
-                        loguru_logger.warning("Ensure .netrc is mounted in Docker container at /root/.netrc with NASA Earthdata credentials")
+                        years = [2024]
+
+                    if isinstance(months, (int, str)):
+                        months = [int(months)]
+                    elif isinstance(months, list):
+                        months = [int(m) for m in months]
                     else:
-                        try:
-                            from netrc import netrc
-                            rc_file = netrc()
-                            if "urs.earthdata.nasa.gov" not in rc_file.hosts:
-                                loguru_logger.warning(".netrc missing entry for urs.earthdata.nasa.gov (required for HLS downloads)")
-                            else:
-                                loguru_logger.info(".netrc authentication file verified - contains NASA Earthdata credentials")
-                        except Exception as e:
-                            loguru_logger.warning(f"Could not verify .netrc file: {e}")
-                    
-                    # Execute HLS download(s)
-                    std_logger.info(f"Starting HLS download job {job.id}")
-                    std_logger.info(f"Collection: {collection}")
-                    std_logger.info(f"Config: {hls_config}")
+                        months = list(range(1, 13))
 
-                    from app.services.hls_download import download_hls
-
-                    # Allow downloading "all HLS collections" in one job.
-                    # - If COLLECTION is HLSS30 or HLSL30 -> single.
-                    # - If COLLECTION is "HLS" / "HLS_ALL" / "ALL" -> both S30+L30.
-                    # - If COLLECTION is a list -> download each.
-                    col_raw = config.get("COLLECTION") or config.get("collection", "HLSS30")
-                    if isinstance(col_raw, (list, tuple)):
-                        collections_to_download = [str(c).upper() for c in col_raw]
-                    else:
-                        col_norm = str(col_raw).upper()
-                        if col_norm in ("HLS", "HLS_ALL", "ALL", "HLSBOTH", "HLS_BOTH"):
-                            collections_to_download = ["HLSS30", "HLSL30"]
-                        else:
-                            collections_to_download = [col_norm]
-
-                    results_by_collection = {}
-                    all_downloaded_files = []
-                    total_granules_found = 0
-                    total_files_downloaded = 0
-
-                    for col in collections_to_download:
-                        res = download_hls(
-                            bounds=hls_config["BOUNDS"],
-                            time_bounds=hls_config.get("TIME_BOUNDS"),
-                            collection=str(col).upper(),
-                            outdir=hls_config["OUTDIR"],
-                            logger=loguru_logger,
-                        )
-                        results_by_collection[col] = {
-                            "outdir": res.outdir,
-                            "time_bounds": list(res.time_bounds),
-                            "bbox": list(res.bbox),
-                            "granules_found": res.granules_found,
-                            "files_downloaded": res.files_downloaded,
-                            "downloaded_files": list(res.downloaded_files),
-                        }
-                        all_downloaded_files.extend(list(res.downloaded_files))
-                        total_granules_found += int(res.granules_found or 0)
-                        total_files_downloaded += int(res.files_downloaded or 0)
-                    
-                    loguru_logger.info(f"Completed HLS download job {job.id}")
-                    job.status = JobStatus.COMPLETED
-                    job.completed_at = datetime.utcnow()
-                    job.job_metadata = {
-                        "collection": collection,
-                        "collections": collections_to_download,
-                        "type": "hls",
-                        # Canonical outdir for all HLS downloads
-                        "outdir": outdir,
-                        "results_by_collection": results_by_collection,
-                        "granules_found": total_granules_found,
-                        "files_downloaded": total_files_downloaded,
-                        # Persist full list for traceability/auditing (requested).
-                        "downloaded_files": all_downloaded_files,
-                    }
-                    
+                    start_date = datetime(int(years[0]), int(months[0]), 1)
+                    end_date = datetime(int(years[-1]), int(months[-1]), 28)
+                    dl_config["TIME_BOUNDS"] = [
+                        start_date.strftime("%Y-%m-%d %H:%M:%S"),
+                        end_date.strftime("%Y-%m-%d %H:%M:%S"),
+                    ]
                 else:
-                    # Original Sentinel-1/2/Landsat logic
-                    config = self._normalize_sentinel_config(config)
-                    
-                    with tempfile.NamedTemporaryFile(mode='w', suffix='.yml', delete=False) as f:
-                        yaml.dump(config, f)
-                        config_path = f.name
-                    
-                    # Verify .netrc authentication file exists
-                    netrc_path = Path.home() / ".netrc"
-                    if not netrc_path.exists():
-                        loguru_logger.warning(f".netrc file not found at {netrc_path}. Sentinel downloads may fail without authentication.")
-                        loguru_logger.warning("Ensure .netrc is mounted in Docker container at /root/.netrc")
+                    raise ValueError("Either TIME_BOUNDS or YEARS/MONTHS must be provided for downloads")
+            else:
+                if isinstance(time_bounds, list) and len(time_bounds) == 2:
+                    dl_config["TIME_BOUNDS"] = time_bounds
+                else:
+                    raise ValueError(f"TIME_BOUNDS must be a list of two datetime strings, got: {time_bounds}")
+
+            loguru_logger.info(f"Download config: {dl_config}")
+
+            from app.services.hls_download import download_collections
+
+            # -----------------------------------------------------------------
+            # Step 1 caching / idempotency:
+            # If the same params were previously run and all downloaded files still exist on disk,
+            # skip the download and reuse the prior job's file list.
+            # -----------------------------------------------------------------
+            def _normalize_collection_for_cache(c: Any) -> List[str]:
+                if isinstance(c, (list, tuple, set)):
+                    cols = [str(x).upper() for x in c]
+                else:
+                    cols = [str(c).upper()]
+                normalized: List[str] = []
+                for x in cols:
+                    if x in ("HLS", "HLS_ALL", "ALL", "HLSBOTH", "HLS_BOTH"):
+                        normalized.extend(["HLSS30", "HLSL30"])
                     else:
-                        # Verify .netrc can be read and contains required hosts
-                        try:
-                            from netrc import netrc
-                            rc_file = netrc()
-                            required_hosts = ["catalogue.copernicus.gov.au", "urs.earthdata.nasa.gov"]
-                            missing_hosts = []
-                            for host in required_hosts:
-                                if host not in rc_file.hosts:
-                                    missing_hosts.append(host)
-                            if missing_hosts:
-                                loguru_logger.warning(f".netrc missing entries for: {missing_hosts}")
-                            else:
-                                loguru_logger.info(".netrc authentication file verified - contains required hosts")
-                        except Exception as e:
-                            loguru_logger.warning(f"Could not verify .netrc file: {e}")
-                    
-                    # Execute
-                    std_logger.info(f"Starting Sentinel download job {job.id}")
-                    std_logger.info(f"Config: {config}")
-                    
-                    # Run the job using subprocess to avoid Click invocation issues
-                    script_path = sentinel_path / "tests" / "test_sentinel_collection.py"
-                    option_value = config.get("option", "fetch")
-                    abs_config_path = str(Path(config_path).absolute())
-                    abs_toolkit_root = str(sentinel_path.absolute())
-                    abs_workdir = str(Path(workdir).absolute())
-                    # Verify paths exist (script file check is still useful even when running -m)
-                    if not script_path.exists():
-                        raise FileNotFoundError(
-                            f"Sentinel toolkit entrypoint not found: {script_path}. "
-                            f"Your SENTINEL_TOOLKIT_PATH is {sentinel_path}. "
-                            "Please mount/copy the sentinel_toolkit (with tests/test_sentinel_collection.py) into the container "
-                            "or set SENTINEL_TOOLKIT_PATH accordingly."
-                        )
-                    if not Path(abs_config_path).exists():
-                        raise FileNotFoundError(f"Config file not found: {abs_config_path}")
-                    if not Path(abs_workdir).exists():
-                        raise FileNotFoundError(f"Working directory not found: {abs_workdir}")
-                    # Verify sys.executable exists
-                    if not Path(sys.executable).exists():
-                        raise FileNotFoundError(f"Python executable not found: {sys.executable}")
-                    # Ensure the subprocess can import `tests.*` from the toolkit
-                    env = dict(os.environ)
-                    env["PYTHONPATH"] = abs_toolkit_root + os.pathsep + env.get("PYTHONPATH", "")
-                    # Log the command for debugging
-                    cmd = [sys.executable, "-m", "tests.test_sentinel_collection", "--config", abs_config_path, "--option", option_value]
-                    std_logger.info(f"Executing command: {' '.join(cmd)}")
-                    std_logger.info(f"Toolkit root (cwd): {abs_toolkit_root}")
-                    std_logger.info(f"Workdir: {abs_workdir}")
-                    result = subprocess.run(cmd, cwd=abs_toolkit_root, env=env, capture_output=True, text=True, check=False)
-                    if result.stdout:
-                        loguru_logger.info(f"Sentinel download stdout: {result.stdout}")
-                    if result.stderr:
-                        loguru_logger.error(f"Sentinel download stderr: {result.stderr}")
-                    if result.returncode != 0:
-                        raise RuntimeError(f"Sentinel download failed with exit code {result.returncode}: {result.stderr or result.stdout}")
-                    
-                    # Verify all images have been downloaded before marking as completed
-                    loguru_logger.info("Verifying downloaded images...")
-                    verification_result = self._verify_sentinel_downloads(config, workdir, loguru_logger)
-                    
-                    # Only mark as completed if verification passes and we have processed files
-                    if not verification_result["success"]:
-                        error_msg = verification_result.get("error", "Verification failed")
-                        loguru_logger.error(f"Download verification failed: {error_msg}")
-                        loguru_logger.error(f"Verification details: {verification_result.get('summary', 'N/A')}")
-                        
-                        # If strict mode (no files at all), fail the job
-                        if verification_result.get("strict", False):
-                            raise Exception(f"Download verification failed: {error_msg}. Details: {verification_result.get('summary', 'N/A')}")
-                        else:
-                            # Some files missing but we have some - log warning but continue
-                            loguru_logger.warning(f"Some files may be missing, but proceeding with available files")
-                    
-                    # Double-check: Only mark as completed if we have processed files
-                    processed_count = verification_result.get("processed_count", 0)
-                    if processed_count == 0:
-                        raise Exception("No processed images found. Cannot proceed to next step. Please check download logs.")
-                    
-                    job.status = JobStatus.COMPLETED
-                    job.completed_at = datetime.utcnow()
-                    job.job_metadata = {
-                        "config_file": config_path,
-                        "verification": verification_result
-                    }
-                    loguru_logger.info(f"Completed Sentinel download job {job.id}")
-                    loguru_logger.info(f"Verification passed: {verification_result.get('summary', 'N/A')}")
-                    loguru_logger.info(f"Processed files count: {processed_count}")
+                        normalized.append(x)
+                # de-dupe keep order
+                seen = set()
+                out: List[str] = []
+                for x in normalized:
+                    if x not in seen:
+                        out.append(x)
+                        seen.add(x)
+                return out
+
+            def _cache_key(cfg: Dict[str, Any]) -> str:
+                # Use only the inputs that affect what files we download.
+                bounds = cfg.get("BOUNDS")
+                tb = cfg.get("TIME_BOUNDS") or []
+                tb_norm = [str(tb[0])[:10], str(tb[1])[:10]] if isinstance(tb, list) and len(tb) == 2 else tb
+                payload = {
+                    "bounds": bounds,
+                    "time_bounds": tb_norm,
+                    "collection": _normalize_collection_for_cache(cfg.get("COLLECTION")),
+                    "search_method": str(cfg.get("SEARCH_METHOD") or ""),
+                    "overlap": float(cfg.get("OVERLAP") or 0.0),
+                    "option": str(cfg.get("OPTION") or ""),
+                    "outdir_base": str(cfg.get("OUTDIR_BASE") or ""),
+                    # Include AOI (if present) to avoid accidental cache hits across different AOI presets.
+                    "aoi": cfg.get("AOI") or cfg.get("aoi") or None,
+                }
+                raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                return hashlib.sha256(raw).hexdigest()
+
+            cache_key = _cache_key(
+                {
+                    "BOUNDS": dl_config.get("BOUNDS"),
+                    "TIME_BOUNDS": dl_config.get("TIME_BOUNDS"),
+                    "COLLECTION": dl_config.get("COLLECTION"),
+                    "SEARCH_METHOD": dl_config.get("SEARCH_METHOD"),
+                    "OVERLAP": dl_config.get("OVERLAP"),
+                    "OPTION": dl_config.get("OPTION"),
+                    "OUTDIR_BASE": dl_config.get("OUTDIR_BASE"),
+                    "AOI": config.get("aoi") or config.get("AOI"),
+                }
+            )
+
+            cached_from: Optional[Job] = None
+            try:
+                candidates = (
+                    self.db_session.query(Job)
+                    .filter(Job.job_type == "sentinel_download", Job.status == JobStatus.COMPLETED)
+                    .order_by(Job.completed_at.desc())
+                    .limit(200)
+                    .all()
+                )
+                for cand in candidates:
+                    md = cand.job_metadata or {}
+                    cand_key = md.get("cache_key")
+                    if cand_key != cache_key:
+                        continue
+                    files = md.get("downloaded_files") or []
+                    if not isinstance(files, list) or not files:
+                        continue
+                    # Only reuse if all files still exist
+                    missing = [p for p in files if not Path(str(p)).exists()]
+                    if missing:
+                        continue
+                    cached_from = cand
+                    break
+            except Exception:
+                cached_from = None
+
+            if cached_from is not None:
+                prev_md = cached_from.job_metadata or {}
+                prev_files = prev_md.get("downloaded_files") or []
+                loguru_logger.info(
+                    f"Step 1 cache hit: reusing job {cached_from.id} ({len(prev_files)} files). cache_key={cache_key}"
+                )
+                job.status = JobStatus.COMPLETED
+                job.completed_at = datetime.utcnow()
+                job.job_metadata = {
+                    "collection": collection,
+                    "collections": list(prev_md.get("collections") or []),
+                    "type": "unified_cache",
+                    "cache_key": cache_key,
+                    "cache_hit": True,
+                    "cached_from_job_id": cached_from.id,
+                    "outdir_base": prev_md.get("outdir_base"),
+                    "results_by_collection": prev_md.get("results_by_collection"),
+                    "granules_found": prev_md.get("granules_found", 0),
+                    "files_downloaded": prev_md.get("files_downloaded", len(prev_files)),
+                    "downloaded_files": prev_files,
+                    "downloaded_filenames": [Path(str(p)).name for p in prev_files],
+                }
+                self.db_session.commit()
+                return
+
+            result = download_collections(
+                bounds=dl_config["BOUNDS"],
+                time_bounds=dl_config.get("TIME_BOUNDS"),
+                collection=dl_config["COLLECTION"],
+                outdir_base=dl_config["OUTDIR_BASE"],
+                option=dl_config.get("OPTION", "fetch"),
+                search_method=dl_config.get("SEARCH_METHOD", "intersect"),
+                overlap=dl_config.get("OVERLAP", 25.0),
+                logger=loguru_logger,
+            )
+
+            loguru_logger.info(f"Completed unified download job {job.id}")
+            job.status = JobStatus.COMPLETED
+            job.completed_at = datetime.utcnow()
+            job.job_metadata = {
+                "collection": collection,
+                "collections": list(result.collections),
+                "type": "unified",
+                "cache_key": cache_key,
+                "cache_hit": False,
+                "outdir_base": result.outdir_base,
+                "results_by_collection": result.results_by_collection,
+                "granules_found": result.granules_found,
+                "files_downloaded": result.files_downloaded,
+                "downloaded_files": result.downloaded_files,
+                "downloaded_filenames": [Path(str(p)).name for p in (result.downloaded_files or [])],
+            }
                 
-            finally:
-                os.chdir(original_cwd)
-                # Clean up temp config file
-                if config_path and os.path.exists(config_path):
-                    try:
-                        os.remove(config_path)
-                    except Exception:
-                        pass
             
         except Exception as e:
             job.status = JobStatus.FAILED
@@ -871,102 +793,20 @@ class PipelineOrchestrator:
                 overlap = config.get("overlap", False)
                 index = config.get("index", "NDVI")
                 
-                # Set workdir environment if provided
+                # Normalize workdir: UI often sends "data" (relative), but inside the container
+                # the canonical data volume is settings.BALI_BASE_DIR (/app/data).
                 if workdir:
-                    # Normalize workdir: config sometimes uses "data" (relative), but inside the
-                    # container the canonical data volume is settings.BALI_BASE_DIR (/app/data).
                     w = str(workdir).strip()
                     if w in ("data", "./data"):
                         w = str(Path(settings.BALI_BASE_DIR))
                     elif not Path(w).is_absolute():
                         # Interpret other relative paths as relative to /app (container WORKDIR)
                         w = str((Path("/app") / w).resolve())
-                    os.environ["workdir"] = w
                     workdir = w
-
-                # -----------------------------------------------------------------
-                # HLS input staging:
-                # Ensure RS preprocessing scans `/app/data/sentinel_downloads/hls`
-                # and builds the directory structure expected by the mosaicker:
-                #   /app/data/S30/<YYYYDDD>/*.tif
-                #   /app/data/L30/<YYYYDDD>/*.tif
-                # Source layout (from downloader):
-                #   /app/data/sentinel_downloads/hls/<year>/*.tif
-                # -----------------------------------------------------------------
-                def _stage_hls_inputs(hls_root: Path, out_root: Path, data_year: int) -> Dict[str, Any]:
-                    src_year_dir = hls_root / str(data_year)
-                    staged = 0
-                    skipped = 0
-                    errors: List[str] = []
-                    by_sensor: Dict[str, int] = {}
-                    date_doys: set[str] = set()
-
-                    if not src_year_dir.exists():
-                        return {
-                            "source_dir": str(src_year_dir),
-                            "exists": False,
-                            "staged_files": 0,
-                            "skipped_files": 0,
-                            "by_sensor": {},
-                            "date_doys": [],
-                            "errors": [],
-                        }
-
-                    for f in sorted(src_year_dir.glob("*.tif")):
-                        name = f.name
-                        parts = name.split(".")
-                        # Expected: HLS.<S30|L30>.<tile>.<YYYYDDDThhmmss>.v2.0.<band>.tif
-                        if len(parts) < 7:
-                            skipped += 1
-                            continue
-                        sensor_code = parts[1].upper()
-                        date_part = parts[3]
-                        if len(date_part) < 7:
-                            skipped += 1
-                            continue
-                        date_doy = date_part[:7]
-                        if sensor_code not in ("S30", "L30"):
-                            skipped += 1
-                            continue
-
-                        dest_dir = out_root / sensor_code / date_doy
-                        dest_dir.mkdir(parents=True, exist_ok=True)
-                        dest_path = dest_dir / name
-                        if dest_path.exists():
-                            skipped += 1
-                            continue
-                        try:
-                            # Prefer symlink to avoid extra disk usage.
-                            os.symlink(str(f), str(dest_path))
-                            staged += 1
-                            by_sensor[sensor_code] = by_sensor.get(sensor_code, 0) + 1
-                            date_doys.add(date_doy)
-                        except Exception as e:
-                            # Fallback to copying if filesystem doesn't support symlinks.
-                            try:
-                                import shutil
-                                shutil.copy2(str(f), str(dest_path))
-                                staged += 1
-                                by_sensor[sensor_code] = by_sensor.get(sensor_code, 0) + 1
-                                date_doys.add(date_doy)
-                            except Exception as e2:
-                                errors.append(f"{name}: symlink_err={e} copy_err={e2}")
-
-                    return {
-                        "source_dir": str(src_year_dir),
-                        "exists": True,
-                        "staged_files": staged,
-                        "skipped_files": skipped,
-                        "by_sensor": by_sensor,
-                        "date_doys_count": len(date_doys),
-                        "date_doys_sample": sorted(list(date_doys))[:10],
-                        "errors_sample": errors[:10],
-                    }
-
-                # Always stage from /app/data/sentinel_downloads/hls (requested by user)
-                hls_root = Path(settings.SENTINEL_DOWNLOADS_DIR) / "hls"
-                stage_info = _stage_hls_inputs(hls_root=hls_root, out_root=Path(workdir), data_year=int(year))
-                loguru_logger.info(f"HLS staging: {stage_info}")
+                    os.environ["workdir"] = workdir
+                    # Many rs-mapper scripts also look at DATA_DIR/BALI_BASE_DIR
+                    os.environ["DATA_DIR"] = workdir
+                    os.environ["BALI_BASE_DIR"] = workdir
                 
                 loguru_logger.info(f"Preprocessing config: year={year}, sensor={sensor}, workdir={workdir}")
                 
@@ -977,25 +817,17 @@ class PipelineOrchestrator:
                     import subprocess
                     mosaic_script = rs_path / "run_mosaicer.sh"
                     if mosaic_script.exists():
-                        # Run both sensors by default (merge step expects both when available)
-                        sensors = config.get("sensors") or [sensor]
-                        if isinstance(sensors, str):
-                            sensors = [sensors]
-                        # If user configured "sentinel30" only, still try landsat30 if HLS provides it.
-                        if "landsat30" not in [str(s).lower() for s in sensors]:
-                            sensors = list(sensors) + ["landsat30"]
-
-                        for s in sensors:
-                            result = subprocess.run(
-                                ["bash", str(mosaic_script), str(s), str(year)],
+                        result = subprocess.run(
+                            ["bash", str(mosaic_script), sensor, str(year)],
                             cwd=str(rs_path),
                             capture_output=True,
-                                text=True,
-                                env=dict(os.environ, DATA_DIR=str(workdir), BALI_BASE_DIR=str(workdir)),
-                            )
-                            if result.returncode != 0:
-                                raise RuntimeError(f"Mosaicking failed ({s}): {result.stderr or result.stdout}")
-                            loguru_logger.info(f"Mosaicking completed ({s})")
+                            text=True
+                            ,
+                            env=dict(os.environ, DATA_DIR=str(workdir), BALI_BASE_DIR=str(workdir)),
+                        )
+                        if result.returncode != 0:
+                            raise RuntimeError(f"Mosaicking failed: {result.stderr}")
+                        loguru_logger.info("Mosaicking completed")
                     else:
                         # Fallback: run Python script directly
                         loguru_logger.info("Running Python mosaicking...")
@@ -1016,7 +848,8 @@ class PipelineOrchestrator:
                             ["bash", str(ndvi_script), str(year)],
                             cwd=str(rs_path),
                             capture_output=True,
-                            text=True,
+                            text=True
+                            ,
                             env=dict(os.environ, DATA_DIR=str(workdir), BALI_BASE_DIR=str(workdir)),
                         )
                         if result.returncode != 0:
@@ -1031,7 +864,8 @@ class PipelineOrchestrator:
                             ["bash", str(lswi_script), str(year)],
                             cwd=str(rs_path),
                             capture_output=True,
-                            text=True,
+                            text=True
+                            ,
                             env=dict(os.environ, DATA_DIR=str(workdir), BALI_BASE_DIR=str(workdir)),
                         )
                         if result.returncode != 0:
