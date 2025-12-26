@@ -274,12 +274,6 @@ const ConfigManagerApp = () => {
     setMessage({ type: '', text: '' });
   };
 
-  const handleAddNew = () => {
-    const newKey = prompt('Enter variable name:');
-    if (newKey && newKey.trim()) {
-      setEditing((prev) => ({ ...prev, [newKey.trim()]: '' }));
-    }
-  };
 
   const handleDelete = (key) => {
     if (window.confirm(`Are you sure you want to delete ${key}?`)) {
@@ -910,9 +904,6 @@ const ConfigManagerApp = () => {
       <div className="config-header">
         <h2>Environment Variables</h2>
         <div className="config-actions">
-          <button onClick={handleAddNew} className="btn btn-secondary">
-            + Add Variable
-          </button>
           <button onClick={handleReset} className="btn btn-secondary">
             Reset
           </button>

@@ -5,7 +5,6 @@ OUT_DIR: "/app/data/sentinel_downloads"
 DATA_SOURCE:
   local: "/app/data"
   remote: https://thredds.nci.org.au/thredds/catalog/
-  ssh_server: gadi.nci.org.au
 DEM_DATA_DIR: "/app/data/boundaries/dem/"
 ORBITS:
   POEORB: "/app/data/imageries/POEORB"

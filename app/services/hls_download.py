@@ -529,8 +529,8 @@ def download_collections(
     - Supports HLS collections via earthaccess: HLSS30, HLSL30, ECO_L2T_STARS (+ aliases HLS/ALL).
     - Supports Sentinel Toolkit-backed collections: S1, S2 (via `SentinelToolkitService` + `sentinel_toolkit_lib`).
     - Stores everything under one base directory: outdir_base
-      - HLS-derived products are stored under: outdir_base/hls/<YYYY>/
-      - Sentinel Toolkit-derived products are stored under: outdir_base/<s1|s2>/<YYYY>/
+      - HLS/ECO products are stored under: outdir_base/<hlss30|hlsl30|eco>/<YYYY>/
+      - Sentinel products are stored under: outdir_base/<s1|s2>/<YYYY>/
     """
     collections = _normalize_collections(collection)
     out_base = Path(outdir_base)
@@ -541,10 +541,24 @@ def download_collections(
     total_granules = 0
     total_files = 0
 
-    # We intentionally put HLSS30+HLSL30 under the same "hls" directory.
+    def _collection_dir_name(col: str) -> str:
+        c = str(col).upper()
+        if c == "HLSS30":
+            return "hlss30"
+        if c == "HLSL30":
+            return "hlsl30"
+        if c == "ECO_L2T_STARS":
+            return "eco"
+        if c == "S1":
+            return "s1"
+        if c == "S2":
+            return "s2"
+        return c.lower()
+
     for col in collections:
         if col in ("HLSS30", "HLSL30", "ECO_L2T_STARS"):
-            target_root = out_base / "hls"
+            # Store each collection under its own directory under sentinel_downloads
+            target_root = out_base / _collection_dir_name(col)
             tmp_dir = target_root / "_tmp"
             tmp_dir.mkdir(parents=True, exist_ok=True)
             res = download_hls(

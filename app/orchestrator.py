@@ -762,52 +762,58 @@ class PipelineOrchestrator:
             loguru_logger.info(f"Preprocessing config: year={year}, sensor={sensor}, workdir={workdir}")
                 
             # -----------------------------------------------------------------
-            # Stage HLS inputs:
-            # Step 1 stores HLS tiles under: <SENTINEL_DOWNLOADS_DIR>/hls/<YYYY>/*.tif (flat)
-            # The mosaicker expects inputs under: <workdir>/{S30,L30}/<YYYYDDD>/*.tif
+            # HLS inputs:
+            # Step 1 stores HLS tiles under: <SENTINEL_DOWNLOADS_DIR>/hls/<YYYY>/*.tif (flat).
+            # Step 2 reads directly from that canonical location (no staging into <workdir>/S30/<YYYYDDD>).
             # -----------------------------------------------------------------
-            try:
-                step1_job_id = config.get("step1_job_id") or config.get("STEP1_JOB_ID")
-                sentinel_base = None
-                if step1_job_id:
-                    try:
-                        step1_job = self.db_session.query(Job).filter(Job.id == int(step1_job_id)).first()
-                        if step1_job and step1_job.job_metadata:
-                            sentinel_base = step1_job.job_metadata.get("outdir_base")
-                    except Exception:
-                        sentinel_base = None
+            step1_job_id = config.get("step1_job_id") or config.get("STEP1_JOB_ID")
+            sentinel_base = None
+            results_by_collection = None
+            if step1_job_id:
+                try:
+                    step1_job = self.db_session.query(Job).filter(Job.id == int(step1_job_id)).first()
+                    if step1_job and step1_job.job_metadata:
+                        sentinel_base = step1_job.job_metadata.get("outdir_base")
+                        results_by_collection = step1_job.job_metadata.get("results_by_collection")
+                except Exception:
+                    sentinel_base = None
+                    results_by_collection = None
 
-                if not sentinel_base:
-                    sentinel_base = str(Path(settings.SENTINEL_DOWNLOADS_DIR))
+            if not sentinel_base:
+                sentinel_base = str(Path(settings.SENTINEL_DOWNLOADS_DIR))
 
-                # Normalize sentinel_base to an absolute, container-friendly path.
-                # UI/DB may contain "data/sentinel_downloads" while container expects "/app/data/sentinel_downloads".
-                sb = str(sentinel_base).strip()
-                if sb and not Path(sb).is_absolute():
-                    sb = str((Path("/app") / sb).resolve())
-                hls_year_dir = Path(sb) / "hls" / str(int(year))
-                from app.services.rs_mapper_lib.utils import stage_hls_tiles_from_downloads
+            # Normalize sentinel_base to an absolute, container-friendly path.
+            sb = str(sentinel_base).strip()
+            if sb and not Path(sb).is_absolute():
+                sb = str((Path("/app") / sb).resolve())
 
-                stage_res = stage_hls_tiles_from_downloads(workdir=str(workdir), hls_year_dir=hls_year_dir, logger=loguru_logger)
-                loguru_logger.info(f"HLS staging result: {stage_res}")
+            # HLS input roots: Step 1 stores under /sentinel_downloads/{hlss30,hlsl30,eco}/<year>/...
+            # Prefer exact outdirs from Step 1 job metadata; fall back to canonical defaults.
+            hls_input_dirs: List[str] = []
+            if isinstance(results_by_collection, dict):
+                for k, v in results_by_collection.items():
+                    if str(k).upper() in ("HLSS30", "HLSL30", "ECO_L2T_STARS") and isinstance(v, dict) and v.get("outdir"):
+                        hls_input_dirs.append(str(v.get("outdir")))
+            if not hls_input_dirs:
+                hls_input_dirs = [str(Path(sb) / "hlss30"), str(Path(sb) / "hlsl30"), str(Path(sb) / "eco")]
 
-                # If Step 2 is asked to run mosaicking (or anything downstream) but Step 1 didn't download HLS,
-                # fail early with a clear message. (S2 downloads live under <sentinel_base>/s2/... and are not
-                # consumed by rs_mapper_lib yet.)
-                requested_steps = config.get("steps") or steps
-                requested_steps = list(requested_steps) if isinstance(requested_steps, list) else [str(requested_steps)]
-                needs_hls = any(s in ("mosaic", "indices", "merge", "count_valid") for s in requested_steps)
-                if needs_hls:
-                    has_any_hls = bool(hls_year_dir.exists() and any(hls_year_dir.glob("HLS.*.tif")))
-                    if not has_any_hls:
-                        raise RuntimeError(
-                            f"Step 2 requires HLS inputs, but none were found under {hls_year_dir}. "
-                            f"Step 1 outputs are under {sb}. If you downloaded only S2 (/s2/...), "
-                            "select an HLS collection (HLSS30/HLSL30) for Step 1, or extend Step 2 to handle S2."
-                        )
-            except Exception as e:
-                # Non-fatal: allow pipeline to run even if staging fails; downstream may still work.
-                loguru_logger.warning(f"HLS staging skipped/failed: {e}")
+            # Pick a year dir to validate presence
+            hls_year_dirs = [Path(d) / str(int(year)) for d in hls_input_dirs]
+
+            # If Step 2 is asked to run mosaicking (or anything downstream) but Step 1 didn't download HLS,
+            # fail early with a clear message. (S2 downloads live under <sentinel_base>/s2/... and are not
+            # consumed by rs_mapper_lib yet.)
+            requested_steps = config.get("steps") or steps
+            requested_steps = list(requested_steps) if isinstance(requested_steps, list) else [str(requested_steps)]
+            needs_hls = any(s in ("mosaic", "indices", "merge", "count_valid") for s in requested_steps)
+            if needs_hls:
+                has_any_hls = any(d.exists() and any(d.glob("HLS.*.tif")) for d in hls_year_dirs)
+                if not has_any_hls:
+                    raise RuntimeError(
+                        f"Step 2 requires HLS inputs, but none were found under: {[str(d) for d in hls_year_dirs]}. "
+                        f"Step 1 outputs are under {sb}. If you downloaded only S2 (/s2/...), "
+                        "select an HLS collection (HLSS30/HLSL30) for Step 1, or extend Step 2 to handle S2."
+                    )
 
             # Library-style RS preprocessing (refactor of app/rs-mapper)
             from app.services.rs_mapper_lib import RSPreprocessor, RSPreprocessConfig
@@ -815,6 +821,7 @@ class PipelineOrchestrator:
             pre = RSPreprocessor(logger=loguru_logger)
             rs_cfg = RSPreprocessConfig(
                 workdir=str(workdir),
+                hls_input_dirs=hls_input_dirs,
                 year=int(year),
                 sensor=str(sensor),
                 frequency=int(frequency),
@@ -828,7 +835,18 @@ class PipelineOrchestrator:
 
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
-            job.job_metadata = {"steps_executed": steps, "year": year, "sensor": sensor, "outputs": outputs}
+            job.job_metadata = {
+                "steps_executed": steps,
+                "year": year,
+                "sensor": sensor,
+                "outputs": outputs,
+                "inputs": {
+                    "step1_job_id": int(step1_job_id) if step1_job_id else None,
+                    "sentinel_downloads_base": sb,
+                    "hls_input_dirs": hls_input_dirs,
+                    "hls_year_dirs": [str(d) for d in hls_year_dirs],
+                },
+            }
             loguru_logger.info(f"Completed RS preprocessing job {job.id}")
                 
             # Record Step 2 outputs under canonical mosaic_imageries folder
@@ -956,13 +974,19 @@ class PipelineOrchestrator:
     def _sanity_cleanup_after_success(self, *, context: Dict[str, Any], logger: Any) -> Dict[str, Any]:
         """
         Delete raw/intermediate data (Step 1/2/3) after a successful pipeline/publish.
-        This is best-effort and only deletes known directories under /app/data.
+        This is best-effort and deletes ONLY what we can attribute to the pipeline/jobs via DB artifacts.
+
+        Policy (safe defaults):
+        - Always delete intermediate artifacts from Step 2/3 when recorded (PipelineArtifact).
+        - Do NOT delete Step 1 downloads under /app/data/sentinel_downloads unless explicitly requested
+          via context["delete_downloads"]=True (downloads act as a shared cache).
         """
         import shutil
 
         base_dir = Path(settings.BALI_BASE_DIR)
         deleted: List[str] = []
         skipped: List[str] = []
+        missing: List[str] = []
 
         def _safe_rm(p: Path) -> None:
             try:
@@ -982,50 +1006,72 @@ class PipelineOrchestrator:
                 shutil.rmtree(rp, ignore_errors=True)
                 deleted.append(str(rp))
 
-        # Step 1 raw downloads
-        outdir_base = None
+        delete_downloads = bool(context.get("delete_downloads", False))
+        pipeline_id = context.get("pipeline_id")
         step1_job_id = context.get("step1_job_id")
-        if step1_job_id:
+        step2_job_id = context.get("step2_job_id")
+        step3_job_id = context.get("step3_job_id")
+
+        job_ids: List[int] = []
+        for v in (step1_job_id, step2_job_id, step3_job_id):
             try:
-                j = self.db_session.query(Job).filter(Job.id == int(step1_job_id)).first()
-                if j and j.job_metadata:
-                    outdir_base = j.job_metadata.get("outdir_base")
+                if v is not None:
+                    job_ids.append(int(v))
             except Exception:
-                outdir_base = None
-        outdir_base = str(outdir_base or settings.SENTINEL_DOWNLOADS_DIR)
-        if outdir_base and not Path(outdir_base).is_absolute():
-            outdir_base = str((Path("/app") / outdir_base).resolve())
-        _safe_rm(Path(outdir_base))
+                pass
 
-        # Step 2 staging + outputs
-        _safe_rm(base_dir / "S30")
-        _safe_rm(base_dir / "L30")
-        _safe_rm(base_dir / "mosaic_imageries")
-
-        # Step 3 intermediates (keep final results/inference + vectors)
-        results_dir = base_dir / "results"
-        if results_dir.exists():
-            # delete known intermediate dirs
-            for pat in ("*_infer_shards", "*_ts_12d_sg_shards", "id_slices_*", "s1_pixels_*_ds"):
-                for d in results_dir.glob(pat):
-                    if d.is_dir():
-                        _safe_rm(d)
-
-        # Optionally delete imagery_files records that point into deleted sentinel_downloads
+        # Prefer deleting recorded artifacts (PipelineArtifact).
         try:
-            from app.database import ImageryFile
+            from app.database import PipelineArtifact, ImageryFile
 
-            self.db_session.query(ImageryFile).filter(ImageryFile.path.like(f"{outdir_base}%")).delete(synchronize_session=False)
-            self.db_session.commit()
+            q = self.db_session.query(PipelineArtifact)
+            if pipeline_id is not None:
+                q = q.filter(PipelineArtifact.pipeline_id == int(pipeline_id))
+            elif job_ids:
+                q = q.filter(PipelineArtifact.job_id.in_(job_ids))
+
+            artifacts = q.all()
+            for a in artifacts:
+                p = Path(str(a.path))
+                # Skip downloads unless explicitly enabled
+                if (not delete_downloads) and str(p).startswith(str(Path(settings.SENTINEL_DOWNLOADS_DIR))):
+                    continue
+                if not p.exists():
+                    missing.append(str(p))
+                    continue
+                _safe_rm(p)
+
+            # If we deleted downloads, also delete ImageryFile rows whose paths are gone
+            if delete_downloads and job_ids:
+                try:
+                    rows = self.db_session.query(ImageryFile).filter(ImageryFile.job_id.in_(job_ids)).all()
+                    for r in rows:
+                        if r.path and (not Path(str(r.path)).exists()):
+                            self.db_session.delete(r)
+                    self.db_session.commit()
+                except Exception:
+                    self.db_session.rollback()
         except Exception:
             try:
                 self.db_session.rollback()
             except Exception:
                 pass
 
+        # Backward-compatible fallback cleanup for legacy intermediate dirs (only under /app/data)
+        # This helps if some steps still do not record all artifacts.
+        results_dir = base_dir / "results"
+        if results_dir.exists():
+            for pat in ("*_infer_shards", "*_ts_12d_sg_shards", "id_slices_*", "s1_pixels_*_ds"):
+                for d in results_dir.glob(pat):
+                    if d.is_dir():
+                        _safe_rm(d)
+
         if logger:
-            logger.info(f"Sanity cleanup deleted {len(deleted)} paths. skipped_outside_base={len(skipped)}")
-        return {"deleted": deleted, "skipped": skipped}
+            logger.info(
+                f"Sanity cleanup deleted {len(deleted)} paths. skipped_outside_base={len(skipped)} missing={len(missing)} "
+                f"delete_downloads={delete_downloads}"
+            )
+        return {"deleted": deleted, "skipped": skipped, "missing": missing, "delete_downloads": delete_downloads}
     
     def execute_full_pipeline(self, pipeline_config: Dict[str, Any]) -> PipelineExecution:
         """Execute a full pipeline with multiple steps"""

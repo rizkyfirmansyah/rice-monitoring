@@ -41,13 +41,11 @@ from .common import (
     get_landsat_datasets,
     get_landsat_prefix,
     get_server_status,
-    get_ssh_client,
     prune_data_sets,
     prune_landsat,
 )
 from .config.config import config
 from .parser.generated import AuscophubSafeFiledescription
-from app.services import config_store
 
 logger.add(
     "fetcher_{time:YYYY-MM-DD}.log",
@@ -59,15 +57,10 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 
 os.environ["CPL_ZIP_ENCODING"] = "UTF-8"
 
-global ON_NCI, GPT_EXE
+global GPT_EXE
 
 GPT_EXE = config["GPT_EXE"]
 assert Path(GPT_EXE).is_file(), "GPT installation is not valid"
-
-if "gadi" in os.uname().nodename or "raijin" in os.uname().nodename:
-    ON_NCI = True
-else:
-    ON_NCI = False
 
 MEMORY_INFO = psutil.disk_usage("/")
 AVAILABLE_MEMORY = MEMORY_INFO.free
@@ -95,25 +88,8 @@ def read_s1_metadata(filepath: str, **kwargs):
         fs = fsspec.filesystem("http")
     else:
         fs = fsspec.filesystem("file")
-        # If file is local, read directly. SSH fallback is opt-in (NCI/HPC only).
-        if not Path(str(filepath)).exists() and (not ON_NCI):
-            ssh_enabled = config_store.get_bool("SENTINEL_TOOLKIT_SSH_ENABLED", False)
-            if ssh_enabled:
-                ssh_server = config["DATA_SOURCE"].get("ssh_server")
-                if not ssh_server:
-                    raise RuntimeError("SENTINEL_TOOLKIT_SSH_ENABLED=1 but DATA_SOURCE.ssh_server is not set")
-                ssh_client = get_ssh_client(ssh_server, **kwargs)
-                sftp_client = ssh_client.open_sftp()
-                tmp_file = os.path.join(tempfile.gettempdir(), os.path.basename(filepath))
-                sftp_client.get(filepath, tmp_file)
-                sftp_client.close()
-                atexit.register(partial(delete_file, tmp_file))
-                filepath = tmp_file
-            else:
-                raise RuntimeError(
-                    f"S1 metadata file not found locally: {filepath}. "
-                    "SSH fallback is disabled. If you are on NCI/HPC, set SENTINEL_TOOLKIT_SSH_ENABLED=1."
-                )
+        if not Path(str(filepath)).exists():
+            raise RuntimeError(f"S1 metadata file not found locally: {filepath}")
 
     with fs.open(filepath, "rb") as fin:
         metadata = parser.parse(fin, AuscophubSafeFiledescription)
@@ -338,285 +314,113 @@ def get_data_collection(
     search_method: str = "dist",
     **kwargs,
 ) -> gpd.GeoDataFrame:
-    # Prefer remote Thredds catalog when not on NCI; fall back to local/SSH only if the
-    # specific month dataset URL is unreachable.
-    sftp_client = None
-    ssh_enabled = config_store.get_bool("SENTINEL_TOOLKIT_SSH_ENABLED", False)
-
-    if ON_NCI:
-        prefix = config["DATA_SOURCE"]["local"]
-    else:
-        prefix = config["DATA_SOURCE"]["remote"]
-
+    prefix = config["DATA_SOURCE"]["remote"]
     if bbox is None:
         logger.debug("bounding box cannot be None")
         raise ValueError("bounding box cannot be None")
 
-    # Build client path (remote or local) first, then validate reachability if remote.
     if collection == "s2":
         client = f"{prefix}/fj7/Copernicus/Sentinel-2/MSI/L2A/{yyyy}/{yyyy}-{mm:02d}"
     elif collection == "s1":
         client = f"{prefix}/fj7/Copernicus/Sentinel-1/C-SAR/GRD/{yyyy}/{yyyy}-{mm:02d}"
-    elif collection == "ls5":
-        if yyyy > 2010 or yyyy < 1989:
-            logger.debug("landsat5 is only available between 1989 and 2010")
-            raise ValueError("landsat5 is only available between 1989 and 2010")
+    elif collection in ("ls5", "ls7", "ls8"):
         client = f"{prefix}/xu18/{get_landsat_prefix(collection)}"
-    elif collection == "ls7":
-        if yyyy > 2018 or yyyy < 1999:
-            logger.debug("landsat7 is only available between 1999 and 2018")
-            raise ValueError("landsat7 is only available between 1999 and 2018")
-        client = f"{prefix}/xu18/{get_landsat_prefix(collection)}"
-    elif collection == "ls8":
-        if yyyy < 2013:
-            logger.debug("landsat8 is only available after 2013")
-            raise ValueError("landsat8 is only available after 2013")
-        client = f"{prefix}/xu18/{get_landsat_prefix(collection)}"
+    else:
+        raise ValueError(f"Unsupported collection: {collection}")
 
-    remote_client = client if is_remote_uri(client) else None
-    if (not ON_NCI) and remote_client:
-        # NOTE: The Thredds root `/thredds/catalog/` may return 404 even though child catalogs work.
-        # So we check the specific month URL (e.g. .../2025/2025-01) instead of just the prefix root.
-        if not get_server_status(remote_client):
-            # Remote not reachable → fall back to local path; SSH is opt-in.
-            prefix = config["DATA_SOURCE"]["local"]
-            if collection == "s2":
-                client = f"{prefix}/fj7/Copernicus/Sentinel-2/MSI/L2A/{yyyy}/{yyyy}-{mm:02d}"
-            elif collection == "s1":
-                client = f"{prefix}/fj7/Copernicus/Sentinel-1/C-SAR/GRD/{yyyy}/{yyyy}-{mm:02d}"
-            elif collection in ("ls5", "ls7", "ls8"):
-                client = f"{prefix}/xu18/{get_landsat_prefix(collection)}"
-
-            if ssh_enabled:
-                ssh_server = config["DATA_SOURCE"].get("ssh_server")
-                if ssh_server:
-                    ssh_client = get_ssh_client(ssh_server, **kwargs)
-                    sftp_client = ssh_client.open_sftp()
-                    atexit.register(sftp_client.close)
+    if not is_remote_uri(client):
+        raise RuntimeError(f"Remote-only mode requires a remote Thredds URL. Got: {client}")
 
     (xmin, ymin), (xmax, ymax) = bbox
     inputBounds = box(xmin, ymin, xmax, ymax)
 
-    dataset = []
-    tile_distance = []
-    count = 0
-    intersection = []
-    tileBounds = []
-    if ON_NCI:
-        catalog = os.listdir(client)
-        for i, item in enumerate(catalog, 0):
-            if pth.isdir(pth.join(client, item)):
-                bounds = get_bounds(item, collection)
-                dataBounds = box(bounds[0], bounds[2], bounds[1], bounds[3])
-                tileBounds.append(dataBounds)
-                if intersects(inputBounds, dataBounds):
-                    intersection.append(i)
-
-                if collection in ["s1", "s2"]:
-                    eucl_dist = get_distance(bounds, [xmin, xmax, ymin, ymax])
-                    tile_distance.append(eucl_dist)
-                elif collection in ["ls5", "ls7", "ls8"]:
-                    flag = check_intersection(
-                        (xmin, ymin, xmax, ymax), bounds[2], bounds[3]
-                    )
-                    if flag:
-                        count += 1
-                        dataset += prune_landsat(
-                            glob(pth.join(client, item, "*.nc")),
-                            [xmin, ymin, xmax, ymax],
-                            yyyy,
-                        )
-    else:
-        if is_remote_uri(client):
-            try:
-                catalog = TDSCatalog(f"{client}/catalog.xml")
-                for i, item in enumerate(catalog.catalog_refs, 0):
-                    if isinstance(catalog.catalog_refs[i], CatalogRef):
-                        if collection in ["s2", "s1"]:
-                            bounds = get_bounds(item, collection)
-                            dataBounds = box(bounds[0], bounds[2], bounds[1], bounds[3])
-                            tileBounds.append(dataBounds)
-                            if intersects(inputBounds, dataBounds):
-                                intersection.append(i)
-
-                            eucl_dist = get_distance(bounds, [xmin, xmax, ymin, ymax])
-                            tile_distance.append(eucl_dist)
-                        elif collection in ["ls5", "ls7", "ls8"]:
-                            bounds_first = item.name
-                            sub_cat = map(lambda s: s.name, item.follow().catalog_refs)
-                            for bounds_second in sub_cat:
-                                flag = check_intersection(
-                                    (xmin, ymin, xmax, ymax),
-                                    int(bounds_first),
-                                    int(bounds_second),
-                                )
-                                if flag:
-                                    count += 1
-                                    datalist = get_landsat_datasets(item.href, yyyy, mm)
-                                    dataset += prune_landsat(
-                                        datalist, [xmin, ymin, xmax, ymax]
-                                    )
-            except Exception as e:
-                pass
-        else:
-            # Local filesystem (preferred if user mounted datasets) OR SSH (opt-in)
-            if Path(str(client)).exists():
-                catalog = os.listdir(client)
-                for i, item in enumerate(catalog, 0):
-                    if pth.isdir(pth.join(client, item)):
-                        bounds = get_bounds(item, collection)
-                        dataBounds = box(bounds[0], bounds[2], bounds[1], bounds[3])
-                        tileBounds.append(dataBounds)
-                        if intersects(inputBounds, dataBounds):
-                            intersection.append(i)
-                        if collection in ["s1", "s2"]:
-                            eucl_dist = get_distance(bounds, [xmin, xmax, ymin, ymax])
-                            tile_distance.append(eucl_dist)
-                        elif collection in ["ls5", "ls7", "ls8"]:
-                            flag = check_intersection((xmin, ymin, xmax, ymax), bounds[2], bounds[3])
-                            if flag:
-                                count += 1
-                                dataset += prune_landsat(
-                                    glob(pth.join(client, item, "*.nc")),
-                                    [xmin, ymin, xmax, ymax],
-                                    yyyy,
-                                )
-            elif sftp_client is not None:
-                catalog = sftp_client.listdir(client)
-                for i, item in enumerate(catalog, 0):
-                    if stat.S_ISDIR(sftp_client.lstat(pth.join(client, item)).st_mode):
-                        bounds = get_bounds(item, collection)
-                        dataBounds = box(bounds[0], bounds[2], bounds[1], bounds[3])
-                        tileBounds.append(dataBounds)
-                    if intersects(inputBounds, dataBounds):
-                        intersection.append(i)
-
-                    if collection in ["s1", "s2"]:
-                        eucl_dist = get_distance(bounds, [xmin, xmax, ymin, ymax])
-                        tile_distance.append(eucl_dist)
-                    elif collection in ["ls5", "ls7", "ls8"]:
-                        flag = check_intersection(
-                            (xmin, ymin, xmax, ymax), bounds[2], bounds[3]
-                        )
-                        if flag:
-                            count += 1
-                            dataset += prune_landsat(
-                                glob(pth.join(client, item, "*.nc")),
-                                [xmin, ymin, xmax, ymax],
-                                yyyy,
-                            )
-            else:
-                raise RuntimeError(
-                    f"Remote data source not reachable and local dataset path not found: {client}. "
-                    "SSH fallback is disabled. If you are on NCI/HPC, set SENTINEL_TOOLKIT_SSH_ENABLED=1."
-                )
+    # Read month catalog
+    catalog = TDSCatalog(f"{client}/catalog.xml")
+    tile_distance: List[float] = []
+    intersection: List[int] = []
+    tileBounds: List[Any] = []
+    for i, item in enumerate(catalog.catalog_refs, 0):
+        if not isinstance(catalog.catalog_refs[i], CatalogRef):
+            continue
+        bounds = get_bounds(item, collection)
+        dataBounds = box(bounds[0], bounds[2], bounds[1], bounds[3])
+        tileBounds.append(dataBounds)
+        if intersects(inputBounds, dataBounds):
+            intersection.append(i)
+        eucl_dist = get_distance(bounds, [xmin, xmax, ymin, ymax])
+        tile_distance.append(eucl_dist)
 
     if collection in ["s2", "s1"]:
         if search_method == "dist":
-            tile_idx = [np.argmin(tile_distance)]
-            tile_bounds = [tileBounds[tile_idx]]
+            tile_idx = [int(np.argmin(tile_distance))] if tile_distance else []
+            tile_bounds = [tileBounds[tile_idx[0]]] if tile_idx else []
         elif search_method == "intersect":
-            tile_idx = intersection
+            tile_idx = list(intersection)
             tile_bounds = list(map(lambda s: tileBounds[s], tile_idx))
-
-        datasets = {}
-        filePaths = {}
-        if ON_NCI:
-            for i, idx in enumerate(tile_idx):
-                datasets[tile_bounds[i]] = prune_data_sets(
-                    os.listdir(pth.join(client, catalog[idx]))
-                )
-                filePaths[tile_bounds[i]] = datasets[tile_bounds[i]]
         else:
-            if is_remote_uri(client):
-                try:
-                    for i, idx in enumerate(tile_idx):
-                        sub_catalog = catalog.catalog_refs[idx].follow()
-                        datasets[tile_bounds[i]] = prune_data_sets(sub_catalog.datasets)
-                        fileUrls = []
-                        for j, item in enumerate(sub_catalog.datasets):
-                            if item in datasets[tile_bounds[i]]:
-                                urls = sub_catalog.datasets[j].access_urls
-                                remoteFileUrl = urls.get(
-                                    "HTTPServer", urls.get("HTTPServer".lower())
-                                )
-                                if remoteFileUrl is not None:
-                                    fileUrls.append(remoteFileUrl)
-                        filePaths[tile_bounds[i]] = fileUrls
+            raise ValueError(f"Unsupported search_method: {search_method}")
 
-                except Exception as e:
-                    logger.debug("Error encountered")
-                    logging.error("Error encountered", exc_info=e)
-                    raise e
-            else:
-                # assuming ssh access is available
-                for i, idx in enumerate(tile_idx):
-                    sub_catalog = pth.join(client, catalog[idx])
-                    datasets[tile_bounds[i]] = prune_data_sets(
-                        sftp_client.listdir(sub_catalog)
-                    )
-                    fileUrls = []
-                    for j, item in enumerate(sftp_client.listdir(sub_catalog)):
-                        if item in datasets[tile_bounds[i]]:
-                            fileUrls.append(pth.join(client, item))
-                    filePaths[tile_bounds[i]] = fileUrls
+        datasets: dict = {}
+        filePaths: dict = {}
+        for i, idx in enumerate(tile_idx):
+            sub_catalog = catalog.catalog_refs[idx].follow()
+            datasets[tile_bounds[i]] = prune_data_sets(sub_catalog.datasets)
+            fileUrls: List[str] = []
+            for j, item in enumerate(sub_catalog.datasets):
+                if item in datasets[tile_bounds[i]]:
+                    urls = sub_catalog.datasets[j].access_urls
+                    remoteFileUrl = urls.get("HTTPServer", urls.get("HTTPServer".lower()))
+                    if remoteFileUrl is not None:
+                        fileUrls.append(remoteFileUrl)
+            filePaths[tile_bounds[i]] = fileUrls
 
-    if len(datasets) > 0:
-        timestamps = {}
+        if len(datasets) == 0:
+            return
+
+        timestamps = {item: get_date_time(datasets[item], collection=collection) for item in datasets}
+
+        timestamp_list: List[Any] = []
+        for item in timestamps:
+            timestamp_list += timestamps[item]
+
+        dataset_list: List[str] = []
         for item in datasets:
-            timestamps[item] = get_date_time(datasets[item], collection=collection)
-    else:
-        return
+            dataset_list += datasets[item]
 
-    # build data frame
-    timestamp_list = []
-    for item in timestamps:
-        timestamp_list += timestamps[item]
+        geom_list: List[Any] = []
+        for item in datasets:
+            geom_list += [item] * len(datasets[item])
 
-    dataset_list = []
-    for item in datasets:
-        dataset_list += datasets[item]
+        filePath_list: List[str] = []
+        for item in filePaths:
+            filePath_list += filePaths[item]
 
-    geom_list = []
-    for item in datasets:
-        geom_list += [item] * len(datasets[item])
+        df = {"date": timestamp_list, "filename": dataset_list, "fullPath": filePath_list, "geometry": geom_list}
 
-    filePath_list = []
-    for item in filePaths:
-        filePath_list += filePaths[item]
-
-    df = {
-        "date": timestamp_list,
-        "filename": dataset_list,
-        "fullPath": filePath_list,
-        "geometry": geom_list,
-    }
-
-    if collection == "s1":
-        metadataFiles, _ = get_s1_metadata(filePath_list)
-        tileOutlines = list(
-            map(
-                lambda meta: get_s1_footprint(meta),
-                map(lambda s: read_s1_metadata(s, **kwargs), metadataFiles),
+        if collection == "s1":
+            metadataFiles, _ = get_s1_metadata(filePath_list)
+            tileOutlines = list(
+                map(
+                    lambda meta: get_s1_footprint(meta),
+                    map(lambda s: read_s1_metadata(s, **kwargs), metadataFiles),
+                )
             )
-        )
-        tileDirection = list(
-            map(
-                lambda s: read_s1_metadata(s, **kwargs).pass_value.direction.strip(),
-                metadataFiles,
+            tileDirection = list(
+                map(
+                    lambda s: read_s1_metadata(s, **kwargs).pass_value.direction.strip(),
+                    metadataFiles,
+                )
             )
-        )
-        pruned_index, overlap_area = prune_s1files_with_footprint(
-            tileOutlines, inputBounds
-        )
+            pruned_index, overlap_area = prune_s1files_with_footprint(tileOutlines, inputBounds)
+            df["geometry"] = tileOutlines
+            df["direction"] = tileDirection
+            df["metadata"] = metadataFiles
 
-        df["geometry"] = tileOutlines
-        df["direction"] = tileDirection
-        df["metadata"] = metadataFiles
+        gdf = gpd.GeoDataFrame.from_dict(df, crs=CRS.from_epsg(4326), geometry="geometry")
+        if collection == "s1":
+            gdf = gdf.iloc[pruned_index]
+            gdf["overlap"] = overlap_area
+        gdf = gdf.sort_values(by="date").reset_index(drop=True)
+        return gdf
 
-    gdf = gpd.GeoDataFrame.from_dict(df, crs=CRS.from_epsg(4326), geometry="geometry")
-    if collection == "s1":
-        gdf = gdf.iloc[pruned_index]
-        gdf["overlap"] = overlap_area
-    gdf = gdf.sort_values(by="date").reset_index(drop=True)
-    return gdf
+    raise ValueError(f"Unsupported collection: {collection}")

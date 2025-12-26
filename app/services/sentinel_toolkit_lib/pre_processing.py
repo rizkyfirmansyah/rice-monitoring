@@ -17,15 +17,10 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 
 os.environ["CPL_ZIP_ENCODING"] = "UTF-8"
 
-global ON_NCI, GPT_EXE
+global GPT_EXE
 
 GPT_EXE = config["GPT_EXE"]
 assert Path(GPT_EXE).is_file(), "GPT installation is not valid"
-
-if "gadi" in os.uname().nodename or "raijin" in os.uname().nodename:
-    ON_NCI = True
-else:
-    ON_NCI = False
 
 
 def process_with_snap(input_file: str, out_file: str, **kwargs) -> int:
@@ -47,27 +42,22 @@ def process_with_snap(input_file: str, out_file: str, **kwargs) -> int:
         out.write(WORKFLOW)
 
     try:
-        if not ON_NCI:
-            proc = subp.Popen(
-                shlex.split(f"""{GPT_EXE} {out_tmp_file}"""),
-                stderr=subp.PIPE,
-                stdout=subp.PIPE,
-            )
-            while proc.poll() is None:
-                out = proc.stdout.readline()
-                err = proc.stderr.readline()
-                logging.info(out.decode())
-                logging.error(err.decode())
-            assert proc.returncode == 0, "Processing failed"
+        proc = subp.Popen(
+            shlex.split(f"""{GPT_EXE} {out_tmp_file}"""),
+            stderr=subp.PIPE,
+            stdout=subp.PIPE,
+        )
+        while proc.poll() is None:
+            out = proc.stdout.readline()
+            err = proc.stderr.readline()
+            logging.info(out.decode())
+            logging.error(err.decode())
+        assert proc.returncode == 0, "Processing failed"
 
-            if Path(out_file).exists():
-                error, _ = validate(out_file)
-                if error:
-                    convert_to_COG(out_file)
-        else:
-            raise NotImplementedError(
-                "SNAP based processing is not supported in NCI yet"
-            )
+        if Path(out_file).exists():
+            error, _ = validate(out_file)
+            if error:
+                convert_to_COG(out_file)
     except Exception as e:
         outdir = str(Path(out_file).parent)
         xmlFilePath = os.path.basename(out_file).replace(".tif", ".xml")

@@ -1,4 +1,3 @@
-import atexit
 import logging
 import os
 import os.path as pth
@@ -11,14 +10,12 @@ import urllib
 import urllib.parse
 import uuid
 from datetime import datetime
-from functools import partial
 from pathlib import Path
 from typing import List, Tuple
 
 import fsspec
 import netCDF4 as nc
 import numpy as np
-import paramiko
 import requests
 import shapely
 from fsspec.generic import GenericFileSystem
@@ -29,16 +26,11 @@ from siphon.catalog import CatalogRef, TDSCatalog
 
 from .config.config import config
 
-global ON_NCI, GPT_EXE
+global GPT_EXE
 
 GPT_EXE = config["GPT_EXE"]
 
 assert Path(GPT_EXE).is_file(), "GPT installation is not valid"
-
-if "gadi" in os.uname().nodename or "raijin" in os.uname().nodename:
-    ON_NCI = True
-else:
-    ON_NCI = False
 
 
 def delete_file(filename: str):
@@ -54,29 +46,6 @@ def get_server_status(server_path: str) -> bool:
         return int(rc.status_code) < 400
     except Exception as e:
         return False
-
-
-def close_ssh_client(ssh_client: paramiko.SSHClient):
-    try:
-        ssh_client.get_transport()
-        ssh_client.close()
-    except Exception as e:
-        pass
-
-
-def get_ssh_client(server_path: str, **kwargs) -> paramiko.SSHClient:
-    try:
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        client.connect(
-            server_path,
-            username=kwargs.get("username"),
-            key_filename=kwargs.get("key_filename"),
-        )
-        atexit.register(partial(close_ssh_client, client))
-        return client
-    except Exception as e:
-        raise RuntimeError(f"Unable to access ssh server: {server_path} ({e})")
 
 
 def get_landsat_prefix(collection: str) -> str:
@@ -172,11 +141,14 @@ def check_intersection(bbox: List[float], y1: float, y2: float) -> bool:
 
 
 def get_tile_bounds(file_url: str) -> Geometry:
-    if ON_NCI:
-        prefix = config["DATA_SOURCE"]["local"]
-    else:
-        # prefix = "http://dapds00.nci.org.au/thredds/dodsC"
-        prefix = config["DATA_SOURCE"]["remote"]
+    # Remote-only: derive OPeNDAP base from the Thredds catalog base.
+    # Example:
+    #   https://thredds.nci.org.au/thredds/catalog/  -> https://thredds.nci.org.au/thredds/dodsC/
+    prefix = str(config["DATA_SOURCE"]["remote"])
+    if "/thredds/catalog" in prefix:
+        prefix = prefix.replace("/thredds/catalog", "/thredds/dodsC")
+    if not prefix.endswith("/"):
+        prefix = prefix + "/"
 
     with nc.Dataset(pth.join(prefix, file_url)) as file_handle:
         geo_bounds = file_handle.getncattr("geospatial_bounds")
@@ -192,11 +164,9 @@ def get_date_time(filelist: List[str], collection: str = None) -> List[str]:
             elif collection == "s1":
                 dt_str = pth.basename(item).split(".")[0].split("_")[5]
             elif collection in ["ls5", "ls7", "ls8"]:
-                if ON_NCI:
-                    prefix = config["DATA_SOURCE"]["local"]
-                else:
-                    # prefix = "http://dapds00.nci.org.au/thredds/dodsC"
-                    prefix = config["DATA_SOURCE"]["remote"]
+                prefix = str(config["DATA_SOURCE"]["remote"])
+                if "/thredds/catalog" in prefix:
+                    prefix = prefix.replace("/thredds/catalog", "/thredds/dodsC")
                 with nc.Dataset(pth.join(prefix, item)) as inpfile:
                     dt_str = nc.num2date(
                         inpfile.variables["time"][:],
@@ -228,20 +198,6 @@ def get_file_server(thredds_base: str) -> str:
     """
     out = re.sub("catalog\\/catalogs", "fileServer", thredds_base)
     return out
-
-
-def fetch_files_ssh(
-    ssh_client: paramiko.SSHClient, remotepath: List[str], localpath: List[str]
-) -> bool:
-    try:
-        sftp = ssh_client.open_sftp()
-        for fin, fout in zip(remotepath, localpath):
-            sftp.get(fin, fout)
-        sftp.close()
-        return True
-    except Exception as e:
-        logging.debug("Unable to fetch file over sftp")
-        return False
 
 
 def fetch_file(filepath: str, filename: str, **kwargs) -> bool:

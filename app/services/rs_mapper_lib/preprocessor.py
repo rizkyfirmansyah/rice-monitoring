@@ -13,6 +13,11 @@ from .utils import ensure_opencl_disabled_if_needed, normalize_workdir
 @dataclass(frozen=True)
 class RSPreprocessConfig:
     workdir: str = "/app/data"
+    # Where Step-1 HLS/ECO tiles are stored (flat layout), one or more roots:
+    #   <dir>/<YYYY>/HLS.<S30|L30>....<band>.tif
+    # If provided, mosaicking reads from these locations and does NOT require staging
+    # <workdir>/<S30|L30>/<YYYYDDD>/ directories.
+    hls_input_dirs: Optional[List[str]] = None
     year: int = 2024
     sensor: str = "sentinel30"
     frequency: int = 30
@@ -49,7 +54,11 @@ class RSPreprocessor:
             # when HLS provides them; missing inputs are handled as no-ops.
             out_mosaic: Dict[str, Any] = {}
             for sensor_code in ("S30", "L30"):
-                mcfg = MosaicConfig(sensor=sensor_code, workdir=workdir)
+                mcfg = MosaicConfig(
+                    sensor=sensor_code,
+                    workdir=workdir,
+                    input_hls_dirs=list(cfg.hls_input_dirs or []),
+                )
                 out_mosaic[sensor_code] = self.mosaicer.mosaic_year(sensor=sensor_code, year=int(cfg.year), cfg=mcfg)
             result["outputs"]["mosaic"] = out_mosaic
 

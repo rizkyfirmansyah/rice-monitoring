@@ -28,19 +28,17 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 
 os.environ["CPL_ZIP_ENCODING"] = "UTF-8"
 
-global ON_NCI, has_geostack, Band_Name_Maps, Band_Resolution, GPT_EXE
+global has_geostack, Band_Name_Maps, Band_Resolution, GPT_EXE
 global BAND_INDICES
 has_geostack = False
+
+# Remote-only mode: legacy NCI/HPC branching is disabled.
+ON_NCI = False
 
 BAND_INDICES = ["VSPI", "NDVI", "NDSI", "NBR", "NDWI", "BUI", "MNDWI", "RFDI"]
 
 GPT_EXE = config["GPT_EXE"]
 assert Path(GPT_EXE).is_file(), "GPT installation is not valid"
-
-if "gadi" in os.uname().nodename or "raijin" in os.uname().nodename:
-    ON_NCI = True
-else:
-    ON_NCI = False
 
 try:
     import geostack  # noqa: F401

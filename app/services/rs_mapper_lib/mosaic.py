@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -36,6 +36,11 @@ def _qa_path_for(band_path: str) -> str:
 class MosaicConfig:
     sensor: str  # "S30" or "L30"
     workdir: str = "/app/data"
+    # Optional: read Step-1 HLS/ECO tiles directly from the canonical downloads directories:
+    #   <dir>/<YYYY>/HLS.<S30|L30>.<tile>.<YYYYDDD...>.v2.0.<band>.tif
+    # If empty, mosaics are generated from staged layout under workdir:
+    #   <workdir>/<S30|L30>/<YYYYDDD>/*.tif
+    input_hls_dirs: List[str] = field(default_factory=list)
     outdir_root: str = ""  # default: <workdir>/<sensor>
     dst_epsg: int = 32750
     dst_res: float = 30.0
@@ -61,8 +66,23 @@ class HLSMosaicer:
         dst_crs = CRS.from_epsg(int(cfg.dst_epsg))
         dst_res = (float(cfg.dst_res), float(cfg.dst_res))
 
-        # Input tiles live at: <workdir>/<S30|L30>/<YYYYDDD>/*.tif
-        targets = list(Path(workdir, sensor, date_doy).glob(f"*{band}*.tif"))
+        # Input tiles:
+        # - staged layout: <workdir>/<S30|L30>/<YYYYDDD>/*.tif
+        # - canonical Step-1 download layout: <input_hls_dir>/<YYYY>/*.tif (flat)
+        targets: List[Path] = []
+        staged_dir = Path(workdir, sensor, date_doy)
+        if staged_dir.exists():
+            targets = list(staged_dir.glob(f"*{band}*.tif"))
+        else:
+            dirs = list(cfg.input_hls_dirs or [])
+            if dirs:
+                year = int(str(date_doy)[:4])
+                pattern = f"HLS.{sensor}.*.{date_doy}*.{band}.tif"
+                # Search across all provided roots
+                for root in dirs:
+                    year_dir = Path(str(root)) / str(year)
+                    if year_dir.exists():
+                        targets.extend(list(year_dir.glob(pattern)))
         if not targets:
             return None
 
@@ -216,16 +236,40 @@ class HLSMosaicer:
 
         cfg = cfg or MosaicConfig(sensor=sensor_code)
         workdir = normalize_workdir(cfg.workdir)
-        root = Path(workdir) / sensor_code
-        date_dirs = iter_date_doy_dirs(root, int(year))
+        # Prefer reading from canonical Step-1 downloads when configured.
+        date_doys: List[str] = []
+        dirs = list((cfg.input_hls_dirs or []) if cfg is not None else [])
+        if dirs:
+            toks: Set[str] = set()
+            for root in dirs:
+                year_dir = Path(str(root)) / str(int(year))
+                if not year_dir.exists():
+                    continue
+                for p in year_dir.glob(f"HLS.{sensor_code}.*.tif"):
+                    parts = p.name.split(".")
+                    for part in parts:
+                        if len(part) >= 7 and part[:7].isdigit():
+                            toks.add(part[:7])
+                            break
+            date_doys = sorted(toks)
+        else:
+            root = Path(workdir) / sensor_code
+            date_dirs = iter_date_doy_dirs(root, int(year))
+            date_doys = [d.name for d in date_dirs]
 
         written = 0
-        for d in date_dirs:
+        for dd in date_doys:
             for b in bands:
-                out = self.mosaic_band_date(band=b, date_doy=d.name, cfg=cfg)
+                out = self.mosaic_band_date(band=b, date_doy=dd, cfg=cfg)
                 if out:
                     written += 1
-        return {"sensor": sensor_code, "year": int(year), "date_dirs": len(date_dirs), "written": written}
+        return {
+            "sensor": sensor_code,
+            "year": int(year),
+            "date_dirs": len(date_doys),
+            "written": written,
+            "input_hls_dirs": list(cfg.input_hls_dirs or []),
+        }
 
 
 
