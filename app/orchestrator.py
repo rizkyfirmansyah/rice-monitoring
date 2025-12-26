@@ -741,6 +741,7 @@ class PipelineOrchestrator:
             workdir = config.get("workdir", str(Path(settings.BALI_BASE_DIR)))
             frequency = config.get("frequency", 30)
             overlap = config.get("overlap", False)
+            # Allow single index ("NDVI") or multiple (["NDVI","LSWI"]) for downstream merge/count_valid.
             index = config.get("index", "NDVI")
 
             # Normalize workdir: UI often sends "data" (relative), but inside the container
@@ -826,7 +827,7 @@ class PipelineOrchestrator:
                 sensor=str(sensor),
                 frequency=int(frequency),
                 overlap=bool(overlap),
-                index=str(index),
+                index=index,
                 outdir=str(config.get("outdir", "mosaic_imageries")),
                 steps=list(steps) if isinstance(steps, list) else None,
             )

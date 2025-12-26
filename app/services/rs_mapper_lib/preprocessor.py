@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from .indices import IndicesConfig, IndicesService
 from .mosaic import HLSMosaicer, MosaicConfig
@@ -22,7 +22,9 @@ class RSPreprocessConfig:
     sensor: str = "sentinel30"
     frequency: int = 30
     overlap: bool = False
-    index: str = "NDVI"
+    # Which index(es) to merge/count-valid for.
+    # Note: the "indices" step computes both NDVI and LSWI already; this controls downstream merge/count_valid.
+    index: Union[str, Sequence[str]] = "NDVI"
     outdir: str = "mosaic_imageries"
     steps: Optional[List[str]] = None  # ["mosaic","indices","merge","count_valid"]
 
@@ -70,13 +72,61 @@ class RSPreprocessor:
             out["lswi"] = self.indices.compute_lswi(cfg=icfg)
             result["outputs"]["indices"] = out
 
+        # Normalize index list for downstream operations
+        if isinstance(cfg.index, (list, tuple, set)):
+            index_list = [str(x).strip().upper() for x in cfg.index if str(x).strip()]
+        else:
+            index_list = [str(cfg.index).strip().upper()] if str(cfg.index).strip() else []
+        if not index_list:
+            index_list = ["NDVI", "LSWI"]
+
         if "merge" in steps:
-            mcfg2 = MergeConfig(workdir=workdir, year=int(cfg.year), frequency=int(cfg.frequency), overlap=bool(cfg.overlap), outdir=str(cfg.outdir), index=str(cfg.index))
-            result["outputs"]["merge"] = self.merger.merge_year(cfg=mcfg2)
+            if len(index_list) == 1:
+                mcfg2 = MergeConfig(
+                    workdir=workdir,
+                    year=int(cfg.year),
+                    frequency=int(cfg.frequency),
+                    overlap=bool(cfg.overlap),
+                    outdir=str(cfg.outdir),
+                    index=str(index_list[0]),
+                )
+                result["outputs"]["merge"] = self.merger.merge_year(cfg=mcfg2)
+            else:
+                out_merge: Dict[str, Any] = {}
+                for idx in index_list:
+                    mcfg2 = MergeConfig(
+                        workdir=workdir,
+                        year=int(cfg.year),
+                        frequency=int(cfg.frequency),
+                        overlap=bool(cfg.overlap),
+                        outdir=str(cfg.outdir),
+                        index=str(idx),
+                    )
+                    out_merge[str(idx)] = self.merger.merge_year(cfg=mcfg2)
+                result["outputs"]["merge"] = out_merge
 
         if "count_valid" in steps:
-            ccfg = CountValidConfig(workdir=workdir, year=int(cfg.year), frequency=int(cfg.frequency), overlap=bool(cfg.overlap), index=str(cfg.index))
-            result["outputs"]["count_valid"] = self.counter.run(cfg=ccfg)
+            if len(index_list) == 1:
+                ccfg = CountValidConfig(
+                    workdir=workdir,
+                    year=int(cfg.year),
+                    frequency=int(cfg.frequency),
+                    overlap=bool(cfg.overlap),
+                    index=str(index_list[0]),
+                )
+                result["outputs"]["count_valid"] = self.counter.run(cfg=ccfg)
+            else:
+                out_cv: Dict[str, Any] = {}
+                for idx in index_list:
+                    ccfg = CountValidConfig(
+                        workdir=workdir,
+                        year=int(cfg.year),
+                        frequency=int(cfg.frequency),
+                        overlap=bool(cfg.overlap),
+                        index=str(idx),
+                    )
+                    out_cv[str(idx)] = self.counter.run(cfg=ccfg)
+                result["outputs"]["count_valid"] = out_cv
 
         return result
 

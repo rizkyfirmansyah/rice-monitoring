@@ -37,12 +37,12 @@
 }
 
 .btn-primary {
-  background: #667eea;
+  background: rgb(59 130 246);
   color: white;
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: #5568d3;
+  background: rgb(59 130 246);
 }
 
 .btn-primary:disabled {
@@ -111,7 +111,7 @@
 
 .spinner {
   border: 4px solid #f3f3f3;
-  border-top: 4px solid #667eea;
+  border-top: 4px solid rgb(59 130 246);
   border-radius: 50%;
   width: 40px;
   height: 40px;
@@ -158,7 +158,7 @@
   align-items: center;
   margin-bottom: 1rem;
   padding-bottom: 0.75rem;
-  border-bottom: 2px solid #667eea;
+  border-bottom: 2px solid rgb(59 130 246);
 }
 
 .nav-header h3 {
@@ -174,7 +174,7 @@
   border: none;
   font-size: 1.5rem;
   cursor: pointer;
-  color: #667eea;
+  color: rgb(59 130 246);
   padding: 0.25rem 0.5rem;
 }
 
@@ -202,18 +202,18 @@
 }
 
 .nav-item:hover {
-  background: #667eea;
+  background: rgb(59 130 246);
   color: white;
-  border-color: #667eea;
+  border-color: rgb(59 130 246);
   transform: translateX(4px);
 }
 
 .nav-item.active {
-  background: #667eea;
+  background: rgb(59 130 246);
   color: white;
-  border-color: #667eea;
+  border-color: rgb(59 130 246);
   font-weight: 600;
-  box-shadow: 0 2px 4px rgba(102, 126, 234, 0.3);
+  box-shadow: 0 2px 4px rgba(59, 130, 246, 0.3);
 }
 
 .nav-item-name {
@@ -252,7 +252,7 @@
 
 .group-title {
   font-size: 1.2rem;
-  color: #667eea;
+  color: rgb(59 130 246);
   margin-bottom: 1rem;
   padding-bottom: 0.5rem;
   border-bottom: 2px solid #e0e0e0;
@@ -262,7 +262,7 @@
 }
 
 .pipeline-group .group-title {
-  color: #2c5282;
+  color: rgb(59 130 246);
 }
 
 .pipeline-panel {
@@ -360,7 +360,7 @@
 }
 
 .select__multi-value {
-  background-color: #667eea !important;
+  background-color: rgb(59 130 246) !important;
   border-radius: 4px !important;
 }
 
@@ -407,7 +407,7 @@
 }
 
 .select__option--is-selected {
-  background-color: #667eea !important;
+  background-color: rgb(59 130 246) !important;
   color: white !important;
 }
 
@@ -638,8 +638,8 @@
 }
 
 .pipeline-step.current-step {
-  border-color: #667eea;
-  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+  border-color: rgb(59 130 246);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
   background: #f0f4ff;
 }
 
@@ -656,7 +656,7 @@
   justify-content: center;
   width: 32px;
   height: 32px;
-  background: #667eea;
+  background: rgb(59 130 246);
   color: white;
   border-radius: 50%;
   font-size: 0.9rem;
@@ -665,8 +665,8 @@
 }
 
 .pipeline-step.current-step .pipeline-step-number {
-  background: #5568d3;
-  box-shadow: 0 2px 4px rgba(102, 126, 234, 0.3);
+  background: rgb(59 130 246);
+  box-shadow: 0 2px 4px rgba(59, 130, 246, 0.3);
 }
 
 .pipeline-step-name {
@@ -905,7 +905,7 @@
 .pipeline-output-details {
   padding: 0.5rem;
   background: #f8f9fa;
-  border-left: 3px solid #667eea;
+  border-left: 3px solid rgb(59 130 246);
   border-radius: 4px;
   margin-top: 0.5rem;
 }
@@ -925,7 +925,7 @@
 
 .pipeline-output-path:hover {
   background: #f0f0f0;
-  border-color: #667eea;
+  border-color: rgb(59 130 246);
 }
 
 .pipeline-output-delete-btn {
@@ -1118,8 +1118,8 @@
 }
 
 .variable-item:hover {
-  border-color: #667eea;
-  box-shadow: 0 2px 4px rgba(102, 126, 234, 0.1);
+  border-color: rgb(59 130 246);
+  box-shadow: 0 2px 4px rgba(59, 130, 246, 0.1);
 }
 
 .variable-header {
@@ -1164,8 +1164,8 @@
 
 .variable-input:focus {
   outline: none;
-  border-color: #667eea;
-  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+  border-color: rgb(59 130 246);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
 }
 
 .variable-type {
@@ -1184,7 +1184,7 @@
   width: 50px;
   height: 50px;
   border-radius: 50%;
-  background: #667eea;
+  background: rgb(59 130 246);
   color: white;
   border: none;
   font-size: 1.5rem;
@@ -1205,7 +1205,7 @@
 }
 
 .back-to-top:hover {
-  background: #5568d3;
+  background: rgb(59 130 246);
   transform: translateY(-4px);
   box-shadow: 0 6px 12px rgba(0, 0, 0, 0.3);
 }

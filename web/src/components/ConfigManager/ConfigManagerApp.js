@@ -26,7 +26,7 @@ const ConfigManagerApp = () => {
     sentinel_option: 'fetch',
     sensor: 'sentinel30',
     frequency: 30,
-    index: 'NDVI',
+    index: ['NDVI', 'LSWI'],
     collection: ['s1'],
     time_bounds: null,
     cleanup_raw: true,
@@ -48,6 +48,7 @@ const ConfigManagerApp = () => {
   const [scheduleNextRunTime, setScheduleNextRunTime] = useState(null);
   const [scheduleLocked, setScheduleLocked] = useState(true);
   const [scheduleSaving, setScheduleSaving] = useState(false);
+  const [frequencyLocked, setFrequencyLocked] = useState(true);
 
   // Individual step pipelines
   const [step1Pipeline, setStep1Pipeline] = useState(null);
@@ -83,6 +84,7 @@ const ConfigManagerApp = () => {
       setScheduleTimezone(data.timezone || 'UTC');
       setScheduleNextRunTime(data.next_run_time || null);
       setScheduleLocked(true);
+      setFrequencyLocked(true);
     } catch (e) {
       console.error('Failed to load master pipeline schedule:', e);
     }
@@ -111,6 +113,7 @@ const ConfigManagerApp = () => {
       setScheduleTimezone(data.timezone || scheduleTimezone || 'UTC');
       setScheduleNextRunTime(data.next_run_time || null);
       setScheduleLocked(true);
+      setFrequencyLocked(true);
       setMessage({ type: 'success', text: data.message || `Schedule saved: ${scheduleTime} every ${intervalDays} days` });
       setTimeout(() => setMessage({ type: '', text: '' }), 3000);
     } catch (e) {
@@ -960,6 +963,8 @@ const ConfigManagerApp = () => {
             setScheduleLocked={setScheduleLocked}
             scheduleSaving={scheduleSaving}
             applyMasterSchedule={applyMasterSchedule}
+            frequencyLocked={frequencyLocked}
+            setFrequencyLocked={setFrequencyLocked}
             startMasterPipeline={startMasterPipeline}
             runStep1={runStep1}
             runStep2={runStep2}

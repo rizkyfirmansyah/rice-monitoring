@@ -4,7 +4,7 @@
 }
 
 .App-header {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, rgb(59 130 246) 0%, rgb(59 130 246) 100%);
   color: white;
   padding: 2rem;
   text-align: center;

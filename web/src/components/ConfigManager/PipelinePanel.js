@@ -35,6 +35,8 @@ export default function PipelinePanel({
   setScheduleLocked,
   scheduleSaving,
   applyMasterSchedule,
+  frequencyLocked,
+  setFrequencyLocked,
   startMasterPipeline,
   runStep1,
   runStep2,
@@ -547,12 +549,45 @@ export default function PipelinePanel({
 
           <div className="pipeline-control-row">
             <label className="pipeline-label">Frequency (days)</label>
-            <input
-              type="number"
-              className="pipeline-input"
-              value={pipelineRequest.frequency}
-              onChange={(e) => setPipelineRequest((prev) => ({ ...prev, frequency: e.target.value }))}
-            />
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', width: '100%' }}>
+              <input
+                type="number"
+                className="pipeline-input"
+                value={pipelineRequest.frequency}
+                disabled={frequencyLocked}
+                onChange={(e) => setPipelineRequest((prev) => ({ ...prev, frequency: e.target.value }))}
+                onBlur={() => {
+                  if (!frequencyLocked) applyMasterSchedule();
+                }}
+                min="1"
+                style={{ width: '140px' }}
+                title="Scheduler repeat interval in days"
+              />
+              {frequencyLocked ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-mini"
+                  onClick={() => setFrequencyLocked(false)}
+                  disabled={scheduleSaving}
+                  title="Change frequency"
+                >
+                  Change
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-mini"
+                  onClick={applyMasterSchedule}
+                  disabled={scheduleSaving}
+                  title="Lock and apply schedule frequency"
+                >
+                  {scheduleSaving ? 'Saving...' : 'Lock & Apply'}
+                </button>
+              )}
+              <span style={{ fontSize: '0.85rem', color: '#666' }}>
+                Applies to auto schedule interval
+              </span>
+            </div>
           </div>
 
           <div className="pipeline-control-row">
@@ -600,8 +635,16 @@ export default function PipelinePanel({
           <div className="pipeline-control-row">
             <label className="pipeline-label">Index</label>
             <Select
-              value={{ value: pipelineRequest.index, label: pipelineRequest.index }}
-              onChange={(option) => setPipelineRequest((prev) => ({ ...prev, index: option.value }))}
+              isMulti
+              closeMenuOnSelect={false}
+              value={(Array.isArray(pipelineRequest.index) ? pipelineRequest.index : [pipelineRequest.index || 'NDVI'])
+                .filter(Boolean)
+                .map((v) => ({ value: v, label: v }))}
+              onChange={(selected) => {
+                const values = (selected || []).map((o) => o.value).filter(Boolean);
+                // Default to both if cleared
+                setPipelineRequest((prev) => ({ ...prev, index: values.length ? values : ['NDVI', 'LSWI'] }));
+              }}
               options={[
                 { value: 'NDVI', label: 'NDVI' },
                 { value: 'LSWI', label: 'LSWI' },

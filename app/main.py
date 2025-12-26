@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Union
 from pydantic import BaseModel
 from datetime import datetime
 from pathlib import Path
@@ -204,7 +204,8 @@ class MasterPipelineRequest(BaseModel):
     sensor: str = "sentinel30"
     frequency: int = 30
     rs_overlap: bool = False
-    index: str = "NDVI"
+    # Allow multi-index preprocessing (e.g. ["NDVI","LSWI"]) for Step 2 merge/count_valid
+    index: Union[str, List[str]] = "NDVI"
     rs_steps: Optional[List[str]] = None
 
     # Rice ML
