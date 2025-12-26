@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from .utils import normalize_workdir
+from .utils import normalize_workdir, sanitize_rasterio_profile_for_write
 
 
 @dataclass(frozen=True)
@@ -154,6 +154,8 @@ class MergeService:
             ref_transform = ref.transform
             height, width = ref.height, ref.width
             out_nodata = ref.nodata if ref.nodata is not None else -9999.0
+            if int(width) <= 0 or int(height) <= 0:
+                raise RuntimeError(f"Invalid reference raster dimensions: {ref_path} -> {width}x{height}")
 
             if vector_file.exists() and ref_crs is not None:
                 gdf = gpd.read_file(vector_file)
@@ -191,6 +193,7 @@ class MergeService:
                 else:
                     profile.update(tiled=False)
                 profile.update(count=1, nodata=float(out_nodata), compress="lzw")
+                profile = sanitize_rasterio_profile_for_write(profile, context=f"merge {index} {year} doy{doy:03d}")
 
                 if tmpfile.exists():
                     try:

@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from typing import Iterable, List, Optional
 
+from app.services import config_store
 
 def is_truthy(v: Optional[str]) -> bool:
     return str(v or "").strip().upper() in ("1", "YES", "TRUE", "ON")
@@ -31,7 +32,7 @@ def ensure_opencl_disabled_if_needed() -> None:
     """
     os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")
     os.environ.setdefault("OPENCV_OPENCL_DEVICE", "disabled")
-    enable_gpu = is_truthy(os.environ.get("ENABLE_GPU"))
+    enable_gpu = config_store.get_bool("ENABLE_GPU", False)
     if not enable_gpu:
         os.environ["CPL_OPENCL"] = "NO"
         os.environ.setdefault("OPENCL_DEVICE", "OFF")
@@ -131,5 +132,48 @@ def stage_hls_tiles_from_downloads(
             pass
 
     return {"ok": len(errors) == 0, "staged": staged, "skipped": skipped, "errors": errors[:10], "src": str(src), "workdir": w}
+
+
+def _block_size_for_dim(dim: int, target: int = 256) -> int:
+    """
+    Compute a GDAL-friendly tile/block size:
+    - never exceeds raster dimension
+    - multiple of 16 (common requirement)
+    - minimum 16 (caller should disable tiling if dim < 16)
+    """
+    d = int(dim)
+    if d < 16:
+        return d
+    # Start from the largest multiple of 16 <= dim
+    m16 = max(16, (d // 16) * 16)
+    return min(int(target), int(m16))
+
+
+def sanitize_rasterio_profile_for_write(profile: dict, *, context: str = "") -> dict:
+    """
+    Guard against invalid rasterio/GDAL write profiles:
+    - width/height must be > 0
+    - if tiled=True, block sizes must not exceed dimensions (and should be multiples of 16)
+    """
+    p = dict(profile or {})
+    w = int(p.get("width") or 0)
+    h = int(p.get("height") or 0)
+    if w <= 0 or h <= 0:
+        raise ValueError(f"Invalid dataset dimensions for write: {w} x {h}" + (f" ({context})" if context else ""))
+
+    if bool(p.get("tiled")):
+        bx = int(p.get("blockxsize") or 256)
+        by = int(p.get("blockysize") or 256)
+        bx2 = _block_size_for_dim(w, bx)
+        by2 = _block_size_for_dim(h, by)
+        # If dimensions are too small, disable tiling entirely.
+        if bx2 < 16 or by2 < 16:
+            p["tiled"] = False
+            p.pop("blockxsize", None)
+            p.pop("blockysize", None)
+        else:
+            p["blockxsize"] = bx2
+            p["blockysize"] = by2
+    return p
 
 

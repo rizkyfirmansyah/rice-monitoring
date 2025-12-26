@@ -483,6 +483,38 @@
   font-size: 0.9rem;
 }
 
+.pipeline-status-collapsible {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+}
+
+.pipeline-status-collapsible-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.pipeline-status-collapsible-header:hover {
+  background: #f0f0f0;
+}
+
+.pipeline-status-collapsible-body {
+  padding: 0.75rem;
+  border-top: 1px solid #e0e0e0;
+  background: #ffffff;
+}
+
+.pipeline-status-meta {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: #444;
+}
+
 .pipeline-status-item strong {
   color: #333;
   min-width: 180px;

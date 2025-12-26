@@ -48,10 +48,10 @@ def delete_file(filename: str):
 
 def get_server_status(server_path: str) -> bool:
     try:
-        parsed = urllib.parse.urlsplit(server_path)
-        newpath = f"{parsed.scheme}://{parsed.hostname}"
-        rc = requests.get(newpath, allow_redirects=True)
-        return rc.status_code == 200
+        # IMPORTANT: check the actual path (not just scheme+hostname).
+        # Some servers return non-200 for the root URL while the catalog endpoint is healthy.
+        rc = requests.get(str(server_path), allow_redirects=True, timeout=15)
+        return int(rc.status_code) < 400
     except Exception as e:
         return False
 
@@ -76,7 +76,7 @@ def get_ssh_client(server_path: str, **kwargs) -> paramiko.SSHClient:
         atexit.register(partial(close_ssh_client, client))
         return client
     except Exception as e:
-        raise RuntimeError("Unable to access ssh server")
+        raise RuntimeError(f"Unable to access ssh server: {server_path} ({e})")
 
 
 def get_landsat_prefix(collection: str) -> str:

@@ -13,6 +13,7 @@ import hashlib
 from app.database import Job, JobStatus, PipelineExecution, ConfigVar
 from app.logging_handler import setup_logging
 from app.config import settings
+from app.services import config_store
 
 class PipelineOrchestrator:
     """Orchestrates the execution of pipeline steps"""
@@ -89,18 +90,10 @@ class PipelineOrchestrator:
         live in the database and are updated via `/api/config`.
         """
         try:
-            rows = self.db_session.query(ConfigVar).all()
-            raw: Dict[str, str] = {}
-            for r in rows:
-                if not r.key:
-                    continue
-                raw[r.key] = "" if r.value is None else str(r.value)
-
-            # Resolve templates before exporting to os.environ so downstream tools never see "<AOI_SLUG>"
-            from app.services.config_resolver import resolve_templates
-
-            resolved = resolve_templates({**dict(os.environ), **raw})
-            os.environ.update(resolved)
+            # Refresh config cache (DB-backed), and keep os.environ updated for any downstream tools
+            # that still read environment variables (third-party libs / subprocess).
+            resolved = config_store.refresh(db_session=self.db_session)
+            os.environ.update({k: str(v) for k, v in (resolved or {}).items()})
         except Exception:
             # Non-fatal: allow running even if DB isn't reachable
             pass
@@ -709,8 +702,9 @@ class PipelineOrchestrator:
             os.environ.setdefault("OPENCV_OPENCL_DEVICE", "disabled")
             
             # Disable GDAL/GeoStack OpenCL unless explicitly enabled
-            if "CPL_OPENCL" not in os.environ or os.environ.get("CPL_OPENCL", "").upper() == "NO":
-                enable_gpu = os.environ.get("ENABLE_GPU", "0").upper() in ("1", "YES", "TRUE")
+            cpl_opencl = str(config_store.get_str("CPL_OPENCL", "")).upper()
+            if "CPL_OPENCL" not in os.environ or cpl_opencl == "NO":
+                enable_gpu = config_store.get_bool("ENABLE_GPU", False)
                 if not enable_gpu:
                     # Disable OpenCL to prevent initialization errors
                     os.environ["CPL_OPENCL"] = "NO"
@@ -729,8 +723,9 @@ class PipelineOrchestrator:
             os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")
             os.environ.setdefault("OPENCV_OPENCL_DEVICE", "disabled")
             
-            if os.environ.get("CPL_OPENCL", "").upper() != "NO":
-                enable_gpu = os.environ.get("ENABLE_GPU", "0").upper() in ("1", "YES", "TRUE")
+            cpl_opencl2 = str(config_store.get_str("CPL_OPENCL", "")).upper()
+            if cpl_opencl2 != "NO":
+                enable_gpu = config_store.get_bool("ENABLE_GPU", False)
                 if not enable_gpu:
                     os.environ["CPL_OPENCL"] = "NO"
                     os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")

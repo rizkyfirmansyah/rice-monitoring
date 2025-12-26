@@ -109,6 +109,14 @@ def _load_config_vars_from_db_into_environ() -> None:
     except Exception:
         pass
 
+    # Also refresh the in-process config cache (so library-style code doesn't need os.environ reads).
+    try:
+        from app.services import config_store
+
+        config_store.refresh()
+    except Exception:
+        pass
+
 
 def _seed_config_vars_from_env_if_empty() -> None:
     """
@@ -232,11 +240,16 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     Build the full master pipeline steps list (1→4).
     Shared by HTTP endpoint and the cron scheduler so behavior is consistent.
     """
-    import os
+    from app.services import config_store
 
     # Refresh runtime config from Postgres (so UI changes apply immediately).
     # `.env` is treated as static baseline and is not reloaded at runtime.
     _load_config_vars_from_db_into_environ()
+    # Ensure config cache is refreshed too (best-effort)
+    try:
+        config_store.refresh()
+    except Exception:
+        pass
 
     default_bounds = [[114.431628, -8.061622], [115.712436, -8.849259]]
     bounds = req.bounds or default_bounds
@@ -262,14 +275,14 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
         years = sorted(list(years_set)) if req.years is None else req.years
     else:
         months = req.months
-        years = req.years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
+        years = req.years or [config_store.get_int("DATA_YEAR", config_store.get_int("HLS_YEAR", 2024))]
 
-    sentinel_workdir = req.sentinel_workdir or os.environ.get("WORKDIR_SENTINEL") or str(Path(settings.BALI_BASE_DIR) / "sentinel_downloads")
+    sentinel_workdir = req.sentinel_workdir or config_store.get_str("WORKDIR_SENTINEL", "") or str(Path(settings.BALI_BASE_DIR) / "sentinel_downloads")
     rs_year = req.rs_year or years[0]
     rs_steps = req.rs_steps or ["mosaic", "indices", "merge", "count_valid"]
 
     # ML defaults
-    aoi = req.aoi or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
+    aoi = req.aoi or config_store.get_str("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
     inference_steps = req.inference_steps or [
         {"name": "timeseries", "type": "timeseries", "config": {"index": 0, "aoi": aoi}},
         {"name": "inference", "type": "inference", "config": {"index": 0, "aoi": aoi}},
@@ -833,14 +846,10 @@ def start_master_pipeline(
 @app.get("/api/results/inference")
 def list_inference_outputs():
     """List inference outputs (typically under $BALI_BASE_DIR/results/inference)."""
-    import os
+    from app.services import config_store
 
-    base_dir = os.environ.get("BALI_BASE_DIR")
-    if base_dir:
-        inference_dir = Path(base_dir) / "results" / "inference"
-    else:
-        # Fallback: project data directory
-        inference_dir = Path(settings.BALI_BASE_DIR) / "results" / "inference"
+    base_dir = config_store.get_str("BALI_BASE_DIR", str(settings.BALI_BASE_DIR))
+    inference_dir = Path(base_dir) / "results" / "inference"
 
     if not inference_dir.exists():
         return {"base_dir": str(inference_dir), "exists": False, "items": []}
@@ -868,15 +877,11 @@ def list_inference_outputs():
 @app.delete("/api/results/inference", status_code=200)
 def delete_inference_outputs():
     """Delete all files and directories under results/inference"""
-    import os
     import shutil
+    from app.services import config_store
 
-    base_dir = os.environ.get("BALI_BASE_DIR")
-    if base_dir:
-        inference_dir = Path(base_dir) / "results" / "inference"
-    else:
-        # Fallback: project data directory
-        inference_dir = Path(settings.BALI_BASE_DIR) / "results" / "inference"
+    base_dir = config_store.get_str("BALI_BASE_DIR", str(settings.BALI_BASE_DIR))
+    inference_dir = Path(base_dir) / "results" / "inference"
 
     if not inference_dir.exists():
         return {
@@ -1057,8 +1062,7 @@ def get_config():
 
 @app.post("/api/config", response_model=EnvVarsResponse)
 def update_config(updates: dict):
-    """Update environment variables (writes to Postgres config_vars; also updates os.environ)."""
-    import os
+    """Update environment variables (writes to Postgres config_vars; refreshes in-process caches)."""
 
     if SessionLocal is None:
         raise HTTPException(status_code=500, detail="Database not configured; cannot persist config vars.")
@@ -1081,21 +1085,23 @@ def update_config(updates: dict):
                 row.value = val_str
         db.commit()
 
-        # Also update in-process environment so changes take effect without restart
-        for key, value in (updates or {}).items():
-            if not key:
-                continue
-            key = str(key).strip()
-            if not key:
-                continue
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = str(value)
+        # Refresh in-process environment from DB (single source of truth: config_vars).
+        # This keeps any remaining env-readers/subprocesses consistent without manually patching keys.
+        try:
+            _load_config_vars_from_db_into_environ()
+        except Exception:
+            pass
 
         # Return the full set
         rows = db.query(ConfigVar).all()
         merged = {r.key: ("" if r.value is None else str(r.value)) for r in rows}
+        # Refresh in-process config cache (resolved view)
+        try:
+            from app.services import config_store
+
+            config_store.refresh()
+        except Exception:
+            pass
         return {"variables": merged, "success": True, "message": "Configuration updated successfully (stored in Postgres)"}
     except Exception as e:
         db.rollback()

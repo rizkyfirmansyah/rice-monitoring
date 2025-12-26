@@ -8,6 +8,8 @@ from typing import Any, Dict, Optional
 import numpy as np
 
 from .utils import is_truthy, normalize_workdir
+from .utils import sanitize_rasterio_profile_for_write
+from app.services import config_store
 
 
 @dataclass(frozen=True)
@@ -30,7 +32,7 @@ class CountValidService:
 
     def run(self, *, cfg: CountValidConfig) -> Dict[str, Any]:
         workdir = normalize_workdir(cfg.workdir)
-        enable_gpu = is_truthy(os.environ.get("ENABLE_GPU"))  # type: ignore[name-defined]
+        enable_gpu = config_store.get_bool("ENABLE_GPU", False)
         if enable_gpu:
             try:
                 return self._gpu_run(workdir=workdir, cfg=cfg)
@@ -70,6 +72,8 @@ class CountValidService:
             nodata = ref.nodata
             if nodata is None:
                 nodata = -9999.0
+            if int(width) <= 0 or int(height) <= 0:
+                raise RuntimeError(f"Invalid reference raster dimensions: {file_list[0]} -> {width}x{height}")
 
         # Rasterize district polygons to mask (1 inside, 0 outside)
         if vector_file.exists() and ref_crs is not None:
@@ -101,6 +105,7 @@ class CountValidService:
         out_count_path = out_dir / f"valid_count_{cfg.index}_{cfg.year}.tif"
         out_profile = profile.copy()
         out_profile.update(dtype="float32", count=1, nodata=float(nodata))
+        out_profile = sanitize_rasterio_profile_for_write(out_profile, context=f"count_valid count {cfg.index} {cfg.year}")
         with rasterio.open(out_count_path, "w", **out_profile) as dst:
             dst.write(frac, 1)
 
@@ -108,6 +113,7 @@ class CountValidService:
         if not out_values_path.exists():
             out_profile2 = profile.copy()
             out_profile2.update(count=len(file_list), nodata=float(nodata))
+            out_profile2 = sanitize_rasterio_profile_for_write(out_profile2, context=f"count_valid values {cfg.index} {cfg.year}")
             with rasterio.open(out_values_path, "w", **out_profile2) as dst:
                 for i, p in enumerate(file_list, start=1):
                     with rasterio.open(p) as src:

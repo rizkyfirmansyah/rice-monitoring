@@ -7,6 +7,7 @@ export default function PipelinePanel({
   pipelineSummary,
   pipeline,
   pipelineLoading,
+  recentPipelines,
   step1Pipeline,
   step2Pipeline,
   step3Pipeline,
@@ -52,6 +53,8 @@ export default function PipelinePanel({
 }) {
   const [expandedOutputItems, setExpandedOutputItems] = useState(new Set());
   const [isOutputsExpanded, setIsOutputsExpanded] = useState(false);
+  const [isPipelinesExpanded, setIsPipelinesExpanded] = useState(false);
+  const [expandedPipelineItems, setExpandedPipelineItems] = useState(new Set());
 
   const monthOptions = useMemo(
     () => [
@@ -83,6 +86,147 @@ export default function PipelinePanel({
   const step2Completed = step2Pipeline?.status === 'completed';
   const step3Completed = step3Pipeline?.status === 'completed';
 
+  const sortedRecentPipelines = useMemo(() => {
+    const arr = Array.isArray(recentPipelines) ? recentPipelines.slice() : [];
+    arr.sort((a, b) => new Date(b?.created_at || 0) - new Date(a?.created_at || 0));
+    return arr;
+  }, [recentPipelines]);
+
+  const runningPipelines = useMemo(
+    () => sortedRecentPipelines.filter((p) => String(p?.status || '').toLowerCase() === 'running'),
+    [sortedRecentPipelines]
+  );
+  const completedPipelines = useMemo(
+    () => sortedRecentPipelines.filter((p) => String(p?.status || '').toLowerCase() === 'completed'),
+    [sortedRecentPipelines]
+  );
+  const otherPipelines = useMemo(
+    () => sortedRecentPipelines.filter((p) => !['running', 'completed'].includes(String(p?.status || '').toLowerCase())),
+    [sortedRecentPipelines]
+  );
+
+  const togglePipelineExpanded = (pipelineKey) => {
+    setExpandedPipelineItems((prev) => {
+      const next = new Set(prev);
+      if (next.has(pipelineKey)) next.delete(pipelineKey);
+      else next.add(pipelineKey);
+      return next;
+    });
+  };
+
+  const renderPipelineRow = (p) => {
+    const pid = p?.id;
+    const key = `pipeline_${pid}`;
+    const isExpanded = expandedPipelineItems.has(key);
+    const statusLower = String(p?.status || 'pending').toLowerCase();
+    const createdAt = p?.created_at ? new Date(p.created_at).toLocaleString() : '-';
+    const completedAt = p?.completed_at ? new Date(p.completed_at).toLocaleString() : null;
+    const steps = Array.isArray(p?.steps) ? p.steps : [];
+    const results = p?.results && typeof p.results === 'object' ? p.results : {};
+
+    return (
+      <div key={key} className="pipeline-status-item pipeline-status-collapsible">
+        <div
+          className="pipeline-status-collapsible-header"
+          onClick={() => togglePipelineExpanded(key)}
+          title="Click to expand/collapse pipeline details"
+        >
+          <span style={{ marginRight: '0.5rem', fontSize: '0.9rem' }}>{isExpanded ? '▼' : '▶'}</span>
+          <strong>{p?.pipeline_name || 'pipeline'}</strong>
+          <span style={{ color: '#666' }}>ID {pid}</span>
+          <span className={`status-badge status-${statusLower}`}>{p?.status || 'pending'}</span>
+        </div>
+
+        {isExpanded && (
+          <div className="pipeline-status-collapsible-body">
+            <div className="pipeline-status-meta">
+              <div>
+                <strong>Created:</strong> {createdAt}
+              </div>
+              {completedAt && (
+                <div>
+                  <strong>Completed:</strong> {completedAt}
+                </div>
+              )}
+              {typeof p?.current_step === 'number' && steps.length > 0 && (
+                <div>
+                  <strong>Current step:</strong> {p.current_step + 1} / {steps.length}{' '}
+                  {steps[p.current_step]?.name ? `(${steps[p.current_step].name})` : ''}
+                </div>
+              )}
+              {p?.error_message && (
+                <div className="pipeline-error" style={{ marginTop: '0.5rem' }}>
+                  <strong>Error:</strong> {p.error_message}
+                </div>
+              )}
+            </div>
+
+            {steps.length > 0 && (
+              <div style={{ marginTop: '0.5rem' }}>
+                <div className="pipeline-hint" style={{ margin: 0 }}>
+                  <strong>Steps & Jobs</strong>
+                </div>
+                <ul className="pipeline-steps-list" style={{ marginTop: '0.5rem' }}>
+                  {steps.map((s, idx) => {
+                    const r = results?.[s.name] || {};
+                    const jid = r?.job_id;
+                    const st = r?.status || (idx === p?.current_step ? 'running' : 'pending');
+                    return (
+                      <li key={`${key}_${s.name}`} className="pipeline-step">
+                        <div className="pipeline-step-main">
+                          <span className="pipeline-step-name">
+                            {idx + 1}. {s.name}
+                          </span>
+                          <span className={`pipeline-step-status status-${String(st).toLowerCase()}`}>{st}</span>
+                        </div>
+                        {jid && (
+                          <div className="pipeline-step-meta">
+                            Job ID: {jid}{' '}
+                            <button className="btn btn-secondary btn-mini" onClick={() => fetchJobLogs(jid)}>
+                              Load logs
+                            </button>
+                          </div>
+                        )}
+                        {jid && pipelineLogs[jid] && (
+                          <div className="pipeline-logs-container">
+                            <div className="pipeline-logs-header">
+                              <span>Logs for Job {jid}</span>
+                              <span className="pipeline-logs-count">
+                                {Array.isArray(pipelineLogs[jid]) ? pipelineLogs[jid].length : 0} entries
+                              </span>
+                            </div>
+                            <div className="pipeline-logs-content">
+                              {Array.isArray(pipelineLogs[jid]) ? (
+                                pipelineLogs[jid].map((log, logIdx) => {
+                                  const levelLower = String(log?.level || 'INFO').toLowerCase();
+                                  return (
+                                    <div key={logIdx} className={`pipeline-log-entry log-level-${levelLower}`}>
+                                      <span className="log-timestamp">{log.timestamp}</span>
+                                      <span className={`log-level-badge log-level-${levelLower}`}>{log.level || 'INFO'}</span>
+                                      {log.module && <span className="log-module">{log.module}</span>}
+                                      <span className="log-message">{log.message}</span>
+                                      {log.exception && <div className="log-exception">{log.exception}</div>}
+                                    </div>
+                                  );
+                                })
+                              ) : (
+                                <pre className="pipeline-logs">{String(pipelineLogs[jid])}</pre>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div id={getGroupId('Master Pipeline')} className="config-group pipeline-group">
       <h3 className="group-title">
@@ -93,41 +237,61 @@ export default function PipelinePanel({
       <div className="pipeline-status">
         <div className="pipeline-status-row">
           <div className="pipeline-status-section">
-            <div className="pipeline-status-title">Active Pipelines</div>
+            <div className="pipeline-status-title">Pipelines</div>
+
             {pipelineId && (
               <div className="pipeline-status-item">
-                <strong>Master Pipeline</strong>: ID {pipelineId} -{' '}
+                <strong>Selected master pipeline</strong>: ID {pipelineId} -{' '}
                 <span className={`status-badge status-${(pipelineSummary?.status || 'pending').toLowerCase()}`}>
                   {pipelineSummary?.status || 'pending'}
                 </span>
               </div>
             )}
-            {step1Pipeline?.id && (
-              <div className="pipeline-status-item">
-                <strong>Step 1 (Sentinel Download)</strong>: ID {step1Pipeline.id} -{' '}
-                <span className={`status-badge status-${(step1Pipeline.status || 'pending').toLowerCase()}`}>
-                  {step1Pipeline.status || 'pending'}
+
+            <div
+              className="pipeline-output-path"
+              onClick={() => setIsPipelinesExpanded(!isPipelinesExpanded)}
+              style={{ cursor: 'pointer', userSelect: 'none', marginTop: '0.5rem' }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', flex: 1 }}>
+                <span style={{ fontSize: '0.9rem' }}>{isPipelinesExpanded ? '▼' : '▶'}</span>
+                <strong>Recent pipelines</strong>
+                <span style={{ fontSize: '0.85rem', color: '#666' }}>({sortedRecentPipelines.length})</span>
+                <span style={{ fontSize: '0.85rem', color: '#666', marginLeft: '0.25rem' }}>
+                  Running: {runningPipelines.length} • Completed: {completedPipelines.length} • Other: {otherPipelines.length}
                 </span>
               </div>
-            )}
-            {step2Pipeline?.id && (
-              <div className="pipeline-status-item">
-                <strong>Step 2 (RS Preprocessing)</strong>: ID {step2Pipeline.id} -{' '}
-                <span className={`status-badge status-${(step2Pipeline.status || 'pending').toLowerCase()}`}>
-                  {step2Pipeline.status || 'pending'}
-                </span>
+            </div>
+
+            {isPipelinesExpanded && (
+              <div style={{ maxHeight: 360, overflow: 'auto', marginTop: '0.75rem' }}>
+                {sortedRecentPipelines.length === 0 ? (
+                  <div className="pipeline-status-item pipeline-hint">No pipelines found yet.</div>
+                ) : (
+                  <>
+                    {runningPipelines.length > 0 && (
+                      <div className="pipeline-hint" style={{ margin: '0.25rem 0 0.5rem 0' }}>
+                        <strong>Running</strong> ({runningPipelines.length})
+                      </div>
+                    )}
+                    {runningPipelines.map(renderPipelineRow)}
+
+                    {completedPipelines.length > 0 && (
+                      <div className="pipeline-hint" style={{ margin: '0.75rem 0 0.5rem 0' }}>
+                        <strong>Completed</strong> ({completedPipelines.length})
+                      </div>
+                    )}
+                    {completedPipelines.map(renderPipelineRow)}
+
+                    {otherPipelines.length > 0 && (
+                      <div className="pipeline-hint" style={{ margin: '0.75rem 0 0.5rem 0' }}>
+                        <strong>Other</strong> ({otherPipelines.length})
+                      </div>
+                    )}
+                    {otherPipelines.map(renderPipelineRow)}
+                  </>
+                )}
               </div>
-            )}
-            {step3Pipeline?.id && (
-              <div className="pipeline-status-item">
-                <strong>Step 3 (Rice Inference)</strong>: ID {step3Pipeline.id} -{' '}
-                <span className={`status-badge status-${(step3Pipeline.status || 'pending').toLowerCase()}`}>
-                  {step3Pipeline.status || 'pending'}
-                </span>
-              </div>
-            )}
-            {!pipelineId && !step1Pipeline?.id && !step2Pipeline?.id && !step3Pipeline?.id && (
-              <div className="pipeline-status-item pipeline-hint">No active pipelines. Start a pipeline to see status here.</div>
             )}
           </div>
         </div>

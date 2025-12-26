@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .models import RiceMapperPaths, merge_inference_shards_to_tifs, run_inference_slice, run_timeseries_slice
+from app.services import config_store
 
 
 @dataclass(frozen=True)
@@ -31,7 +32,7 @@ class RiceTrainingService:
         base = str(cfg.bali_base_dir)
         # Training logic is not yet fully ported (main_ML.py is large). For now we keep training disabled.
         # This class remains as a placeholder so orchestrator can still call it if needed.
-        aoi = cfg.aoi or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
+        aoi = cfg.aoi or config_store.get_str("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
         raise RuntimeError(
             "Rice training is not yet migrated to library-style modules. "
             "Please keep `include_training=false` for now."
@@ -59,7 +60,7 @@ class RiceInferenceService:
             env.update({k: str(v) for k, v in cfg.extra_env.items()})
         os.environ.update(env)
 
-        aoi = cfg.aoi or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
+        aoi = cfg.aoi or config_store.get_str("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
         paths = RiceMapperPaths(base_dir=base, aoi_names=[aoi])
 
         executed: List[Dict[str, Any]] = []

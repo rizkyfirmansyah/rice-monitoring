@@ -29,12 +29,13 @@ const ConfigManagerApp = () => {
     index: 'NDVI',
     collection: ['s1'],
     time_bounds: null,
-    cleanup_raw: true, // default-on: sanity cleanup after successful publish
+    cleanup_raw: true,
   });
   const [pipelineId, setPipelineId] = useState(null);
   const [pipeline, setPipeline] = useState(null);
   const [pipelineLoading, setPipelineLoading] = useState(false);
   const [pipelineLogs, setPipelineLogs] = useState({});
+  const [recentPipelines, setRecentPipelines] = useState([]); // last N pipelines from /api/pipelines
   const [inferenceOutputs, setInferenceOutputs] = useState({ exists: false, base_dir: '', items: [] });
   const [districts, setDistricts] = useState([]);
   const [districtsLoading, setDistrictsLoading] = useState(false);
@@ -247,8 +248,12 @@ const ConfigManagerApp = () => {
         timeout: 10000,
         headers: { 'Content-Type': 'application/json' },
       });
-      setVariables(response.data.variables);
-      setMessage({ type: 'success', text: response.data.message || 'Configuration saved successfully!' });
+      setVariables(response.data.variables || {});
+      setEditing(filterHiddenVars(response.data.variables || {}));
+      setMessage({
+        type: 'success',
+        text: response.data.message || 'Configuration saved (stored in database)',
+      });
       setTimeout(() => setMessage({ type: '', text: '' }), 3000);
     } catch (error) {
       const errorMsg = error.response
@@ -264,7 +269,8 @@ const ConfigManagerApp = () => {
   };
 
   const handleReset = () => {
-    setEditing(variables);
+    // Reset editor to last loaded values (keep runtime-managed keys hidden).
+    setEditing(filterHiddenVars(variables));
     setMessage({ type: '', text: '' });
   };
 
@@ -372,6 +378,7 @@ const ConfigManagerApp = () => {
       try {
         const pipelinesResp = await axios.get(`${apiUrl}/api/pipelines`, { timeout: 15000, params: { limit: 50 } });
         const pipelines = Array.isArray(pipelinesResp.data) ? pipelinesResp.data : [];
+        setRecentPipelines(pipelines);
 
         if (pipelineId) {
           try {
@@ -855,7 +862,6 @@ const ConfigManagerApp = () => {
 
   useEffect(() => {
     loadInferenceOutputs();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const categorized = useMemo(() => {
@@ -911,7 +917,7 @@ const ConfigManagerApp = () => {
             Reset
           </button>
           <button onClick={handleSave} className="btn btn-primary" disabled={saving}>
-            {saving ? 'Saving...' : 'Save Configuration'}
+            {saving ? 'Saving...' : 'Save to Database'}
           </button>
         </div>
       </div>
@@ -935,6 +941,7 @@ const ConfigManagerApp = () => {
             pipelineSummary={pipelineSummary}
             pipeline={pipeline}
             pipelineLoading={pipelineLoading}
+            recentPipelines={recentPipelines}
             step1Pipeline={step1Pipeline}
             step2Pipeline={step2Pipeline}
             step3Pipeline={step3Pipeline}
@@ -996,7 +1003,9 @@ const ConfigManagerApp = () => {
       </button>
 
       <div className="config-footer">
-        <p className="help-text">Changes are saved to the .env file. Some services may need to be restarted for changes to take effect.</p>
+        <p className="help-text">
+          Changes are stored in the database (<code>config_vars</code>) and applied to new pipeline runs immediately. Running jobs are not affected.
+        </p>
       </div>
     </div>
   );

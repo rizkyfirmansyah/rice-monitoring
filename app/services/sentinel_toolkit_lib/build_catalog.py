@@ -47,6 +47,7 @@ from .common import (
 )
 from .config.config import config
 from .parser.generated import AuscophubSafeFiledescription
+from app.services import config_store
 
 logger.add(
     "fetcher_{time:YYYY-MM-DD}.log",
@@ -94,17 +95,25 @@ def read_s1_metadata(filepath: str, **kwargs):
         fs = fsspec.filesystem("http")
     else:
         fs = fsspec.filesystem("file")
-        if not ON_NCI:
-            fs = fsspec.filesystem("file")
-            prefix = config["DATA_SOURCE"]["local"]
-            ssh_server = config["DATA_SOURCE"]["ssh_server"]
-            ssh_client = get_ssh_client(ssh_server, **kwargs)
-            sftp_client = ssh_client.open_sftp()
-            tmp_file = os.path.join(tempfile.gettempdir(), os.path.basename(filepath))
-            sftp_client.get(filepath, tmp_file)
-            sftp_client.close()
-            atexit.register(partial(delete_file, tmp_file))
-            filepath = tmp_file
+        # If file is local, read directly. SSH fallback is opt-in (NCI/HPC only).
+        if not Path(str(filepath)).exists() and (not ON_NCI):
+            ssh_enabled = config_store.get_bool("SENTINEL_TOOLKIT_SSH_ENABLED", False)
+            if ssh_enabled:
+                ssh_server = config["DATA_SOURCE"].get("ssh_server")
+                if not ssh_server:
+                    raise RuntimeError("SENTINEL_TOOLKIT_SSH_ENABLED=1 but DATA_SOURCE.ssh_server is not set")
+                ssh_client = get_ssh_client(ssh_server, **kwargs)
+                sftp_client = ssh_client.open_sftp()
+                tmp_file = os.path.join(tempfile.gettempdir(), os.path.basename(filepath))
+                sftp_client.get(filepath, tmp_file)
+                sftp_client.close()
+                atexit.register(partial(delete_file, tmp_file))
+                filepath = tmp_file
+            else:
+                raise RuntimeError(
+                    f"S1 metadata file not found locally: {filepath}. "
+                    "SSH fallback is disabled. If you are on NCI/HPC, set SENTINEL_TOOLKIT_SSH_ENABLED=1."
+                )
 
     with fs.open(filepath, "rb") as fin:
         metadata = parser.parse(fin, AuscophubSafeFiledescription)
@@ -329,22 +338,21 @@ def get_data_collection(
     search_method: str = "dist",
     **kwargs,
 ) -> gpd.GeoDataFrame:
+    # Prefer remote Thredds catalog when not on NCI; fall back to local/SSH only if the
+    # specific month dataset URL is unreachable.
+    sftp_client = None
+    ssh_enabled = config_store.get_bool("SENTINEL_TOOLKIT_SSH_ENABLED", False)
+
     if ON_NCI:
         prefix = config["DATA_SOURCE"]["local"]
     else:
-        # prefix = "https://thredds.nci.org.au/thredds/catalog"
         prefix = config["DATA_SOURCE"]["remote"]
-        if not get_server_status(prefix):
-            prefix = config["DATA_SOURCE"]["local"]
-            ssh_server = config["DATA_SOURCE"]["ssh_server"]
-            ssh_client = get_ssh_client(ssh_server, **kwargs)
-            sftp_client = ssh_client.open_sftp()
-            atexit.register(sftp_client.close)
 
     if bbox is None:
         logger.debug("bounding box cannot be None")
         raise ValueError("bounding box cannot be None")
 
+    # Build client path (remote or local) first, then validate reachability if remote.
     if collection == "s2":
         client = f"{prefix}/fj7/Copernicus/Sentinel-2/MSI/L2A/{yyyy}/{yyyy}-{mm:02d}"
     elif collection == "s1":
@@ -364,6 +372,27 @@ def get_data_collection(
             logger.debug("landsat8 is only available after 2013")
             raise ValueError("landsat8 is only available after 2013")
         client = f"{prefix}/xu18/{get_landsat_prefix(collection)}"
+
+    remote_client = client if is_remote_uri(client) else None
+    if (not ON_NCI) and remote_client:
+        # NOTE: The Thredds root `/thredds/catalog/` may return 404 even though child catalogs work.
+        # So we check the specific month URL (e.g. .../2025/2025-01) instead of just the prefix root.
+        if not get_server_status(remote_client):
+            # Remote not reachable → fall back to local path; SSH is opt-in.
+            prefix = config["DATA_SOURCE"]["local"]
+            if collection == "s2":
+                client = f"{prefix}/fj7/Copernicus/Sentinel-2/MSI/L2A/{yyyy}/{yyyy}-{mm:02d}"
+            elif collection == "s1":
+                client = f"{prefix}/fj7/Copernicus/Sentinel-1/C-SAR/GRD/{yyyy}/{yyyy}-{mm:02d}"
+            elif collection in ("ls5", "ls7", "ls8"):
+                client = f"{prefix}/xu18/{get_landsat_prefix(collection)}"
+
+            if ssh_enabled:
+                ssh_server = config["DATA_SOURCE"].get("ssh_server")
+                if ssh_server:
+                    ssh_client = get_ssh_client(ssh_server, **kwargs)
+                    sftp_client = ssh_client.open_sftp()
+                    atexit.register(sftp_client.close)
 
     (xmin, ymin), (xmax, ymax) = bbox
     inputBounds = box(xmin, ymin, xmax, ymax)
@@ -430,13 +459,35 @@ def get_data_collection(
             except Exception as e:
                 pass
         else:
-            # expected that ssh access is available to NCI
-            catalog = sftp_client.listdir(client)
-            for i, item in enumerate(catalog, 0):
-                if stat.S_ISDIR(sftp_client.lstat(pth.join(client, item)).st_mode):
-                    bounds = get_bounds(item, collection)
-                    dataBounds = box(bounds[0], bounds[2], bounds[1], bounds[3])
-                    tileBounds.append(dataBounds)
+            # Local filesystem (preferred if user mounted datasets) OR SSH (opt-in)
+            if Path(str(client)).exists():
+                catalog = os.listdir(client)
+                for i, item in enumerate(catalog, 0):
+                    if pth.isdir(pth.join(client, item)):
+                        bounds = get_bounds(item, collection)
+                        dataBounds = box(bounds[0], bounds[2], bounds[1], bounds[3])
+                        tileBounds.append(dataBounds)
+                        if intersects(inputBounds, dataBounds):
+                            intersection.append(i)
+                        if collection in ["s1", "s2"]:
+                            eucl_dist = get_distance(bounds, [xmin, xmax, ymin, ymax])
+                            tile_distance.append(eucl_dist)
+                        elif collection in ["ls5", "ls7", "ls8"]:
+                            flag = check_intersection((xmin, ymin, xmax, ymax), bounds[2], bounds[3])
+                            if flag:
+                                count += 1
+                                dataset += prune_landsat(
+                                    glob(pth.join(client, item, "*.nc")),
+                                    [xmin, ymin, xmax, ymax],
+                                    yyyy,
+                                )
+            elif sftp_client is not None:
+                catalog = sftp_client.listdir(client)
+                for i, item in enumerate(catalog, 0):
+                    if stat.S_ISDIR(sftp_client.lstat(pth.join(client, item)).st_mode):
+                        bounds = get_bounds(item, collection)
+                        dataBounds = box(bounds[0], bounds[2], bounds[1], bounds[3])
+                        tileBounds.append(dataBounds)
                     if intersects(inputBounds, dataBounds):
                         intersection.append(i)
 
@@ -454,6 +505,11 @@ def get_data_collection(
                                 [xmin, ymin, xmax, ymax],
                                 yyyy,
                             )
+            else:
+                raise RuntimeError(
+                    f"Remote data source not reachable and local dataset path not found: {client}. "
+                    "SSH fallback is disabled. If you are on NCI/HPC, set SENTINEL_TOOLKIT_SSH_ENABLED=1."
+                )
 
     if collection in ["s2", "s1"]:
         if search_method == "dist":

@@ -14,6 +14,7 @@ from rasterio.merge import merge
 from rasterio.warp import Resampling, calculate_default_transform, reproject
 
 from .utils import iter_date_doy_dirs, normalize_workdir
+from .utils import sanitize_rasterio_profile_for_write
 
 
 def _decode_hls_qa(qa_array: np.ndarray) -> np.ndarray:
@@ -97,6 +98,12 @@ class HLSMosaicer:
                         *bsrc.bounds,
                         resolution=dst_res,
                     )
+                    if int(dst_width) <= 0 or int(dst_height) <= 0:
+                        if self.logger:
+                            self.logger.warning(
+                                f"mosaic skip (invalid reproj dims): {band_path} -> {dst_width}x{dst_height} bounds={bsrc.bounds}"
+                            )
+                        continue
                     dst_arr = np.full((dst_height, dst_width), np.nan, dtype=np.float32)
 
                     reproject(
@@ -127,6 +134,7 @@ class HLSMosaicer:
                         blockxsize=256,
                         blockysize=256,
                     )
+                    profile = sanitize_rasterio_profile_for_write(profile, context=f"mosaic memfile {band} {date_doy}")
 
                     mf = MemoryFile()
                     ds = mf.open(**profile)
@@ -144,6 +152,10 @@ class HLSMosaicer:
             return None
 
         mosaic, out_trans = merge(memory_datasets, resampling=Resampling.nearest, nodata=np.nan)
+        if mosaic.shape[1] <= 0 or mosaic.shape[2] <= 0:
+            if self.logger:
+                self.logger.warning(f"mosaic produced empty output: band={band} date={date_doy} shape={mosaic.shape}")
+            return None
         first_profile.update(
             {
                 "height": mosaic.shape[1],
@@ -152,6 +164,7 @@ class HLSMosaicer:
                 "count": 1,
             }
         )
+        first_profile = sanitize_rasterio_profile_for_write(first_profile, context=f"mosaic output {band} {date_doy}")
 
         # Derive output name from a representative tile
         first_name = os.path.basename(str(targets[0]))

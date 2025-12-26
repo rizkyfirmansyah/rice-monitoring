@@ -16,6 +16,7 @@ from loguru import logger as _loguru_logger
 from scipy.signal import savgol_filter
 
 from .paths import RiceMapperPaths
+from app.services import config_store
 
 
 class rpartial(partial):
@@ -163,17 +164,29 @@ def run_timeseries_slice(
     log = logger or _loguru_logger
     paths.ensure_dirs()
 
-    keep_only_direction = keep_only_direction or os.environ.get("BALI_KEEP_DIRECTION", "descending") or None
+    keep_only_direction = keep_only_direction or config_store.get_str("BALI_KEEP_DIRECTION", "descending") or None
 
-    in_parquet_p = Path(in_parquet) if in_parquet else Path(os.environ.get("BALI_PIXELS_DATASET", "")) or (paths.results_dir / f"s1_pixels_{paths.aoi_slug}_ds")
+    in_parquet_p = (
+        Path(in_parquet)
+        if in_parquet
+        else Path(config_store.get_str("BALI_PIXELS_DATASET", "")) or (paths.results_dir / f"s1_pixels_{paths.aoi_slug}_ds")
+    )
     if not str(in_parquet_p):
         in_parquet_p = paths.results_dir / f"s1_pixels_{paths.aoi_slug}_ds"
 
-    slice_dir_p = Path(slice_dir) if slice_dir else Path(os.environ.get("BALI_ID_SLICE_DIR", "")) or (paths.results_dir / f"id_slices_{paths.aoi_slug}")
+    slice_dir_p = (
+        Path(slice_dir)
+        if slice_dir
+        else Path(config_store.get_str("BALI_ID_SLICE_DIR", "")) or (paths.results_dir / f"id_slices_{paths.aoi_slug}")
+    )
     if not str(slice_dir_p):
         slice_dir_p = paths.results_dir / f"id_slices_{paths.aoi_slug}"
 
-    out_dir_p = Path(out_shards_dir) if out_shards_dir else Path(os.environ.get("BALI_TS_SHARDS_DIR", "")) or (paths.results_dir / f"{paths.aoi_slug}_ts_12d_sg_shards")
+    out_dir_p = (
+        Path(out_shards_dir)
+        if out_shards_dir
+        else Path(config_store.get_str("BALI_TS_SHARDS_DIR", "")) or (paths.results_dir / f"{paths.aoi_slug}_ts_12d_sg_shards")
+    )
     if not str(out_dir_p):
         out_dir_p = paths.results_dir / f"{paths.aoi_slug}_ts_12d_sg_shards"
 

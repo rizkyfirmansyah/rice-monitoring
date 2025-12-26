@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import os
 import uuid
 
+from app.services import config_store
 
 @dataclass(frozen=True)
 class HLSDownloadResult:
@@ -698,7 +699,7 @@ def self_check_step1(
         checks["checks"]["sentinel_toolkit_lib_import"] = {"ok": False, "error": str(e)}
 
     # SNAP GPT (used by S1/S2 processing)
-    gpt_exe = os.environ.get("GPT_EXE") or ""
+    gpt_exe = config_store.get_str("GPT_EXE", "")
     checks["checks"]["gpt_exe"] = {"value": gpt_exe, "exists": bool(gpt_exe and Path(gpt_exe).exists())}
 
     return checks

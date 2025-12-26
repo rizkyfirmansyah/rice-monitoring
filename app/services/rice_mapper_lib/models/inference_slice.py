@@ -15,6 +15,7 @@ from loguru import logger as _loguru_logger
 from skimage.morphology import remove_small_holes, remove_small_objects
 
 from .paths import RiceMapperPaths
+from app.services import config_store
 
 
 def _clean_cat(s: str) -> str:
@@ -157,7 +158,7 @@ def run_inference_slice(
     dist3_shp = Path(district_shp_ind3) if district_shp_ind3 else (paths.boundaries_dir / "administrative" / "sub_district.shp")
     dist3_json = Path(district_rice_json_ind3) if district_rice_json_ind3 else (paths.results_dir / "district_rice_frac_IND_3.json")
 
-    keep_only_direction = keep_only_direction or os.environ.get("KEEP_ONLY_DIRECTION", "descending")
+    keep_only_direction = keep_only_direction or config_store.get_str("KEEP_ONLY_DIRECTION", "descending")
 
     in_path = ts_dir / f"ts_slice_{int(slice_id):04d}.parquet"
     out_path = out_dir_p / f"infer_slice_{int(slice_id):04d}_xgb.parquet"
@@ -270,7 +271,10 @@ def run_inference_slice(
     reg_norm = (
         agg["regency_name"].astype(str).str.lower().str.replace(r"[\s_]+", "", regex=True).map(_clean_cat)
     )
-    core_regencies = [_clean_cat(x).lower().replace("_", "") for x in _split_csv(os.environ.get("CORE_REGENCIES", "Tabanan,Gianyar"))]
+    core_regencies = [
+        _clean_cat(x).lower().replace("_", "")
+        for x in _split_csv(config_store.get_str("CORE_REGENCIES", "Tabanan,Gianyar"))
+    ]
     is_core = reg_norm.isin(core_regencies)
     thresh = np.full(len(reg_norm), 0.4, dtype=float)
 
@@ -282,11 +286,11 @@ def run_inference_slice(
     pred = (proba >= thresh).astype(np.uint8)
 
     # hard rules (kept as in legacy script; thresholds configurable by env if needed)
-    ndvi_range_thresh = float(os.environ.get("NDVI_RANGE_THRESH", "0.198"))
-    lswi_min_noncore = float(os.environ.get("LSWI_MIN_NONCORE", "0.04"))
-    elev_min = float(os.environ.get("ELEV_MIN", "0.0"))
-    elev_max = float(os.environ.get("ELEV_MAX", "800.0"))
-    slope_max_deg = float(os.environ.get("SLOPE_MAX_DEG", "15.0"))
+    ndvi_range_thresh = config_store.get_float("NDVI_RANGE_THRESH", 0.198)
+    lswi_min_noncore = config_store.get_float("LSWI_MIN_NONCORE", 0.04)
+    elev_min = config_store.get_float("ELEV_MIN", 0.0)
+    elev_max = config_store.get_float("ELEV_MAX", 800.0)
+    slope_max_deg = config_store.get_float("SLOPE_MAX_DEG", 15.0)
 
     ndvi_rng = agg.get(f"ndvi_{data_year}_range", np.nan).to_numpy(float)
     valid_ndvi = np.isfinite(ndvi_rng) & (ndvi_rng > ndvi_range_thresh)
@@ -338,8 +342,8 @@ def run_inference_slice(
     proba[no_rice_zone] = 0.0
 
     # morphology smoothing
-    MIN_RICE_PATCH = int(os.environ.get("MIN_RICE_PATCH", "10"))
-    MAX_HOLE_SIZE = int(os.environ.get("MAX_HOLE_SIZE", "14"))
+    MIN_RICE_PATCH = config_store.get_int("MIN_RICE_PATCH", 10)
+    MAX_HOLE_SIZE = config_store.get_int("MAX_HOLE_SIZE", 14)
     pred2d = _rasterize(pred.astype(np.uint8), agg, H, W, fill=0, dtype=np.uint8)
     rice = pred2d.astype(bool)
     rice_clean = remove_small_objects(rice, min_size=MIN_RICE_PATCH, connectivity=2)

@@ -9,6 +9,7 @@ import numpy as np
 import rasterio
 
 from .utils import normalize_workdir
+from .utils import sanitize_rasterio_profile_for_write
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,8 @@ class IndicesService:
                 pass
 
         with rasterio.open(a_path) as a, rasterio.open(b_path) as b:
+            if int(a.width) <= 0 or int(a.height) <= 0:
+                raise RuntimeError(f"Invalid raster dimensions: {a_path} -> {a.width}x{a.height}")
             A = a.read(1).astype("float32")
             B = b.read(1).astype("float32")
             if mode == "ndvi":
@@ -110,6 +113,7 @@ class IndicesService:
                 idx = _safe_div(A - B, A + B)
             profile = a.profile.copy()
             profile.update(dtype="float32", count=1, compress=compress, nodata=np.nan)
+            profile = sanitize_rasterio_profile_for_write(profile, context=f"indices {mode} {out.name}")
             with rasterio.open(tmp, "w", **profile) as dst:
                 dst.write(idx.astype("float32"), 1)
         os.replace(tmp, out)
