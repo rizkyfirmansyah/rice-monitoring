@@ -21,9 +21,7 @@ def build_id_slices(
     num_slices: int = 90,
     logger: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """
-    Library-style implementation of build_id_slices.py.
-    
+    """    
     Scans the per-pair Parquet dataset for unique pixel_id values and splits them
     into NUM_SLICES approximately equal parts.
     

@@ -1,6 +1,5 @@
 """
-This module maintains an in-process cache so library-style services can read config
-without needing a DB session parameter.
+This module maintains an in-process cache without needing a DB session parameter.
 """
 
 from __future__ import annotations

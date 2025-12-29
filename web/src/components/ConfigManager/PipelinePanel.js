@@ -44,10 +44,13 @@ export default function PipelinePanel({
   publishToGeoServer,
   availableStep1JobIds,
   availableStep2JobIds,
+  availableStep3JobIds,
   selectedStep1JobId,
   setSelectedStep1JobId,
   selectedStep2JobId,
   setSelectedStep2JobId,
+  selectedStep3JobId,
+  setSelectedStep3JobId,
   step2Enabled,
   step3Enabled,
   pipelineLogs,
@@ -489,10 +492,35 @@ export default function PipelinePanel({
               isMulti
               isDisabled={districtsLoading}
               isLoading={districtsLoading}
-              options={districts.map((district) => ({ value: district, label: district }))}
-              value={(pipelineRequest.aoi || []).map((aoi) => ({ value: aoi, label: aoi }))}
+              options={[
+                { value: '__GROUP_BALI__', label: 'Bali', isDisabled: true },
+                { value: '__ALL_AOI__', label: 'Bali (All regions)' },
+                { value: '__GROUP_DISTRICTS__', label: 'Districts', isDisabled: true },
+                ...districts.map((district) => ({ value: district, label: district })),
+              ]}
+              value={(() => {
+                const selected = Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi : [];
+                if (districts.length > 0 && selected.length === districts.length) {
+                  return [{ value: '__ALL_AOI__', label: 'Bali (All regions)' }];
+                }
+                return selected.map((aoi) => ({ value: aoi, label: aoi }));
+              })()}
               onChange={(selected) => {
                 const values = selected ? selected.map((option) => option.value) : [];
+                if (values.includes('__ALL_AOI__')) {
+                  const allValues = [...districts];
+                  setPipelineRequest((prev) => ({ ...prev, aoi: allValues }));
+
+                  const aoiSlug = slugifyAoiNames(allValues);
+                  autoSaveConfigUpdates(
+                    {
+                      BALI_AOI_NAMES: allValues.join(', '),
+                      AOI_SLUG: aoiSlug,
+                    },
+                    `AOI updated: ${allValues.join(', ')} (AOI_SLUG=${aoiSlug})`
+                  );
+                  return;
+                }
                 setPipelineRequest((prev) => ({ ...prev, aoi: values }));
 
                 const aoiSlug = slugifyAoiNames(values);
@@ -947,18 +975,50 @@ export default function PipelinePanel({
                   <span className="step-number">4</span>
                   <span className="step-name">Publish to GeoServer</span>
                 </div>
+                {availableStep3JobIds.length > 0 ? (
+                  <div style={{ marginBottom: '0.75rem' }}>
+                    <label style={{ fontSize: '0.85rem', fontWeight: 500, display: 'block', marginBottom: '0.25rem' }}>
+                      Select Step 3 Pipeline ID ({availableStep3JobIds.length} available):
+                    </label>
+                    <Select
+                      value={availableStep3JobIds.find((opt) => opt.value === selectedStep3JobId) || null}
+                      onChange={(option) => setSelectedStep3JobId(option ? option.value : null)}
+                      options={availableStep3JobIds}
+                      className="pipeline-input"
+                      classNamePrefix="select"
+                      placeholder="Select a Step 3 pipeline ID"
+                      isClearable
+                      styles={{
+                        control: (base) => ({ ...base, minHeight: '32px', fontSize: '0.9rem' }),
+                        menu: (base) => ({ ...base, zIndex: 9999 }),
+                      }}
+                    />
+                  </div>
+                ) : (
+                  step3Completed && (
+                    <div style={{ fontSize: '0.85rem', color: '#666', marginBottom: '0.75rem', fontStyle: 'italic' }}>
+                      No completed Step 3 pipelines found. Click "Refresh Outputs" to load available pipeline IDs.
+                    </div>
+                  )
+                )}
                 <button
                   onClick={publishToGeoServer}
                   className="btn btn-primary btn-step"
-                  disabled={geoserverPublishing || !geoserverEnabled}
+                  disabled={geoserverPublishing || !geoserverEnabled || (availableStep3JobIds.length > 0 && !selectedStep3JobId)}
                   title={
                     !geoserverEnabled
                       ? 'Complete Step 3 or ensure a *_class_xgb.tif exists in results/inference (then Refresh Outputs)'
+                      : availableStep3JobIds.length > 0 && !selectedStep3JobId
+                      ? 'Please select a Step 3 pipeline ID'
                       : 'Publish inference results to GeoServer'
                   }
                   style={{
-                    opacity: geoserverEnabled && !geoserverPublishing ? 1 : 0.5,
-                    cursor: geoserverEnabled && !geoserverPublishing ? 'pointer' : 'not-allowed',
+                    opacity:
+                      geoserverEnabled && !geoserverPublishing && (availableStep3JobIds.length === 0 || selectedStep3JobId) ? 1 : 0.5,
+                    cursor:
+                      geoserverEnabled && !geoserverPublishing && (availableStep3JobIds.length === 0 || selectedStep3JobId)
+                        ? 'pointer'
+                        : 'not-allowed',
                   }}
                 >
                   {geoserverPublishing ? 'Publishing...' : 'Publish to GeoServer'}

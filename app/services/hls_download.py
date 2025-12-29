@@ -2,8 +2,7 @@
 
 This module provides:
 - HLS/ECO downloads using NASA's earthaccess (via ~/.netrc)
-- Sentinel-1/2 downloads via a vendored subset of sentinel_toolkit (library-style; no subprocess)
-library, authenticated via ~/.netrc (mounted in Docker as /root/.netrc).
+- Sentinel-1/2 downloads authenticated via ~/.netrc (mounted in Docker as /root/.netrc).
 """
 
 from __future__ import annotations
@@ -72,9 +71,6 @@ def _months_in_range(start_yyyy_mm_dd: str, end_yyyy_mm_dd: str) -> List[Tuple[i
 
 class SentinelToolkitService:
     """
-    Library-style (no subprocess, no tests import) wrapper around the vendored toolkit
-    in `app/services/sentinel_toolkit_lib`.
-
     Notes:
     - `S1` uses SNAP GPT for processing (via `pre_processing.process_with_snap`), which requires
       `GPT_EXE` to exist inside the container.
@@ -812,7 +808,6 @@ def self_check_step1(
         # Not necessarily fatal for S1/S2, but fatal for HLS/ECO.
         checks["ok"] = False
 
-    # Sentinel toolkit vendored library import
     try:
         from app.services import sentinel_toolkit_lib as _stk  # noqa: F401
 

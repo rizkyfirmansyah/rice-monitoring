@@ -29,7 +29,7 @@ def _safe_div(n: np.ndarray, d: np.ndarray) -> np.ndarray:
 
 class IndicesService:
     """
-    Library implementation of NDVI/LSWI generation previously done via gdal_calc shell scripts.
+    Implementation of NDVI/LSWI generation via python library instead of gdal_calc shell script
     """
 
     def __init__(self, *, logger: Optional[Any] = None):

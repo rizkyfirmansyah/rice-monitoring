@@ -22,8 +22,6 @@ class MergeConfig:
 class MergeService:
     """
     CPU-first merge of L30 and S30 index rasters.
-
-    This is a library refactor of the `app/rs-mapper/merger.py` pipeline path.
     """
 
     def __init__(self, *, logger: Optional[Any] = None):

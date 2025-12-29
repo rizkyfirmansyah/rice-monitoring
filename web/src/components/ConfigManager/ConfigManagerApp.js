@@ -21,13 +21,13 @@ const ConfigManagerApp = () => {
   const [pipelineRequest, setPipelineRequest] = useState({
     include_training: false,
     aoi: [],
-    years: '',
-    months: [],
+    years: String(new Date().getFullYear()),
+    months: [new Date().getMonth() + 1],
     sentinel_option: 'fetch',
     sensor: 'sentinel30',
     frequency: 30,
     index: ['NDVI', 'LSWI'],
-    collection: ['s1'],
+    collection: ['s1', 's2', 'HLSS30', 'HLSL30', 'ECO_L2T_STARS'],
     time_bounds: null,
     cleanup_raw: true,
   });
@@ -62,8 +62,10 @@ const ConfigManagerApp = () => {
   // Job ID selection for steps 2 and 3
   const [availableStep1JobIds, setAvailableStep1JobIds] = useState([]);
   const [availableStep2JobIds, setAvailableStep2JobIds] = useState([]);
+  const [availableStep3JobIds, setAvailableStep3JobIds] = useState([]);
   const [selectedStep1JobId, setSelectedStep1JobId] = useState(null);
   const [selectedStep2JobId, setSelectedStep2JobId] = useState(null);
+  const [selectedStep3JobId, setSelectedStep3JobId] = useState(null);
 
   useEffect(() => {
     loadConfig();
@@ -468,6 +470,21 @@ const ConfigManagerApp = () => {
         });
         setAvailableStep2JobIds(step2JobIds);
 
+        const completedStep3Pipelines = step3Pipelines
+          .filter((p) => p.status?.toLowerCase() === 'completed')
+          .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+        const step3JobIds = [];
+        completedStep3Pipelines.forEach((p) => {
+          if (p.id && !step3JobIds.some((j) => j.value === `pipeline_${p.id}`)) {
+            step3JobIds.push({
+              value: `pipeline_${p.id}`,
+              label: `Pipeline ${p.id} - All jobs (${new Date(p.created_at).toLocaleDateString()})`,
+            });
+          }
+        });
+        setAvailableStep3JobIds(step3JobIds);
+
         if (step1Pipelines.length > 0) {
           const latestStep1 = step1Pipelines.sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
           setStep1Pipeline(latestStep1);
@@ -694,7 +711,10 @@ const ConfigManagerApp = () => {
       (selectedStep2JobId && !String(selectedStep2JobId).startsWith('pipeline_') ? Number(selectedStep2JobId) : null) ||
       step2Pipeline?.results?.rs_preprocessing?.job_id ||
       null;
-    const step3Job = step3Pipeline?.results?.rice_inference?.job_id || null;
+    const step3Job =
+      (selectedStep3JobId && !String(selectedStep3JobId).startsWith('pipeline_') ? Number(selectedStep3JobId) : null) ||
+      step3Pipeline?.results?.rice_inference?.job_id ||
+      null;
     const ctx = {};
     if (step1Job) ctx.step1_job_id = step1Job;
     if (step2Job) ctx.step2_job_id = step2Job;
@@ -706,6 +726,11 @@ const ConfigManagerApp = () => {
     try {
       setGeoserverPublishing(true);
       setMessage({ type: '', text: '' });
+      if (availableStep3JobIds.length > 0 && !selectedStep3JobId) {
+        setMessage({ type: 'error', text: 'Please select a Step 3 pipeline ID to proceed' });
+        setGeoserverPublishing(false);
+        return;
+      }
       const apiUrl = API_BASE_URL || '';
 
       const body = {
@@ -719,12 +744,15 @@ const ConfigManagerApp = () => {
             type: 'geoserver_publish',
             config: {
               input_dir: 'results/inference',
-              output_format: 'vector',
+              output_format: 'postgis',
               output_dir: 'results/inference/vectors',
               class_value: 1,
               pattern: '*_class_xgb.tif',
               cleanup_raw: pipelineRequest.cleanup_raw !== false,
               cleanup_context: _bestEffortCleanupContext(),
+              ...(selectedStep3JobId && {
+                step3_job_id: String(selectedStep3JobId).startsWith('pipeline_') ? selectedStep3JobId.replace('pipeline_', '') : selectedStep3JobId,
+              }),
             },
           },
         ],
@@ -963,10 +991,13 @@ const ConfigManagerApp = () => {
             publishToGeoServer={publishToGeoServer}
             availableStep1JobIds={availableStep1JobIds}
             availableStep2JobIds={availableStep2JobIds}
+            availableStep3JobIds={availableStep3JobIds}
             selectedStep1JobId={selectedStep1JobId}
             setSelectedStep1JobId={setSelectedStep1JobId}
             selectedStep2JobId={selectedStep2JobId}
             setSelectedStep2JobId={setSelectedStep2JobId}
+            selectedStep3JobId={selectedStep3JobId}
+            setSelectedStep3JobId={setSelectedStep3JobId}
             step2Enabled={step2Enabled}
             step3Enabled={step3Enabled}
             pipelineLogs={pipelineLogs}

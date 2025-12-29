@@ -982,7 +982,6 @@ class PipelineOrchestrator:
                     "Proceeding without HLS inputs."
                 )
 
-            # Library-style RS preprocessing (refactor of app/rs-mapper)
             from app.services.rs_mapper_lib import RSPreprocessor, RSPreprocessConfig
 
             pre = RSPreprocessor(logger=loguru_logger)
@@ -1081,10 +1080,13 @@ class PipelineOrchestrator:
             
             # Get configuration
             input_dir = config.get("input_dir", "results/inference")
-            output_format = config.get("output_format", "vector")  # "vector" or "raster"
+            output_format = config.get("output_format", "postgis")  # "vector", "raster", or "postgis"
             output_dir = config.get("output_dir")
             class_value = config.get("class_value", 1)  # 1 = rice, 0 = non-rice
             pattern = config.get("pattern", "*_class_xgb.tif")
+            pipeline_id = config.get("step3_job_id") or config.get("pipeline_id")
+            date_str = config.get("date")
+            postgis_upsert = config.get("postgis_upsert", True)
             
             # Resolve paths
             base_dir = Path(settings.DATA_BASE_DIR or settings.BALI_BASE_DIR or "data")
@@ -1108,7 +1110,10 @@ class PipelineOrchestrator:
                 output_format=output_format,
                 output_dir=output_path,
                 class_value=class_value,
-                pattern=pattern
+                pattern=pattern,
+                pipeline_id=str(pipeline_id) if pipeline_id is not None else None,
+                date_str=str(date_str) if date_str else None,
+                postgis_upsert=bool(postgis_upsert),
             )
             
             loguru_logger.info(f"Processing complete: {len(results['processed'])}/{results['total']} files processed")

@@ -129,7 +129,9 @@ class RiceInferenceService:
                 idx = int(step_cfg.get("index", 0))
                 aoi2 = str(step_cfg.get("aoi") or aoi)
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
-                outp = run_inference_slice(paths=p2, slice_id=idx, logger=self.logger)
+                model_path = step_cfg.get("xgb_model_path") or config_store.get_str("XGB_MODEL_PATH", "")
+                model_path = model_path if str(model_path).strip() else None
+                outp = run_inference_slice(paths=p2, slice_id=idx, xgb_model_path=model_path, logger=self.logger)
                 res_ok = True if outp else False
             elif step_type == "merge":
                 aoi2 = str(step_cfg.get("aoi") or aoi)

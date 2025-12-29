@@ -73,6 +73,11 @@ data/cache/**/*
 *.hdf5
 *.ckpt
 *.parquet
+*.cpg
+*.dbf
+*.prj
+*.shp
+*.shx
 
 # Frontend build (can be regenerated)
 frontend/build/

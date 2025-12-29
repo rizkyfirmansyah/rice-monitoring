@@ -109,7 +109,7 @@ def _load_config_vars_from_db_into_environ() -> None:
     except Exception:
         pass
 
-    # Also refresh the in-process config cache (so library-style code doesn't need os.environ reads).
+    # Also refresh the in-process config cache
     try:
         from app.services import config_store
 
@@ -1264,10 +1264,22 @@ def get_config_schema():
             "default": current_values.get("BALI_BASE_DIR", "/app/data"),
             "required": False
         },
+        "GEOSERVER_DATA_ROOT": {
+            "description": "GeoServer-visible data root for file-based stores (e.g., /var/local/geoserver/data)",
+            "type": "string",
+            "default": current_values.get("GEOSERVER_DATA_ROOT", "/var/local/geoserver/data"),
+            "required": False
+        },
         "GPT_EXE": {
             "description": "ESA SNAP GPT executable path (e.g., /esa-snap/bin/gpt)",
             "type": "string",
             "default": current_values.get("GPT_EXE", "/esa-snap/bin/gpt"),
+            "required": False
+        },
+        "XGB_MODEL_PATH": {
+            "description": "XGBoost rice model path used by Step 3 inference",
+            "type": "string",
+            "default": current_values.get("XGB_MODEL_PATH", "/app/data/results/model/xgb_rice_model.joblib"),
             "required": False
         },
 

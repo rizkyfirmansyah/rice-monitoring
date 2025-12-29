@@ -1,10 +1,13 @@
 """Pipeline step to convert inference TIF files to GeoServer layers"""
 import os
 import sys
+import re
+from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Dict, Any, Literal, Union
 import argparse
 import logging
+from sqlalchemy import text
 
 # Disable OpenCL before importing GDAL/GeoStack
 os.environ.setdefault("CPL_OPENCL", "NO")
@@ -23,12 +26,13 @@ except ImportError as e:
 
 from app.services.geoserver import GeoServerClient
 from app.config import settings
+from app.database import engine
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
-def polygonize_tif(input_tif: Path, output_shp: Path, class_value: int = 1) -> bool:
+def polygonize_tif(input_tif: Path, output_shp: Optional[Path], class_value: int = 1) -> Optional["gpd.GeoDataFrame"]:
     """
     Convert binary TIF to vector polygons.
     
@@ -52,7 +56,7 @@ def polygonize_tif(input_tif: Path, output_shp: Path, class_value: int = 1) -> b
         
         if not np.any(mask):
             logger.warning(f"No pixels with value {class_value} found in {input_tif}")
-            return False
+            return None
         
         # Polygonize
         results = (
@@ -72,18 +76,69 @@ def polygonize_tif(input_tif: Path, output_shp: Path, class_value: int = 1) -> b
             gdf = gdf.dissolve(by="class")
             gdf = gdf.reset_index()
         
-        # Ensure output directory exists
-        output_shp.parent.mkdir(parents=True, exist_ok=True)
+        if output_shp is not None:
+            # Ensure output directory exists
+            output_shp.parent.mkdir(parents=True, exist_ok=True)
+
+            # Save to shapefile
+            gdf.to_file(output_shp, driver="ESRI Shapefile")
+            logger.info(f"Created shapefile: {output_shp} with {len(gdf)} features")
         
-        # Save to shapefile
-        gdf.to_file(output_shp, driver="ESRI Shapefile")
-        logger.info(f"Created shapefile: {output_shp} with {len(gdf)} features")
-        
-        return True
+        return gdf
         
     except Exception as e:
         logger.error(f"Error polygonizing {input_tif}: {e}")
-        return False
+        return None
+
+
+def _sanitize_table_name(name: str) -> str:
+    safe = re.sub(r"[^0-9A-Za-z_]+", "_", str(name or "").strip()).strip("_").lower()
+    return safe or "rice_classification"
+
+
+def _upsert_postgis(
+    *,
+    gdf: "gpd.GeoDataFrame",
+    table_name: str,
+    pipeline_id: Optional[str],
+    date_str: str,
+    layer_name: str,
+    class_value: int,
+) -> None:
+    if engine is None:
+        logger.warning("[publish_inference] database engine not configured; skipping PostGIS upsert")
+        return
+
+    if gdf.empty:
+        logger.warning("[publish_inference] empty GeoDataFrame; skipping PostGIS upsert")
+        return
+
+    # Ensure EPSG:4326
+    if gdf.crs is None:
+        gdf = gdf.set_crs("EPSG:4326")
+    elif str(gdf.crs).lower() not in ("epsg:4326", "epsg:4326+0"):
+        gdf = gdf.to_crs("EPSG:4326")
+
+    geom = gdf.geometry.unary_union
+    if geom is None or geom.is_empty:
+        logger.warning("[publish_inference] empty geometry after dissolve; skipping PostGIS upsert")
+        return
+
+    table = _sanitize_table_name(table_name)
+    pid = str(pipeline_id or "unknown")
+    pid_date = f"{pid}_{date_str}"
+
+    create_sql = text(
+        f\"\"\"\n        CREATE TABLE IF NOT EXISTS public.\"{table}\" (\n            pipeline_id_date text PRIMARY KEY,\n            layer_name text,\n            date date,\n            class integer,\n            created_at timestamptz DEFAULT now(),\n            updated_at timestamptz DEFAULT now(),\n            geom geometry(MultiPolygon, 4326)\n        );\n        \"\"\"\n    )
+    upsert_sql = text(
+        f\"\"\"\n        INSERT INTO public.\"{table}\" (pipeline_id_date, layer_name, date, class, geom)\n        VALUES (:pid_date, :layer_name, :date_val, :class_val, ST_Multi(ST_GeomFromText(:wkt, 4326)))\n        ON CONFLICT (pipeline_id_date)\n        DO UPDATE SET\n            layer_name = EXCLUDED.layer_name,\n            date = EXCLUDED.date,\n            class = EXCLUDED.class,\n            geom = EXCLUDED.geom,\n            updated_at = now();\n        \"\"\"\n    )
+
+    with engine.begin() as conn:
+        conn.execute(create_sql)
+        conn.execute(
+            upsert_sql,
+            {\n                "pid_date": pid_date,\n                "layer_name": str(layer_name),\n                "date_val": date_str,\n                "class_val": int(class_value),\n                "wkt": geom.wkt,\n            },\n        )
+    logger.info(f"[publish_inference] upserted PostGIS row: {table} {pid_date}")
 
 
 def create_rice_style_sld() -> str:
@@ -180,38 +235,74 @@ def publish_tif_as_vector(
     geoserver_client: GeoServerClient,
     output_dir: Path,
     class_value: int = 1,
+    geoserver_data_root: Optional[str] = None,
+    pipeline_id: Optional[str] = None,
+    date_str: Optional[str] = None,
+    postgis_upsert: bool = True,
+    postgis_only: bool = False,
 ) -> PublishResult:
     """Convert TIF to vector and publish as vector layer in GeoServer"""
     try:
-        # Convert TIF to shapefile
-        output_shp = output_dir / f"{layer_name}.shp"
-        
-        if not polygonize_tif(tif_path, output_shp, class_value):
+        # Convert TIF to vector polygons
+        output_shp = None if postgis_only else (output_dir / f"{layer_name}.shp")
+
+        gdf = polygonize_tif(tif_path, output_shp, class_value)
+        if gdf is None:
             # Common, non-fatal case: there are no class=1 pixels → nothing to publish.
             # Treat as skipped so the overall publish job doesn't fail the whole batch.
             logger.warning(f"Skipping vector publish; no class={class_value} pixels in {tif_path}")
             return "skipped_no_pixels"
+        if postgis_upsert:
+            dt = date_str
+            if not dt:
+                ts = datetime.utcfromtimestamp(tif_path.stat().st_mtime)
+                dt = ts.strftime("%Y-%m-%d")
+            _upsert_postgis(
+                gdf=gdf,
+                table_name=f\"{layer_name}_rice_classification\",
+                pipeline_id=pipeline_id,
+                date_str=dt,
+                layer_name=layer_name,
+                class_value=class_value,
+            )
         
-        # Ensure workspace exists
-        geoserver_client.create_workspace()
-        
-        # Create data store pointing to shapefile directory
-        store_name = "inference_vectors"
-        store_path = str(output_dir)
-        geoserver_client.create_datastore(store_name, store_type="file", path=store_path)
-        
-        # Create and apply style
-        style_name = "rice_classification"
-        sld_content = create_rice_style_sld()
-        geoserver_client.create_style(style_name, sld_content)
-        
-        # Publish vector layer
-        success = geoserver_client.publish_vector_layer(layer_name, store_name, style_name)
-        
-        if success:
-            logger.info(f"Published vector layer '{layer_name}' from {tif_path}")
+        if postgis_only:
             return "published"
-        return "failed"
+
+        try:
+            # Ensure workspace exists
+            geoserver_client.create_workspace()
+            
+            # Create data store pointing to the shapefile itself (GeoServer expects a .shp URL)
+            store_name = "inference_vectors"
+            store_path = str(output_shp)
+            if geoserver_data_root:
+                try:
+                    rel = output_shp.resolve().relative_to(Path(settings.BALI_BASE_DIR).resolve())
+                    store_path = str(Path(geoserver_data_root) / rel)
+                except Exception:
+                    pass
+            geoserver_client.create_datastore(store_name, store_type="file", path=store_path)
+            
+            # Create and apply style
+            style_name = "rice_classification"
+            sld_content = create_rice_style_sld()
+            geoserver_client.create_style(style_name, sld_content)
+            
+            # Publish vector layer
+            success = geoserver_client.publish_vector_layer(layer_name, store_name, style_name)
+            
+            if success:
+                logger.info(f"Published vector layer '{layer_name}' from {tif_path}")
+                return "published"
+            return "failed"
+        except Exception as e:
+            if postgis_upsert:
+                logger.warning(
+                    f"GeoServer publish failed for {layer_name}, but PostGIS upsert succeeded: {e}"
+                )
+                return "published"
+            raise
         
     except Exception as e:
         logger.error(f"Failed to publish vector layer: {e}")
@@ -220,20 +311,29 @@ def publish_tif_as_vector(
 
 def process_inference_results(
     input_dir: Path,
-    output_format: str = "vector",  # "vector" or "raster"
+    output_format: str = "postgis",  # "vector", "raster", or "postgis"
     output_dir: Optional[Path] = None,
     class_value: int = 1,
-    pattern: str = "*_class_xgb.tif"
+    pattern: str = "*_class_xgb.tif",
+    geoserver_data_root: Optional[str] = None,
+    pipeline_id: Optional[str] = None,
+    date_str: Optional[str] = None,
+    postgis_upsert: bool = True,
+    postgis_only: bool = False,
 ) -> Dict[str, Any]:
     """
     Process all inference TIF files and publish to GeoServer.
     
     Args:
         input_dir: Directory containing inference TIF files
-        output_format: "vector" or "raster"
+        output_format: "vector", "raster", or "postgis"
         output_dir: Directory for output shapefiles (if vector)
         class_value: Class value to extract (1 = rice)
         pattern: File pattern to match
+        geoserver_data_root: Optional GeoServer-visible data root
+        pipeline_id: Optional pipeline identifier for PostGIS upsert key
+        date_str: Optional date override for PostGIS upsert key
+        postgis_upsert: Whether to upsert results into PostGIS
     
     Returns:
         Dictionary with processing results
@@ -245,8 +345,9 @@ def process_inference_results(
         "total": 0
     }
     
-    # Initialize GeoServer client
-    geoserver_client = GeoServerClient()
+    # Initialize GeoServer client (skip when using postgis-only mode)
+    geoserver_client = GeoServerClient() if output_format != "postgis" else None
+    geoserver_data_root = geoserver_data_root or os.environ.get("GEOSERVER_DATA_ROOT")
     
     # Find all matching TIF files
     tif_files = list(input_dir.glob(pattern))
@@ -259,13 +360,21 @@ def process_inference_results(
         layer_name = tif_path.stem.replace("_class_xgb", "").replace("_", "_")
         
         try:
-            if output_format == "vector":
+            if output_format in ("vector", "postgis"):
                 if output_dir is None:
                     output_dir = input_dir / "vectors"
                 
                 outcome = publish_tif_as_vector(
-                    tif_path, layer_name, geoserver_client, 
-                    output_dir, class_value
+                    tif_path,
+                    layer_name,
+                    geoserver_client,
+                    output_dir,
+                    class_value,
+                    geoserver_data_root,
+                    pipeline_id,
+                    date_str,
+                    postgis_upsert,
+                    output_format == "postgis",
                 )
             else:  # raster
                 success = publish_tif_as_raster(tif_path, layer_name, geoserver_client)
@@ -334,7 +443,8 @@ def main():
         output_format=args.output_format,
         output_dir=output_dir,
         class_value=args.class_value,
-        pattern=args.pattern
+        pattern=args.pattern,
+        geoserver_data_root=os.environ.get("GEOSERVER_DATA_ROOT"),
     )
     
     logger.info(f"Processing complete:")
@@ -352,4 +462,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

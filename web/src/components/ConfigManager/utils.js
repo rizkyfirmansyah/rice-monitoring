@@ -44,6 +44,7 @@ export const groupedVariables = {
     'GEOSERVER_WORKSPACE',
     'GEOSERVER_STORE_NAME',
     'GEOSERVER_PORT',
+    'GEOSERVER_DATA_ROOT',
   ],
   Other: [],
 };

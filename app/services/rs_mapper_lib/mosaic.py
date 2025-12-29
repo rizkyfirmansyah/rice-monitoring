@@ -51,8 +51,6 @@ class MosaicConfig:
 class HLSMosaicer:
     """
     Mosaics per-date HLS tiles (S30/L30) into band mosaics.
-
-    This is a library refactor of the old `mosaic_L30_job.py` + `run_mosaicer.sh` flow.
     """
 
     def __init__(self, *, logger: Optional[Any] = None):

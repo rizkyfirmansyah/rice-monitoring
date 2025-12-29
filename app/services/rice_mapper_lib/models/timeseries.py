@@ -158,7 +158,6 @@ def run_timeseries_slice(
     logger: Optional[Any] = None,
 ) -> Optional[str]:
     """
-    Library-style implementation of `run_timeseries_slices.py` without CLI side effects.
     Returns the output parquet path (or None if nothing to do).
     """
     log = logger or _loguru_logger

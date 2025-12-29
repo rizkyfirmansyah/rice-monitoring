@@ -11,17 +11,12 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = "postgresql://user:password@localhost:5432/rice_monitoring"
     
-    # Paths to modules (now under app directory)
-    #
-    # NOTE: Sentinel download is now implemented as services:
+    # Paths to modules
     # - HLS/ECO via `app/services/hls_download.py` (earthaccess)
-    # - S1/S2 via `app/services/hls_download.py` (vendored library code under app/services/sentinel_toolkit_lib)
-    #
-    # Keep this setting only for backward compatibility with older .env files; it is no longer required.
+    # - S1/S2 via `app/services/hls_download.py`
+    
     SENTINEL_TOOLKIT_PATH: Optional[str] = None
     RS_MAPPER_PATH: Optional[str] = None
-    # Rice ML is now implemented as a library (`app/services/rice_mapper_lib`).
-    # Keep this key only for backward compatibility with older .env files; it is no longer required.
     RICE_MAPPER_PATH: Optional[str] = None
     
     # Base directories
@@ -97,7 +92,6 @@ class Settings(BaseSettings):
             if potential_path.exists():
                 self.RICE_MAPPER_PATH = str(potential_path)
 
-        # RS preprocessing is now implemented as a library (`app/services/rs_mapper_lib`).
         # Keep RS_MAPPER_PATH only for backward compatibility with older .env files.
         if self.RS_MAPPER_PATH is not None and self.RS_MAPPER_PATH and not Path(self.RS_MAPPER_PATH).is_absolute():
             potential_path = app_dir / self.RS_MAPPER_PATH
