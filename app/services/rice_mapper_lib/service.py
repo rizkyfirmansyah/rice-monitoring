@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -21,29 +22,59 @@ class RiceMapperRunConfig:
 
 
 class RiceTrainingService:
-    """
-    Library-style wrapper around `app/rice-mapper/main_ML.py`.
-    """
 
     def __init__(self, *, logger: Optional[Any] = None):
         self.logger = logger
 
     def run(self, *, cfg: RiceMapperRunConfig) -> Dict[str, Any]:
         base = str(cfg.bali_base_dir)
-        # Training logic is not yet fully ported (main_ML.py is large). For now we keep training disabled.
-        # This class remains as a placeholder so orchestrator can still call it if needed.
+        env = {"BALI_BASE_DIR": base}
+        if cfg.extra_env:
+            env.update({k: str(v) for k, v in cfg.extra_env.items()})
+        os.environ.update(env)
+
         aoi = cfg.aoi or config_store.get_str("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
-        raise RuntimeError(
-            "Rice training is not yet migrated to library-style modules. "
-            "Please keep `include_training=false` for now."
+        paths = RiceMapperPaths(base_dir=base, aoi_names=[aoi])
+
+        from .models import train_xgb_rice_model
+        from .models.train_xgb_rice_model import TrainXGBConfig
+
+        label_col = config_store.get_str("TRAIN_LABEL_COL", "label")
+        max_rows = config_store.get_int("TRAIN_MAX_ROWS", 0) or None
+
+        s1_pixels = config_store.get_str("TRAIN_S1_PIXELS_PARQUET", "")
+        ndvi = config_store.get_str("TRAIN_NDVI_PARQUET", "")
+        lswi = config_store.get_str("TRAIN_LSWI_PARQUET", "")
+        dem = config_store.get_str("TRAIN_DEM_PARQUET", "")
+        model_out = config_store.get_str("TRAIN_MODEL_OUT", "")
+
+        params_raw = config_store.get_str("TRAIN_XGB_PARAMS", "")
+        xgb_params = None
+        if params_raw:
+            try:
+                xgb_params = json.loads(params_raw)
+            except Exception:
+                xgb_params = None
+
+        train_cfg = TrainXGBConfig(
+            paths=paths,
+            s1_pixels_parquet=s1_pixels or None,
+            ndvi_parquet=ndvi or None,
+            lswi_parquet=lswi or None,
+            dem_parquet=dem or None,
+            label_col=label_col,
+            model_out=model_out or None,
+            max_rows=max_rows,
+            xgb_params=xgb_params,
         )
+        out = train_xgb_rice_model(cfg=train_cfg, logger=self.logger)
+        return out
 
 
 class RiceInferenceService:
     """
-    Library-style wrapper around the existing rice-mapper inference scripts.
 
-    We keep behavior compatible with the current pipeline:
+    The current pipeline:
       - build_id_slices.py (creates slice_XXXX.parquet files - PREREQUISITE)
       - run_timeseries_slices.py (processes each slice)
       - run_inference_slice.py (runs ML model on each timeseries slice)
@@ -181,5 +212,3 @@ def generate_inference_steps_for_all_slices(
     })
     
     return steps
-
-
