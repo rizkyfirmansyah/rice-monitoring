@@ -57,6 +57,7 @@ export default function PipelinePanel({
   const [isOutputsExpanded, setIsOutputsExpanded] = useState(false);
   const [isPipelinesExpanded, setIsPipelinesExpanded] = useState(false);
   const [expandedPipelineItems, setExpandedPipelineItems] = useState(new Set());
+  const [showStep2Confirm, setShowStep2Confirm] = useState(false);
 
   const monthOptions = useMemo(
     () => [
@@ -87,6 +88,26 @@ export default function PipelinePanel({
   const step1Completed = step1Pipeline?.status === 'completed';
   const step2Completed = step2Pipeline?.status === 'completed';
   const step3Completed = step3Pipeline?.status === 'completed';
+
+  const step2Selection = useMemo(() => {
+    const raw = pipelineRequest?.collection;
+    let items = [];
+    if (Array.isArray(raw)) {
+      items = raw;
+    } else if (typeof raw === 'string') {
+      items = raw.split(',').map((part) => part.trim()).filter(Boolean);
+    } else if (raw != null) {
+      items = [raw];
+    }
+    const normalized = items.map((item) => String(item).trim().toUpperCase()).filter(Boolean);
+    if (normalized.length === 0) {
+      normalized.push('S1');
+    }
+    const supported = new Set(['HLSS30', 'HLSL30', 'ECO_L2T_STARS', 'S1']);
+    const willProcess = normalized.filter((c) => supported.has(c));
+    const willSkip = normalized.filter((c) => !supported.has(c));
+    return { normalized, willProcess, willSkip };
+  }, [pipelineRequest]);
 
   const sortedRecentPipelines = useMemo(() => {
     const arr = Array.isArray(recentPipelines) ? recentPipelines.slice() : [];
@@ -231,6 +252,80 @@ export default function PipelinePanel({
 
   return (
     <div id={getGroupId('Master Pipeline')} className="config-group pipeline-group">
+      {showStep2Confirm && (
+        <div
+          className="pipeline-modal-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setShowStep2Confirm(false);
+            }
+          }}
+        >
+          <div className="pipeline-modal">
+            <div className="pipeline-modal-title">Confirm Step 2: RS Preprocessing</div>
+            <div className="pipeline-modal-body">
+              <div className="pipeline-modal-section">
+                <strong>Selected collections</strong>
+                <div className="pipeline-modal-pills">
+                  {step2Selection.normalized.map((c) => (
+                    <span key={c} className="pipeline-modal-pill">
+                      {c}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="pipeline-modal-section">
+                <strong>Will process (Step 2 supported)</strong>
+                <div className="pipeline-modal-pills">
+                  {step2Selection.willProcess.length > 0 ? (
+                    step2Selection.willProcess.map((c) => (
+                      <span key={c} className="pipeline-modal-pill supported">
+                        {c}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="pipeline-modal-pill muted">None</span>
+                  )}
+                </div>
+              </div>
+              <div className="pipeline-modal-section">
+                <strong>Will skip (not yet supported)</strong>
+                <div className="pipeline-modal-pills">
+                  {step2Selection.willSkip.length > 0 ? (
+                    step2Selection.willSkip.map((c) => (
+                      <span key={c} className="pipeline-modal-pill unsupported">
+                        {c}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="pipeline-modal-pill muted">None</span>
+                  )}
+                </div>
+              </div>
+              {selectedStep1JobId && (
+                <div className="pipeline-modal-section">
+                  <strong>Step 1 job</strong>
+                  <div className="pipeline-modal-subtext">{selectedStep1JobId}</div>
+                </div>
+              )}
+            </div>
+            <div className="pipeline-modal-actions">
+              <button className="btn btn-secondary" onClick={() => setShowStep2Confirm(false)}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => {
+                  setShowStep2Confirm(false);
+                  runStep2();
+                }}
+              >
+                Confirm & Run Step 2
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <h3 className="group-title">
         Scheduled Pipeline (All Steps)
         <span className="group-count">(download → preprocess → ML → publish)</span>
@@ -323,7 +418,7 @@ export default function PipelinePanel({
               <span style={{ fontSize: '0.85rem', color: '#666' }}>({inferenceOutputs.items?.length || 0} items)</span>
             )}
           </div>
-          {inferenceOutputs?.exists && (
+          {inferenceOutputs?.exists && (inferenceOutputs.items?.length || 0) > 0 && (
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -766,7 +861,7 @@ export default function PipelinePanel({
                   )
                 )}
                 <button
-                  onClick={runStep2}
+                  onClick={() => setShowStep2Confirm(true)}
                   className="btn btn-primary btn-step"
                   disabled={step2Loading || !step2Enabled || (availableStep1JobIds.length > 0 && !selectedStep1JobId)}
                   title={
@@ -940,5 +1035,3 @@ export default function PipelinePanel({
     </div>
   );
 }
-
-

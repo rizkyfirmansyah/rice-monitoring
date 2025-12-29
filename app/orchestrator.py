@@ -393,6 +393,30 @@ class PipelineOrchestrator:
                 )
             except Exception:
                 pass
+
+            # Optional Step 1b: process existing S1 zips once download completes.
+            opt = str(dl_config.get("OPTION") or "").lower().strip()
+            auto_process = config.get("AUTO_PROCESS")
+            if auto_process is None:
+                auto_process = config.get("auto_process", True)
+            if opt == "download" and bool(auto_process):
+                s1_info = result.results_by_collection.get("S1") if isinstance(result.results_by_collection, dict) else None
+                s1_entries = list((s1_info or {}).get("downloaded_entries") or [])
+                if s1_entries:
+                    process_config = {
+                        "BOUNDS": dl_config["BOUNDS"],
+                        "TIME_BOUNDS": dl_config.get("TIME_BOUNDS"),
+                        "COLLECTION": "S1",
+                        "OPTION": "process",
+                        "OUTDIR_BASE": dl_config["OUTDIR_BASE"],
+                        "PROCESS_ENTRIES": s1_entries,
+                    }
+                    process_job = self.create_job("sentinel_process", process_config)
+                    try:
+                        self.execute_sentinel_process(process_job, process_config)
+                        job.job_metadata = {**(job.job_metadata or {}), "post_process_job_id": int(process_job.id)}
+                    except Exception:
+                        pass
             
         except Exception as e:
             job.status = JobStatus.FAILED
@@ -402,6 +426,69 @@ class PipelineOrchestrator:
                 std_logger.error(f"Failed Sentinel download job {job.id}: {e}", exc_info=True)
             else:
                 print(f"Failed Sentinel download job {job.id}: {e}")
+        finally:
+            self.db_session.commit()
+
+    def execute_sentinel_process(self, job: Job, config: Dict[str, Any]):
+        """Process existing Sentinel-1 zip files (post-download Step 1b)."""
+        self._refresh_env()
+        job.status = JobStatus.RUNNING
+        job.started_at = datetime.utcnow()
+        self.db_session.commit()
+
+        std_logger = None
+        loguru_logger = None
+
+        try:
+            std_logger, loguru_logger = setup_logging(
+                self.db_session,
+                "sentinel_toolkit",
+                job.id,
+                settings.LOG_LEVEL
+            )
+
+            bounds = config.get("BOUNDS") or config.get("bounds")
+            if not bounds:
+                raise ValueError("BOUNDS must be provided for processing")
+
+            time_bounds = config.get("TIME_BOUNDS") or config.get("time_bounds")
+            outdir_base = config.get("OUTDIR_BASE") or str(Path(settings.SENTINEL_DOWNLOADS_DIR))
+            process_entries = config.get("PROCESS_ENTRIES") or config.get("process_entries") or []
+
+            from app.services.hls_download import download_collections
+
+            result = download_collections(
+                bounds=bounds,
+                time_bounds=time_bounds,
+                collection="S1",
+                outdir_base=str(outdir_base),
+                option="process",
+                logger=loguru_logger,
+                db_session=self.db_session,
+                job_id=int(job.id),
+                process_entries=process_entries,
+            )
+
+            job.status = JobStatus.COMPLETED
+            job.completed_at = datetime.utcnow()
+            job.job_metadata = {
+                "collection": "S1",
+                "type": "process_only",
+                "outdir_base": result.outdir_base,
+                "results_by_collection": result.results_by_collection,
+                "files_processed": result.files_downloaded,
+                "processed_files": result.downloaded_files,
+            }
+            loguru_logger.info(f"Completed Sentinel process job {job.id}")
+
+        except Exception as e:
+            job.status = JobStatus.FAILED
+            job.error_message = str(e)
+            job.completed_at = datetime.utcnow()
+            if std_logger:
+                std_logger.error(f"Failed Sentinel process job {job.id}: {e}", exc_info=True)
+            else:
+                print(f"Failed Sentinel process job {job.id}: {e}")
         finally:
             self.db_session.commit()
     
@@ -744,6 +831,33 @@ class PipelineOrchestrator:
             # Allow single index ("NDVI") or multiple (["NDVI","LSWI"]) for downstream merge/count_valid.
             index = config.get("index", "NDVI")
 
+            def _normalize_collections(raw: Any) -> List[str]:
+                if raw is None:
+                    return []
+                if isinstance(raw, str):
+                    s = raw.strip()
+                    if not s:
+                        return []
+                    if s.startswith("[") and s.endswith("]"):
+                        try:
+                            loaded = json.loads(s)
+                            raw = loaded
+                        except Exception:
+                            pass
+                    if isinstance(raw, str):
+                        return [p.strip() for p in raw.split(",") if p.strip()]
+                if isinstance(raw, (list, tuple, set)):
+                    out: List[str] = []
+                    for item in raw:
+                        if item is None:
+                            continue
+                        if isinstance(item, str) and "," in item:
+                            out.extend([p.strip() for p in item.split(",") if p.strip()])
+                        else:
+                            out.append(str(item).strip())
+                    return [c for c in out if c]
+                return [str(raw).strip()]
+
             # Normalize workdir: UI often sends "data" (relative), but inside the container
             # the canonical data volume is settings.BALI_BASE_DIR (/app/data).
             if workdir:
@@ -790,13 +904,35 @@ class PipelineOrchestrator:
 
             # HLS input roots: Step 1 stores under /sentinel_downloads/{hlss30,hlsl30,eco}/<year>/...
             # Prefer exact outdirs from Step 1 job metadata; fall back to canonical defaults.
+            selected_collections = _normalize_collections(config.get("collection") or config.get("collections"))
+            selected_collections_uc = [c.upper() for c in selected_collections if str(c).strip()]
+            hls_collection_set = {"HLSS30", "HLSL30", "ECO_L2T_STARS"}
+            hls_selected = [c for c in selected_collections_uc if c in hls_collection_set]
+            non_hls_selected = [c for c in selected_collections_uc if c not in hls_collection_set]
+            if not selected_collections_uc:
+                hls_selected = ["HLSS30", "HLSL30", "ECO_L2T_STARS"]
+
             hls_input_dirs: List[str] = []
-            if isinstance(results_by_collection, dict):
+            if isinstance(results_by_collection, dict) and hls_selected:
                 for k, v in results_by_collection.items():
-                    if str(k).upper() in ("HLSS30", "HLSL30", "ECO_L2T_STARS") and isinstance(v, dict) and v.get("outdir"):
+                    k_uc = str(k).upper()
+                    if k_uc in hls_selected and isinstance(v, dict) and v.get("outdir"):
                         hls_input_dirs.append(str(v.get("outdir")))
-            if not hls_input_dirs:
-                hls_input_dirs = [str(Path(sb) / "hlss30"), str(Path(sb) / "hlsl30"), str(Path(sb) / "eco")]
+            if not hls_input_dirs and hls_selected:
+                dir_map = {"HLSS30": "hlss30", "HLSL30": "hlsl30", "ECO_L2T_STARS": "eco"}
+                for col in hls_selected:
+                    dname = dir_map.get(col)
+                    if dname:
+                        hls_input_dirs.append(str(Path(sb) / dname))
+
+            # S1 input roots (for pixel extraction)
+            s1_input_dirs: List[str] = []
+            if isinstance(results_by_collection, dict):
+                s1_meta = results_by_collection.get("S1") or results_by_collection.get("s1")
+                if isinstance(s1_meta, dict) and s1_meta.get("outdir"):
+                    s1_input_dirs.append(str(s1_meta.get("outdir")))
+            if not s1_input_dirs:
+                s1_input_dirs = [str(Path(sb) / "s1")]
 
             # Pick a year dir to validate presence
             hls_year_dirs = [Path(d) / str(int(year)) for d in hls_input_dirs]
@@ -807,14 +943,44 @@ class PipelineOrchestrator:
             requested_steps = config.get("steps") or steps
             requested_steps = list(requested_steps) if isinstance(requested_steps, list) else [str(requested_steps)]
             needs_hls = any(s in ("mosaic", "indices", "merge", "count_valid") for s in requested_steps)
-            if needs_hls:
+            if needs_hls and hls_selected:
+                def _detect_hls_years(dirs: List[str]) -> List[int]:
+                    years_found: List[int] = []
+                    for root in dirs:
+                        p = Path(str(root))
+                        if not p.exists():
+                            continue
+                        for yd in p.iterdir():
+                            if not yd.is_dir() or not yd.name.isdigit():
+                                continue
+                            if any(yd.glob("HLS.*.tif")):
+                                years_found.append(int(yd.name))
+                    return sorted(set(years_found))
+
                 has_any_hls = any(d.exists() and any(d.glob("HLS.*.tif")) for d in hls_year_dirs)
                 if not has_any_hls:
+                    available_years = _detect_hls_years(hls_input_dirs)
+                    if available_years and int(year) not in available_years:
+                        chosen_year = max(available_years)
+                        loguru_logger.warning(
+                            f"No HLS data found for year={int(year)}. "
+                            f"Available HLS years: {available_years}. "
+                            f"Using year={chosen_year}."
+                        )
+                        year = int(chosen_year)
+                        hls_year_dirs = [Path(d) / str(int(year)) for d in hls_input_dirs]
+                        has_any_hls = any(d.exists() and any(d.glob("HLS.*.tif")) for d in hls_year_dirs)
+                if not has_any_hls:
                     raise RuntimeError(
-                        f"Step 2 requires HLS inputs, but none were found under: {[str(d) for d in hls_year_dirs]}. "
-                        f"Step 1 outputs are under {sb}. If you downloaded only S2 (/s2/...), "
-                        "select an HLS collection (HLSS30/HLSL30) for Step 1, or extend Step 2 to handle S2."
+                        f"Step 2 requires HLS inputs for collections {hls_selected}, but none were found under: "
+                        f"{[str(d) for d in hls_year_dirs]}. Step 1 outputs are under {sb}. "
+                        "Select an HLS collection (HLSS30/HLSL30/ECO_L2T_STARS) for Step 1, or extend Step 2 to handle S1/S2."
                     )
+            elif needs_hls and not hls_selected:
+                loguru_logger.warning(
+                    f"Step 2 requested HLS-only steps {requested_steps}, but selected collections were {selected_collections_uc or ['<none>']}. "
+                    "Proceeding without HLS inputs."
+                )
 
             # Library-style RS preprocessing (refactor of app/rs-mapper)
             from app.services.rs_mapper_lib import RSPreprocessor, RSPreprocessConfig
@@ -830,6 +996,11 @@ class PipelineOrchestrator:
                 index=index,
                 outdir=str(config.get("outdir", "mosaic_imageries")),
                 steps=list(steps) if isinstance(steps, list) else None,
+                s1_input_dirs=s1_input_dirs,
+                aoi_names=config.get("aoi") or config.get("AOI"),
+                template_tif=config.get("template_tif"),
+                district_shp=config.get("district_shp"),
+                district_field=str(config.get("district_field") or "district"),
             )
             outputs = pre.run(cfg=rs_cfg)
             loguru_logger.info(f"RS preprocessing outputs: {outputs}")
@@ -846,6 +1017,10 @@ class PipelineOrchestrator:
                     "sentinel_downloads_base": sb,
                     "hls_input_dirs": hls_input_dirs,
                     "hls_year_dirs": [str(d) for d in hls_year_dirs],
+                    "s1_input_dirs": s1_input_dirs,
+                    "selected_collections": selected_collections_uc,
+                    "hls_collections": hls_selected,
+                    "non_hls_collections": non_hls_selected,
                 },
             }
             loguru_logger.info(f"Completed RS preprocessing job {job.id}")
@@ -1107,6 +1282,14 @@ class PipelineOrchestrator:
                         "status": job.status.value,
                         "error": job.error_message
                     }
+                elif step_type == "sentinel_process":
+                    job = self.create_job("sentinel_process", step_config)
+                    self.execute_sentinel_process(job, step_config)
+                    results[step_name] = {
+                        "job_id": job.id,
+                        "status": job.status.value,
+                        "error": job.error_message,
+                    }
                     
                 elif step_type == "rice_training":
                     job = self.create_job("rice_training", step_config)
@@ -1189,7 +1372,7 @@ class PipelineOrchestrator:
 
                 # Pre-create job record so UI can follow logs immediately
                 job: Optional[Job] = None
-                if step_type in ("sentinel_download", "rs_preprocessing", "rice_training", "rice_inference", "geoserver_publish"):
+                if step_type in ("sentinel_download", "sentinel_process", "rs_preprocessing", "rice_training", "rice_inference", "geoserver_publish"):
                     job = self.create_job(step_type, step_config)
                     results[step_name] = {"job_id": job.id, "status": job.status.value, "error": None}
                     pipeline.results = results
@@ -1197,6 +1380,8 @@ class PipelineOrchestrator:
 
                 if step_type == "sentinel_download":
                     self.execute_sentinel_download(job, step_config)  # type: ignore[arg-type]
+                elif step_type == "sentinel_process":
+                    self.execute_sentinel_process(job, step_config)  # type: ignore[arg-type]
                 elif step_type == "rs_preprocessing":
                     self.execute_rs_preprocessing(job, step_config)  # type: ignore[arg-type]
                 elif step_type == "rice_training":
@@ -1228,6 +1413,15 @@ class PipelineOrchestrator:
                                 paths=list(md.get("downloaded_files") or []),
                                 artifact_type="file",
                                 extra={"outdir_base": md.get("outdir_base"), "collections": md.get("collections")},
+                            )
+                        elif step_type == "sentinel_process":
+                            self._record_artifacts(
+                                pipeline_id=int(pipeline.id),
+                                job_id=int(job.id),
+                                step_type="sentinel_process",
+                                paths=list(md.get("processed_files") or []),
+                                artifact_type="file",
+                                extra={"outdir_base": md.get("outdir_base")},
                             )
                         elif step_type == "rs_preprocessing":
                             # scan canonical folder (fast)
@@ -1299,7 +1493,3 @@ class PipelineOrchestrator:
             self.db_session.commit()
 
         return pipeline
-
-
-
-

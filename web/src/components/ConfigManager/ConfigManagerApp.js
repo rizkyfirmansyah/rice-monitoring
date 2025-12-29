@@ -459,16 +459,6 @@ const ConfigManagerApp = () => {
 
         const step2JobIds = [];
         completedStep2Pipelines.forEach((p) => {
-          if (p.results) {
-            Object.entries(p.results).forEach(([stepName, result]) => {
-              if (result.job_id) {
-                step2JobIds.push({
-                  value: result.job_id,
-                  label: `Job ${result.job_id} - ${stepName} (Pipeline ${p.id}, ${new Date(p.created_at).toLocaleDateString()})`,
-                });
-              }
-            });
-          }
           if (p.id && !step2JobIds.some((j) => j.value === `pipeline_${p.id}`)) {
             step2JobIds.push({
               value: `pipeline_${p.id}`,
@@ -621,7 +611,7 @@ const ConfigManagerApp = () => {
               frequency: Number(pipelineRequest.frequency || 30),
               overlap: false,
               index: pipelineRequest.index || 'NDVI',
-              steps: ['mosaic', 'indices', 'merge', 'count_valid'],
+              steps: ['mosaic', 'indices', 'merge', 'count_valid', 's1_extraction', 'feature_parquet'],
               outdir: 'mosaic_imageries',
               ...(selectedStep1JobId && {
                 step1_job_id: String(selectedStep1JobId).startsWith('pipeline_') ? selectedStep1JobId.replace('pipeline_', '') : selectedStep1JobId,
@@ -657,6 +647,7 @@ const ConfigManagerApp = () => {
       const aoi = pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? (Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi[0] : pipelineRequest.aoi) : 'Tabanan';
 
       const inference_steps = [
+        { name: 'build_id_slices', type: 'build_id_slices', config: { aoi: aoi, num_slices: 90 } },
         { name: 'timeseries', type: 'timeseries', config: { index: 0, aoi: aoi } },
         { name: 'inference', type: 'inference', config: { index: 0, aoi: aoi } },
         { name: 'merge', type: 'merge', config: { args: [] } },
@@ -889,7 +880,7 @@ const ConfigManagerApp = () => {
   const hasPublishableInferenceTifs =
     inferenceOutputs?.exists && Array.isArray(inferenceOutputs?.items) && (inferenceOutputs.items || []).some((it) => !it?.is_dir && /_class_xgb\.tif$/i.test(it?.path || ''));
 
-  const step2Enabled = (step1Pipeline?.status === 'completed') || hasInferenceOutputs;
+  const step2Enabled = (step1Pipeline?.status === 'completed') || hasInferenceOutputs || availableStep1JobIds.length > 0;
   const step3Enabled = (step2Pipeline?.status === 'completed') || hasInferenceOutputs;
   const geoserverEnabled = (step3Pipeline?.status === 'completed') || hasPublishableInferenceTifs;
 
@@ -1008,5 +999,3 @@ const ConfigManagerApp = () => {
 };
 
 export default ConfigManagerApp;
-
-

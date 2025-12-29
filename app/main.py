@@ -280,13 +280,18 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
 
     sentinel_workdir = req.sentinel_workdir or config_store.get_str("WORKDIR_SENTINEL", "") or str(Path(settings.BALI_BASE_DIR) / "sentinel_downloads")
     rs_year = req.rs_year or years[0]
-    rs_steps = req.rs_steps or ["mosaic", "indices", "merge", "count_valid"]
+    rs_steps = req.rs_steps or ["mosaic", "indices", "merge", "count_valid", "s1_extraction", "feature_parquet"]
 
     # ML defaults
     aoi = req.aoi or config_store.get_str("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
     inference_steps = req.inference_steps or [
+        # Step 1: Build ID slices (prerequisite - creates slice_XXXX.parquet files)
+        {"name": "build_id_slices", "type": "build_id_slices", "config": {"aoi": aoi, "num_slices": 90}},
+        # Step 2: Timeseries processing (processes each slice)
         {"name": "timeseries", "type": "timeseries", "config": {"index": 0, "aoi": aoi}},
+        # Step 3: Inference (runs ML model on each timeseries slice)
         {"name": "inference", "type": "inference", "config": {"index": 0, "aoi": aoi}},
+        # Step 4: Merge all inference shards into final GeoTIFFs
         {"name": "merge", "type": "merge", "config": {"args": []}},
     ]
 
@@ -324,6 +329,8 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                 "index": req.index,
                 "steps": rs_steps,
                 "outdir": "mosaic_imageries",
+                "aoi": req.aoi or [aoi] if aoi else None,
+                "collection": req.collection,
                 "env": {"workdir": str(Path(settings.BALI_BASE_DIR))},
             },
         },
@@ -662,6 +669,8 @@ def create_job(
 
             if job_type == "sentinel_download":
                 orch.execute_sentinel_download(job_row, config)
+            elif job_type == "sentinel_process":
+                orch.execute_sentinel_process(job_row, config)
             elif job_type == "rs_preprocessing":
                 orch.execute_rs_preprocessing(job_row, config)
             elif job_type == "rice_training":
@@ -677,10 +686,10 @@ def create_job(
             bg_db.close()
 
     # Execute in background based on job type
-    if job.job_type not in ["sentinel_download", "rs_preprocessing", "rice_training", "rice_inference"]:
+    if job.job_type not in ["sentinel_download", "sentinel_process", "rs_preprocessing", "rice_training", "rice_inference"]:
         raise HTTPException(
             status_code=400,
-            detail=f"Unknown job type: {job.job_type}. Supported types: sentinel_download, rs_preprocessing, rice_training, rice_inference"
+            detail=f"Unknown job type: {job.job_type}. Supported types: sentinel_download, sentinel_process, rs_preprocessing, rice_training, rice_inference"
         )
 
     background_tasks.add_task(run_job_background, job_obj.id, job.job_type, job.config)
@@ -1004,7 +1013,7 @@ class EnvVarsResponse(BaseModel):
 def get_config():
     """Get all environment variables (prefers Postgres config_vars; falls back to .env)."""
     import os
-
+    
     env_vars: Dict[str, str] = {}
 
     # 1) Prefer DB-backed config vars if available
@@ -1057,7 +1066,7 @@ def get_config():
         env_vars = resolve_templates(env_vars)
     except Exception:
         pass
-
+    
     return {"variables": env_vars}
 
 
@@ -1073,7 +1082,7 @@ def update_config(updates: dict):
     try:
         for key, value in (updates or {}).items():
             if not key:
-                continue
+                    continue
             key = str(key).strip()
             if not key:
                 continue
@@ -1200,11 +1209,11 @@ def get_config_schema():
         pass
     if not current_values:
         env_file = _env_file_path()
-        if env_file.exists():
-            with open(env_file, "r") as f:
-                for line in f:
-                    line = line.strip()
-                    if line and not line.startswith("#") and "=" in line:
+    if env_file.exists():
+        with open(env_file, "r") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
                         key, value = line.split("=", 1)
                         key = key.strip()
                         value = value.strip()
@@ -1456,4 +1465,3 @@ if __name__ == "__main__":
         port=settings.API_PORT,
         reload=settings.API_RELOAD
     )
-

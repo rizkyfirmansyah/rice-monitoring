@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     DATA_BASE_DIR: str = "/app/data"
     BALI_BASE_DIR: str = "/app/data"
     SENTINEL_DOWNLOADS_DIR: str = "/app/data/sentinel_downloads"
+    # Max parallel workers for Sentinel-1 processing (SNAP GPT). Keep low to avoid RAM spikes.
+    S1_MAX_WORKERS: int = 1
     
     # API Configuration
     API_HOST: str = "0.0.0.0"
@@ -104,4 +106,3 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
-

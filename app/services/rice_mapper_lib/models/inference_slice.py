@@ -252,7 +252,12 @@ def run_inference_slice(
         agg["district_name_3"] = ""
 
     # NDVI/LSWI stats
+    if not ndvi_p.exists():
+        log.warning(f"[rice_mapper_lib] inference: NDVI parquet not found: {ndvi_p}. NDVI validation will be bypassed for core regencies only.")
     agg = _add_minmaxrange(agg, str(ndvi_p), "ndvi", data_year)
+    
+    if not lswi_p.exists():
+        log.warning(f"[rice_mapper_lib] inference: LSWI parquet not found: {lswi_p}. LSWI validation will be bypassed for core regencies only.")
     agg = _add_minmaxrange(agg, str(lswi_p), "lswi", data_year)
 
     # model
@@ -293,8 +298,21 @@ def run_inference_slice(
     slope_max_deg = config_store.get_float("SLOPE_MAX_DEG", 15.0)
 
     ndvi_rng = agg.get(f"ndvi_{data_year}_range", np.nan).to_numpy(float)
-    valid_ndvi = np.isfinite(ndvi_rng) & (ndvi_rng > ndvi_range_thresh)
+    # NDVI validation: apply to all pixels, but bypass for core regencies (like topography/LSWI)
+    valid_ndvi_all = np.isfinite(ndvi_rng) & (ndvi_rng > ndvi_range_thresh)
     is_noncore = ~is_core
+    # Core regencies bypass NDVI validation (same logic as topography/LSWI)
+    # This fixes the bug where core regencies were invalidated if NDVI data was missing
+    valid_ndvi = np.where(is_core, True, valid_ndvi_all)
+    
+    # Warn if NDVI data is completely missing
+    if np.all(~np.isfinite(ndvi_rng)):
+        if log:
+            log.warning(
+                f"[rice_mapper_lib] inference: NDVI range data is completely missing/invalid. "
+                f"Core regencies (n={is_core.sum()}) will bypass validation, "
+                f"but non-core regencies (n={is_noncore.sum()}) will be invalidated."
+            )
 
     if {"slope_deg", "elevation"}.issubset(agg.columns):
         slope = agg["slope_deg"].to_numpy(float)
@@ -307,6 +325,15 @@ def run_inference_slice(
     lswi_min = agg.get(f"lswi_{data_year}_min", np.nan).to_numpy(float)
     valid_lswi = np.where(is_noncore, np.isfinite(lswi_min) & (lswi_min >= lswi_min_noncore), True)
     valid_mask = valid_ndvi & valid_topo & valid_lswi
+    
+    # Log validation statistics for debugging
+    if log:
+        log.info(
+            f"[rice_mapper_lib] inference: validation stats - "
+            f"total={len(agg)}, core={is_core.sum()}, noncore={is_noncore.sum()}, "
+            f"valid_ndvi={valid_ndvi.sum()}, valid_topo={valid_topo.sum()}, valid_lswi={valid_lswi.sum()}, "
+            f"valid_mask={valid_mask.sum()}, pred_before_rules={(pred > 0).sum()}"
+        )
     pred = np.where(valid_mask, pred, 0).astype(np.uint8)
     proba = np.where(valid_mask, proba, 0.0).astype(np.float32)
 

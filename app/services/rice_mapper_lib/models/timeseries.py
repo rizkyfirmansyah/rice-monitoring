@@ -171,7 +171,7 @@ def run_timeseries_slice(
         if in_parquet
         else Path(config_store.get_str("BALI_PIXELS_DATASET", "")) or (paths.results_dir / f"s1_pixels_{paths.aoi_slug}_ds")
     )
-    if not str(in_parquet_p):
+    if not str(in_parquet_p) or str(in_parquet_p).strip() in (".", "./"):
         in_parquet_p = paths.results_dir / f"s1_pixels_{paths.aoi_slug}_ds"
 
     slice_dir_p = (

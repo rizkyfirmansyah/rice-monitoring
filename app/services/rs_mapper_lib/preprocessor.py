@@ -27,6 +27,12 @@ class RSPreprocessConfig:
     index: Union[str, Sequence[str]] = "NDVI"
     outdir: str = "mosaic_imageries"
     steps: Optional[List[str]] = None  # ["mosaic","indices","merge","count_valid"]
+    # Optional S1 pixel extraction inputs (Step 2 -> Step 3 prerequisite)
+    s1_input_dirs: Optional[List[str]] = None
+    aoi_names: Optional[List[str]] = None
+    template_tif: Optional[str] = None
+    district_shp: Optional[str] = None
+    district_field: str = "district"
 
 
 class RSPreprocessor:
@@ -43,6 +49,11 @@ class RSPreprocessor:
         self.indices = IndicesService(logger=logger)
         self.merger = MergeService(logger=logger)
         self.counter = CountValidService(logger=logger)
+        from .s1_pixels import S1PixelExtractor
+        from .feature_parquet import FeatureParquetGenerator
+
+        self.s1_extractor = S1PixelExtractor(logger=logger)
+        self.feature_gen = FeatureParquetGenerator(logger=logger)
 
     def run(self, *, cfg: RSPreprocessConfig) -> Dict[str, Any]:
         ensure_opencl_disabled_if_needed()
@@ -128,6 +139,35 @@ class RSPreprocessor:
                     out_cv[str(idx)] = self.counter.run(cfg=ccfg)
                 result["outputs"]["count_valid"] = out_cv
 
-        return result
+        if "s1_extraction" in steps or "s1_pixels" in steps:
+            from .s1_pixels import S1PixelExtractionConfig
 
+            s1_cfg = S1PixelExtractionConfig(
+                workdir=workdir,
+                s1_input_dirs=cfg.s1_input_dirs,
+                year=int(cfg.year),
+                aoi_names=cfg.aoi_names,
+                template_tif=cfg.template_tif,
+                district_shp=cfg.district_shp,
+                district_field=str(cfg.district_field or "district"),
+                require_input=True,
+            )
+            result["outputs"]["s1_extraction"] = self.s1_extractor.run(cfg=s1_cfg)
+
+        if "feature_parquet" in steps:
+            from .feature_parquet import FeatureParquetConfig
+
+            fp_cfg = FeatureParquetConfig(
+                workdir=workdir,
+                year=int(cfg.year),
+                aoi_names=cfg.aoi_names,
+                template_tif=cfg.template_tif,
+                district_shp=cfg.district_shp,
+                district_field=str(cfg.district_field or "district"),
+                frequency=int(cfg.frequency),
+                require_inputs=True,
+            )
+            result["outputs"]["feature_parquet"] = self.feature_gen.run(cfg=fp_cfg)
+
+        return result
 

@@ -8,12 +8,13 @@ library, authenticated via ~/.netrc (mounted in Docker as /root/.netrc).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from app.services import config_store
 
@@ -51,6 +52,7 @@ class SentinelToolkitRunResult:
     option: str
     files: List[str]
     details: Dict[str, Any]
+    downloaded_entries: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _months_in_range(start_yyyy_mm_dd: str, end_yyyy_mm_dd: str) -> List[Tuple[int, int]]:
@@ -101,15 +103,25 @@ class SentinelToolkitService:
         option: str = "fetch",
         db_session: Optional[Any] = None,
         job_id: Optional[int] = None,
+        process_entries: Optional[List[Dict[str, Any]]] = None,
     ) -> SentinelToolkitRunResult:
         col = str(collection).lower().strip()
         if col not in ("s1", "s2"):
             raise ValueError(f"SentinelToolkitService supports only s1/s2, got: {collection!r}")
 
-        start_date, end_date = _parse_time_bounds(time_bounds)
-        ym = _months_in_range(start_date, end_date)
-        years = sorted({y for y, _ in ym})
-        months = sorted({m for _, m in ym})
+        option_norm = str(option).lower().strip()
+        if option_norm not in ("fetch", "download", "process", "metadata"):
+            raise ValueError(f"Unsupported option for SentinelToolkitService: {option!r}")
+        if option_norm == "process" and col != "s1":
+            raise ValueError("SentinelToolkitService process-only mode is supported for S1 only")
+
+        years: List[int] = []
+        months: List[int] = []
+        if time_bounds:
+            start_date, end_date = _parse_time_bounds(time_bounds)
+            ym = _months_in_range(start_date, end_date)
+            years = sorted({y for y, _ in ym})
+            months = sorted({m for _, m in ym})
 
         out_base = Path(self.outdir_base) / col
         out_base.mkdir(parents=True, exist_ok=True)
@@ -121,6 +133,8 @@ class SentinelToolkitService:
         from app.services.sentinel_toolkit_lib.validate_cloud_optimized_geotiff import validate
 
         produced_files: List[str] = []
+        downloaded_entries: List[Dict[str, Any]] = []
+        downloaded_entry_paths: set[str] = set()
         summary: Dict[str, Any] = {
             "requested": {"collection": col, "years": years, "months": months, "option": option},
             "downloaded_zips": 0,
@@ -181,6 +195,88 @@ class SentinelToolkitService:
                     db_session.rollback()
                 except Exception:
                     pass
+
+        def _process_zip_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
+            local_zip = Path(str(entry.get("path") or ""))
+            direction = str(entry.get("direction") or "").strip() or None
+            if not local_zip.exists() or local_zip.stat().st_size == 0:
+                return {"zip": str(local_zip), "status": "missing", "error": "missing_zip"}
+
+            local_tif = local_zip.with_suffix(".tif")
+            if local_tif.exists() and local_tif.stat().st_size > 0:
+                return {"zip": str(local_zip), "tif": str(local_tif), "status": "exists"}
+
+            rc_code = process_with_snap(str(local_zip), str(local_tif), GEO_BOUNDS=bounds, direction=direction)
+            if rc_code != 0 or not local_tif.exists():
+                return {"zip": str(local_zip), "status": "error", "error": "process_failed"}
+
+            # Validate/COG (best-effort)
+            try:
+                errors, _ = validate(str(local_tif))
+                if errors:
+                    convert_to_COG(str(local_tif))
+            except Exception:
+                pass
+
+            return {"zip": str(local_zip), "tif": str(local_tif), "status": "processed"}
+
+        if option_norm == "process":
+            # Process existing zips (from prior download step).
+            entries = list(process_entries or [])
+            if not entries:
+                # Fallback: scan local S1 year folders for zips.
+                year_dirs: List[Path] = []
+                if years:
+                    year_dirs = [out_base / str(y) for y in years]
+                else:
+                    year_dirs = [p for p in out_base.iterdir() if p.is_dir()]
+                for yd in year_dirs:
+                    for zp in sorted(yd.glob("*.zip")):
+                        entries.append({"path": str(zp), "direction": None})
+
+            max_workers = max(1, int(config_store.get_int("S1_MAX_WORKERS", 1)))
+            if max_workers <= 1:
+                results = [_process_zip_entry(e) for e in entries]
+            else:
+                results = []
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = [pool.submit(_process_zip_entry, e) for e in entries]
+                    for fut in as_completed(futures):
+                        results.append(fut.result())
+
+            for res in results:
+                status = res.get("status")
+                zip_path = str(res.get("zip") or "")
+                tif_path = str(res.get("tif") or "")
+                if status == "processed":
+                    summary["processed_tifs"] += 1
+                    if tif_path:
+                        produced_files.append(tif_path)
+                        _db_upsert("S1", Path(tif_path).name, Path(tif_path), extra={"source": "sentinel_toolkit_lib"})
+                    # Remove the zip after successful processing (keeps disk usage down)
+                    if zip_path:
+                        try:
+                            Path(zip_path).unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                elif status == "exists":
+                    summary["skipped_existing"] += 1
+                    if tif_path:
+                        produced_files.append(tif_path)
+                        _db_upsert("S1", Path(tif_path).name, Path(tif_path), extra={"source": "sentinel_toolkit_lib"})
+                else:
+                    summary["errors"].append(f"{res.get('error')}:{zip_path}")
+
+            return SentinelToolkitRunResult(
+                collection=col,
+                outdir=str(out_base),
+                years=[int(y) for y in years],
+                months=[int(m) for m in months],
+                option=str(option),
+                files=sorted(set(produced_files)),
+                downloaded_entries=downloaded_entries,
+                details=summary,
+            )
 
         for year in years:
             year_dir = out_base / str(year)
@@ -253,7 +349,7 @@ class SentinelToolkitService:
                         produced_files.append(str(local_tif))
                         continue
 
-                    if option == "metadata":
+                    if option_norm == "metadata":
                         # metadata mode does not fetch/process; just report what's there
                         continue
 
@@ -264,9 +360,18 @@ class SentinelToolkitService:
                             summary["errors"].append(f"download_failed:{full_path}")
                             continue
                         summary["downloaded_zips"] += 1
+                        downloaded_entries.append({"path": str(local_zip), "direction": direction})
+                        downloaded_entry_paths.add(str(local_zip))
                     # Hard guard: never call SNAP unless the zip is truly present.
                     if not local_zip.exists() or local_zip.stat().st_size == 0:
                         summary["errors"].append(f"missing_zip_after_download:{local_zip}")
+                        continue
+
+                    if option_norm == "download":
+                        if str(local_zip) not in downloaded_entry_paths:
+                            downloaded_entries.append({"path": str(local_zip), "direction": direction})
+                            downloaded_entry_paths.add(str(local_zip))
+                        produced_files.append(str(local_zip))
                         continue
 
                     # S2 SAFE products are not compatible with the Sentinel-1 SNAP workflow used here.
@@ -280,25 +385,11 @@ class SentinelToolkitService:
 
                     # Process S1 via SNAP to GeoTIFF when input is a .zip.
                     if col == "s1" and local_zip.suffix.lower() == ".zip":
-                        rc_code = process_with_snap(
-                            str(local_zip),
-                            str(local_tif),
-                            GEO_BOUNDS=bounds,
-                            direction=direction or None,
-                        )
-                        if rc_code != 0 or not local_tif.exists():
+                        proc_res = _process_zip_entry({"path": str(local_zip), "direction": direction})
+                        if proc_res.get("status") not in ("processed", "exists"):
                             summary["errors"].append(f"process_failed:{local_zip.name}")
                             continue
                         summary["processed_tifs"] += 1
-
-                        # Validate/COG
-                        try:
-                            errors, _ = validate(str(local_tif))
-                            if errors:
-                                convert_to_COG(str(local_tif))
-                        except Exception:
-                            # non-fatal
-                            pass
 
                         # Remove the zip after successful processing (keeps disk usage down)
                         try:
@@ -320,6 +411,7 @@ class SentinelToolkitService:
             months=[int(m) for m in months],
             option=str(option),
             files=sorted(set(produced_files)),
+            downloaded_entries=downloaded_entries,
             details=summary,
         )
 
@@ -524,6 +616,7 @@ def download_collections(
     logger: Optional[Any] = None,
     db_session: Optional[Any] = None,
     job_id: Optional[int] = None,
+    process_entries: Optional[Any] = None,
 ) -> CollectionDownloadResult:
     """
     - Supports HLS collections via earthaccess: HLSS30, HLSL30, ECO_L2T_STARS (+ aliases HLS/ALL).
@@ -621,7 +714,8 @@ def download_collections(
                     except Exception:
                         pass
         elif col in ("S1", "S2"):
-            if not time_bounds:
+            opt_norm = str(option).lower().strip()
+            if not time_bounds and opt_norm != "process":
                 raise ValueError("TIME_BOUNDS is required for S1/S2 downloads")
 
             svc = SentinelToolkitService(
@@ -630,7 +724,21 @@ def download_collections(
                 overlap=float(overlap),
                 logger=logger,
             )
-            res = svc.run(collection=col, bounds=bounds, time_bounds=time_bounds, option=option, db_session=db_session, job_id=job_id)
+            s1_entries = None
+            if col == "S1" and process_entries:
+                if isinstance(process_entries, dict):
+                    s1_entries = process_entries.get("S1") or process_entries.get("s1")
+                elif isinstance(process_entries, list):
+                    s1_entries = process_entries
+            res = svc.run(
+                collection=col,
+                bounds=bounds,
+                time_bounds=time_bounds,
+                option=option,
+                db_session=db_session,
+                job_id=job_id,
+                process_entries=s1_entries,
+            )
             results_by_collection[col] = {
                 "outdir": res.outdir,
                 "years": res.years,
@@ -639,6 +747,7 @@ def download_collections(
                 "files_downloaded": len(res.files),
                 "details": res.details,
                 "downloaded_files": res.files,
+                "downloaded_entries": list(res.downloaded_entries or []),
             }
             all_files.extend(res.files)
             total_files += len(res.files)
@@ -717,5 +826,3 @@ def self_check_step1(
     checks["checks"]["gpt_exe"] = {"value": gpt_exe, "exists": bool(gpt_exe and Path(gpt_exe).exists())}
 
     return checks
-
-

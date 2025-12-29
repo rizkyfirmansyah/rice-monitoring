@@ -13,7 +13,6 @@ services:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./init_db.py:/docker-entrypoint-initdb.d/init_db.py:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rice_admin} -d ${POSTGRES_DB:-rice_monitoring}"]
       interval: 10s
@@ -23,7 +22,6 @@ services:
       - rice-monitoring
     restart: unless-stopped
 
-  # Redis (for job queue if needed)
   redis:
     image: redis:7-alpine
     container_name: rice-monitoring-redis
@@ -57,7 +55,6 @@ services:
       - rice-monitoring
     restart: unless-stopped
 
-  # FastAPI Application
   api:
     platform: linux/amd64
     build:
@@ -145,7 +142,6 @@ services:
       timeout: 10s
       retries: 3
 
-  # GeoServer
   geoserver:
     image: oscarfonts/geoserver:latest
     platform: linux/amd64
