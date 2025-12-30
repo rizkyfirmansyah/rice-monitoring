@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     """Application settings loaded from environment variables"""
     
     # Database
-    DATABASE_URL: str = "postgresql://user:password@localhost:5432/rice_monitoring"
+    DATABASE_URL: str = "postgresql://user:password@postgres:5432/rice_monitoring"
     
     # Paths to modules
     # - HLS/ECO via `app/services/hls_download.py` (earthaccess)

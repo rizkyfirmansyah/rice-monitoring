@@ -21,8 +21,8 @@ from app.config import settings
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
-    title="Rice Pipeline Middleware",
-    description="Middleware API for orchestrating Sentinel data processing and rice paddy monitoring",
+    title="Rice Monitoring Microservice",
+    description="A microservice for orchestrating Sentinel & Landsat data processing and rice paddy monitoring",
     version="1.0.0"
 )
 
@@ -185,6 +185,7 @@ class PipelineCreate(BaseModel):
     cleanup_raw: bool = True
     cleanup_after_publish: bool = True
     cleanup_context: Optional[Dict[str, Any]] = None  # optional hints: {step1_job_id, step2_job_id, step3_job_id}
+    pipeline_id: Optional[int] = None
 
 
 class MasterPipelineRequest(BaseModel):
@@ -591,9 +592,9 @@ def root():
     return """
     <!DOCTYPE html>
     <html>
-    <head><title>Rice Pipeline Middleware API</title></head>
+    <head><title>Rice Monitoring Microservice API</title></head>
     <body>
-        <h1>Rice Pipeline Middleware API</h1>
+        <h1>Rice Monitoring Microservice API</h1>
         <p>Version: 1.0.0</p>
         <ul>
             <li><a href="/docs">API Documentation (Swagger)</a></li>
@@ -784,15 +785,27 @@ def create_pipeline(
     db: Session = Depends(get_db)
 ):
     """Create and execute a full pipeline"""
-    # Create pipeline record (will be updated by background task)
-    pipeline_obj = PipelineExecution(
-        pipeline_name=pipeline.name,
-        status=JobStatus.PENDING,
-        steps=pipeline.steps
-    )
-    db.add(pipeline_obj)
-    db.commit()
-    db.refresh(pipeline_obj)
+    pipeline_obj = None
+    if pipeline.pipeline_id is not None:
+        pipeline_obj = db.query(PipelineExecution).filter(PipelineExecution.id == int(pipeline.pipeline_id)).first()
+        if not pipeline_obj:
+            raise HTTPException(status_code=404, detail="Pipeline not found")
+        existing_steps = list(pipeline_obj.steps or [])
+        pipeline_obj.steps = [*existing_steps, *(pipeline.steps or [])]
+        pipeline_obj.status = JobStatus.PENDING
+        pipeline_obj.error_message = None
+        db.commit()
+        db.refresh(pipeline_obj)
+    else:
+        # Create pipeline record (will be updated by background task)
+        pipeline_obj = PipelineExecution(
+            pipeline_name=pipeline.name,
+            status=JobStatus.PENDING,
+            steps=pipeline.steps
+        )
+        db.add(pipeline_obj)
+        db.commit()
+        db.refresh(pipeline_obj)
 
     def run_pipeline_background(pipeline_id: int, pipeline_config: Dict[str, Any]):
         if SessionLocal is None:
@@ -1209,11 +1222,11 @@ def get_config_schema():
         pass
     if not current_values:
         env_file = _env_file_path()
-    if env_file.exists():
-        with open(env_file, "r") as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
+        if env_file.exists():
+            with open(env_file, "r") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
                         key, value = line.split("=", 1)
                         key = key.strip()
                         value = value.strip()
@@ -1227,7 +1240,7 @@ def get_config_schema():
         "DATABASE_URL": {
             "description": "PostgreSQL database connection URL",
             "type": "string",
-            "default": current_values.get("DATABASE_URL", "postgresql://rice_admin:rice_password@localhost:5432/rice_monitoring"),
+            "default": current_values.get("DATABASE_URL", "postgresql://rice_admin:rice_password@postgres:5432/rice_monitoring"),
             "required": False,
             "sensitive": True
         },

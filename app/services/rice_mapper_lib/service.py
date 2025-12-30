@@ -46,7 +46,13 @@ class RiceTrainingService:
         ndvi = config_store.get_str("TRAIN_NDVI_PARQUET", "")
         lswi = config_store.get_str("TRAIN_LSWI_PARQUET", "")
         dem = config_store.get_str("TRAIN_DEM_PARQUET", "")
-        model_out = config_store.get_str("TRAIN_MODEL_OUT", "")
+        model_out = config_store.get_str("XGB_MODEL_PATH", "")
+        # If a model already exists, skip retraining and reuse it directly.
+        existing_model = Path(model_out) if model_out else (paths.results_dir / "model" / "xgb_rice_model.joblib")
+        if existing_model.exists():
+            if self.logger:
+                self.logger.info(f"[rice_mapper_lib] training: reuse existing model {existing_model}")
+            return {"model_path": str(existing_model), "skipped_training": True}
 
         params_raw = config_store.get_str("TRAIN_XGB_PARAMS", "")
         xgb_params = None

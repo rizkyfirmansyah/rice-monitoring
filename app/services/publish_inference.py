@@ -104,6 +104,9 @@ def _upsert_postgis(
     date_str: str,
     layer_name: str,
     class_value: int,
+    collection: Optional[str] = None,
+    years: Optional[str] = None,
+    months: Optional[str] = None,
 ) -> None:
     if engine is None:
         logger.warning("[publish_inference] database engine not configured; skipping PostGIS upsert")
@@ -129,15 +132,56 @@ def _upsert_postgis(
     pid_date = f"{pid}_{date_str}"
 
     create_sql = text(
-        f\"\"\"\n        CREATE TABLE IF NOT EXISTS public.\"{table}\" (\n            pipeline_id_date text PRIMARY KEY,\n            layer_name text,\n            date date,\n            class integer,\n            created_at timestamptz DEFAULT now(),\n            updated_at timestamptz DEFAULT now(),\n            geom geometry(MultiPolygon, 4326)\n        );\n        \"\"\"\n    )
+        f"""
+        CREATE TABLE IF NOT EXISTS public."{table}" (
+            pipeline_id_date text PRIMARY KEY,
+            layer_name text,
+            collection text,
+            years text,
+            months text,
+            date date,
+            class integer,
+            class_name text,
+            created_at timestamptz DEFAULT now(),
+            updated_at timestamptz DEFAULT now(),
+            geom geometry(MultiPolygon, 4326)
+        );
+        """
+    )
     upsert_sql = text(
-        f\"\"\"\n        INSERT INTO public.\"{table}\" (pipeline_id_date, layer_name, date, class, geom)\n        VALUES (:pid_date, :layer_name, :date_val, :class_val, ST_Multi(ST_GeomFromText(:wkt, 4326)))\n        ON CONFLICT (pipeline_id_date)\n        DO UPDATE SET\n            layer_name = EXCLUDED.layer_name,\n            date = EXCLUDED.date,\n            class = EXCLUDED.class,\n            geom = EXCLUDED.geom,\n            updated_at = now();\n        \"\"\"\n    )
+        f"""
+        INSERT INTO public."{table}" (pipeline_id_date, layer_name, collection, years, months, date, class, class_name, geom)
+        VALUES (:pid_date, :layer_name, :collection, :years, :months, :date_val, :class_val, :class_name, ST_Multi(ST_GeomFromText(:wkt, 4326)))
+        ON CONFLICT (pipeline_id_date)
+        DO UPDATE SET
+            layer_name = EXCLUDED.layer_name,
+            collection = EXCLUDED.collection,
+            years = EXCLUDED.years,
+            months = EXCLUDED.months,
+            date = EXCLUDED.date,
+            class = EXCLUDED.class,
+            class_name = EXCLUDED.class_name,
+            geom = EXCLUDED.geom,
+            updated_at = now();
+        """
+    )
 
     with engine.begin() as conn:
         conn.execute(create_sql)
         conn.execute(
             upsert_sql,
-            {\n                "pid_date": pid_date,\n                "layer_name": str(layer_name),\n                "date_val": date_str,\n                "class_val": int(class_value),\n                "wkt": geom.wkt,\n            },\n        )
+            {
+                "pid_date": pid_date,
+                "layer_name": str(layer_name),
+                "collection": str(collection) if collection is not None else None,
+                "years": str(years) if years is not None else None,
+                "months": str(months) if months is not None else None,
+                "date_val": date_str,
+                "class_val": int(class_value),
+                "class_name": "rice" if int(class_value) == 1 else "non rice",
+                "wkt": geom.wkt,
+            },
+        )
     logger.info(f"[publish_inference] upserted PostGIS row: {table} {pid_date}")
 
 
@@ -240,6 +284,9 @@ def publish_tif_as_vector(
     date_str: Optional[str] = None,
     postgis_upsert: bool = True,
     postgis_only: bool = False,
+    collection: Optional[str] = None,
+    years: Optional[str] = None,
+    months: Optional[str] = None,
 ) -> PublishResult:
     """Convert TIF to vector and publish as vector layer in GeoServer"""
     try:
@@ -259,11 +306,14 @@ def publish_tif_as_vector(
                 dt = ts.strftime("%Y-%m-%d")
             _upsert_postgis(
                 gdf=gdf,
-                table_name=f\"{layer_name}_rice_classification\",
+                table_name=f"{layer_name}_rice_classification",
                 pipeline_id=pipeline_id,
                 date_str=dt,
                 layer_name=layer_name,
                 class_value=class_value,
+                collection=collection,
+                years=years,
+                months=months,
             )
         
         if postgis_only:
@@ -320,6 +370,13 @@ def process_inference_results(
     date_str: Optional[str] = None,
     postgis_upsert: bool = True,
     postgis_only: bool = False,
+    collection: Optional[str] = None,
+    years: Optional[str] = None,
+    months: Optional[str] = None,
+    geoserver_postgis_publish: bool = False,
+    geoserver_store_name: Optional[str] = None,
+    geoserver_table_name: Optional[str] = None,
+    geoserver_schema: str = "public",
 ) -> Dict[str, Any]:
     """
     Process all inference TIF files and publish to GeoServer.
@@ -334,6 +391,13 @@ def process_inference_results(
         pipeline_id: Optional pipeline identifier for PostGIS upsert key
         date_str: Optional date override for PostGIS upsert key
         postgis_upsert: Whether to upsert results into PostGIS
+        collection: Optional collection name
+        years: Optional years label
+        months: Optional months label
+        geoserver_postgis_publish: Publish PostGIS table to GeoServer after upsert
+        geoserver_store_name: GeoServer datastore name for PostGIS
+        geoserver_table_name: PostGIS table name to publish
+        geoserver_schema: PostGIS schema (default public)
     
     Returns:
         Dictionary with processing results
@@ -375,7 +439,17 @@ def process_inference_results(
                     date_str,
                     postgis_upsert,
                     output_format == "postgis",
+                    collection,
+                    years,
+                    months,
                 )
+                if output_format == "postgis" and geoserver_postgis_publish:
+                    table_name = geoserver_table_name or f"{layer_name}_rice_classification"
+                    store_name = geoserver_store_name or table_name
+                    db_url = os.environ.get("DATABASE_URL") or settings.DATABASE_URL
+                    if db_url and geoserver_client:
+                        if geoserver_client.create_postgis_datastore(store_name, db_url, schema=geoserver_schema):
+                            geoserver_client.publish_vector_layer(table_name, store_name)
             else:  # raster
                 success = publish_tif_as_raster(tif_path, layer_name, geoserver_client)
                 outcome = "published" if success else "failed"

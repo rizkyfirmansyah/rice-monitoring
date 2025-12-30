@@ -6,6 +6,7 @@ from typing import Optional, Dict, Any
 import xml.etree.ElementTree as ET
 from app.config import settings
 import logging
+from sqlalchemy.engine.url import make_url
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +120,52 @@ class GeoServerClient:
             return True
         except Exception as e:
             logger.error(f"Failed to create data store: {e}")
+            return False
+
+    def create_postgis_datastore(
+        self,
+        store_name: str,
+        db_url: str,
+        schema: str = "public",
+    ) -> bool:
+        """Create a PostGIS datastore from a SQLAlchemy-style DATABASE_URL."""
+        workspace_name = self.workspace
+        try:
+            self._request("GET", f"workspaces/{workspace_name}/datastores/{store_name}.json")
+            logger.info(f"Data store '{store_name}' already exists")
+            return True
+        except requests.exceptions.HTTPError:
+            pass
+
+        try:
+            url = make_url(db_url)
+            host = url.host or "postgres"
+            port = str(url.port or 5432)
+            database = url.database or "postgres"
+            user = url.username or "postgres"
+            password = url.password or ""
+
+            xml = f"""<dataStore>
+                <name>{store_name}</name>
+                <type>PostGIS</type>
+                <enabled>true</enabled>
+                <connectionParameters>
+                    <entry key="dbtype">postgis</entry>
+                    <entry key="host">{host}</entry>
+                    <entry key="port">{port}</entry>
+                    <entry key="database">{database}</entry>
+                    <entry key="user">{user}</entry>
+                    <entry key="passwd">{password}</entry>
+                    <entry key="schema">{schema}</entry>
+                    <entry key="validate connections">true</entry>
+                    <entry key="Expose primary keys">true</entry>
+                </connectionParameters>
+            </dataStore>"""
+            self._request("POST", f"workspaces/{workspace_name}/datastores", data=xml)
+            logger.info(f"Created PostGIS data store '{store_name}'")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to create PostGIS data store: {e}")
             return False
     
     def publish_vector_layer(self, layer_name: str, store_name: str, 
@@ -234,4 +281,3 @@ class GeoServerClient:
         except Exception as e:
             logger.error(f"Failed to create style: {e}")
             return False
-

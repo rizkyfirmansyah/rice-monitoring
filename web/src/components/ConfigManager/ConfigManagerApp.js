@@ -599,6 +599,10 @@ const ConfigManagerApp = () => {
         setStep2Loading(false);
         return;
       }
+      const pipelineIdRef =
+        (selectedStep1JobId && String(selectedStep1JobId).startsWith('pipeline_') ? selectedStep1JobId.replace('pipeline_', '') : null) ||
+        step1Pipeline?.id ||
+        null;
       const apiUrl = API_BASE_URL || '';
       const years = parseCsvInts(pipelineRequest.years) || [2024];
       const rs_year = years[0];
@@ -611,6 +615,7 @@ const ConfigManagerApp = () => {
 
       const body = {
         name: 'step2_rs_preprocessing',
+        pipeline_id: pipelineIdRef ? Number(pipelineIdRef) : null,
         cleanup_raw: false,
         cleanup_after_publish: true,
         steps: [
@@ -660,6 +665,11 @@ const ConfigManagerApp = () => {
         setStep3Loading(false);
         return;
       }
+      const pipelineIdRef =
+        (selectedStep1JobId && String(selectedStep1JobId).startsWith('pipeline_') ? selectedStep1JobId.replace('pipeline_', '') : null) ||
+        (selectedStep2JobId && String(selectedStep2JobId).startsWith('pipeline_') ? selectedStep2JobId.replace('pipeline_', '') : null) ||
+        step1Pipeline?.id ||
+        null;
       const apiUrl = API_BASE_URL || '';
       const aoi = pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? (Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi[0] : pipelineRequest.aoi) : 'Tabanan';
 
@@ -672,6 +682,7 @@ const ConfigManagerApp = () => {
 
       const body = {
         name: 'step3_rice_inference',
+        pipeline_id: pipelineIdRef ? Number(pipelineIdRef) : null,
         cleanup_raw: false,
         cleanup_after_publish: true,
         steps: [
@@ -731,10 +742,16 @@ const ConfigManagerApp = () => {
         setGeoserverPublishing(false);
         return;
       }
+      const pipelineIdRef =
+        (selectedStep1JobId && String(selectedStep1JobId).startsWith('pipeline_') ? selectedStep1JobId.replace('pipeline_', '') : null) ||
+        (selectedStep3JobId && String(selectedStep3JobId).startsWith('pipeline_') ? selectedStep3JobId.replace('pipeline_', '') : null) ||
+        step1Pipeline?.id ||
+        null;
       const apiUrl = API_BASE_URL || '';
 
       const body = {
         name: 'publish_to_geoserver',
+        pipeline_id: pipelineIdRef ? Number(pipelineIdRef) : null,
         cleanup_raw: pipelineRequest.cleanup_raw !== false,
         cleanup_after_publish: true,
         cleanup_context: _bestEffortCleanupContext(),
@@ -750,6 +767,15 @@ const ConfigManagerApp = () => {
               pattern: '*_class_xgb.tif',
               cleanup_raw: pipelineRequest.cleanup_raw !== false,
               cleanup_context: _bestEffortCleanupContext(),
+              collection: Array.isArray(pipelineRequest.collection)
+                ? pipelineRequest.collection.join(',')
+                : pipelineRequest.collection || null,
+              years: pipelineRequest.years || null,
+              months: Array.isArray(pipelineRequest.months) ? pipelineRequest.months.join(',') : null,
+              geoserver_postgis_publish: true,
+              geoserver_store_name: `${slugifyAoiNames(pipelineRequest.aoi || 'Tabanan')}_rice_classification`,
+              geoserver_table_name: `${slugifyAoiNames(pipelineRequest.aoi || 'Tabanan')}_rice_classification`,
+              geoserver_schema: 'public',
               ...(selectedStep3JobId && {
                 step3_job_id: String(selectedStep3JobId).startsWith('pipeline_') ? selectedStep3JobId.replace('pipeline_', '') : selectedStep3JobId,
               }),

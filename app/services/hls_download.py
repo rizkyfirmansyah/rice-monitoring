@@ -156,7 +156,13 @@ class SentinelToolkitService:
             except Exception:
                 return None
 
-        def _db_upsert(collection_uc: str, filename: str, path: Path, extra: Optional[Dict[str, Any]] = None) -> None:
+        def _db_upsert(
+            collection_uc: str,
+            filename: str,
+            path: Path,
+            extra: Optional[Dict[str, Any]] = None,
+            status: Optional[str] = None,
+        ) -> None:
             if db_session is None:
                 return
             try:
@@ -172,6 +178,8 @@ class SentinelToolkitService:
                     existing.path = str(path)
                     existing.size_bytes = int(path.stat().st_size) if path.exists() else existing.size_bytes
                     existing.job_id = int(job_id) if job_id is not None else existing.job_id
+                    if status:
+                        existing.status = str(status)
                     if extra:
                         existing.extra = {**(existing.extra or {}), **extra}
                 else:
@@ -182,6 +190,7 @@ class SentinelToolkitService:
                             filename=filename,
                             path=str(path),
                             size_bytes=int(path.stat().st_size) if path.exists() else None,
+                            status=str(status) if status else "downloaded",
                             extra=extra or None,
                         )
                     )
@@ -248,7 +257,7 @@ class SentinelToolkitService:
                     summary["processed_tifs"] += 1
                     if tif_path:
                         produced_files.append(tif_path)
-                        _db_upsert("S1", Path(tif_path).name, Path(tif_path), extra={"source": "sentinel_toolkit_lib"})
+                        _db_upsert("S1", Path(tif_path).name, Path(tif_path), extra={"source": "sentinel_toolkit_lib"}, status="downloaded")
                     # Remove the zip after successful processing (keeps disk usage down)
                     if zip_path:
                         try:
@@ -259,7 +268,7 @@ class SentinelToolkitService:
                     summary["skipped_existing"] += 1
                     if tif_path:
                         produced_files.append(tif_path)
-                        _db_upsert("S1", Path(tif_path).name, Path(tif_path), extra={"source": "sentinel_toolkit_lib"})
+                        _db_upsert("S1", Path(tif_path).name, Path(tif_path), extra={"source": "sentinel_toolkit_lib"}, status="downloaded")
                 else:
                     summary["errors"].append(f"{res.get('error')}:{zip_path}")
 
@@ -461,6 +470,7 @@ def download_hls(
     collection: str,
     outdir: str,
     logger: Optional[Any] = None,
+    existing_filenames: Optional[set[str]] = None,
 ) -> HLSDownloadResult:
     """
     Download HLS granules for a bounding box and date range.
@@ -501,6 +511,47 @@ def download_hls(
     granules_list = list(granules) if not isinstance(granules, list) else granules
     if logger:
         logger.info(f"HLS search returned {len(granules_list)} granules")
+
+    # Best-effort skip: if we can map granules to filenames and they already exist on disk/DB, skip them.
+    if existing_filenames:
+        def _granule_filenames(g) -> List[str]:
+            names: List[str] = []
+            try:
+                links = g.data_links() if hasattr(g, "data_links") else []
+            except Exception:
+                links = []
+            if not links:
+                try:
+                    links = getattr(g, "links", []) or []
+                except Exception:
+                    links = []
+            for link in links or []:
+                href = None
+                if isinstance(link, dict):
+                    href = link.get("href")
+                elif isinstance(link, str):
+                    href = link
+                if not href:
+                    continue
+                try:
+                    name = Path(str(href)).name
+                except Exception:
+                    name = str(href).rsplit("/", 1)[-1]
+                if name:
+                    names.append(name)
+            return names
+
+        keep: List[Any] = []
+        skipped = 0
+        for g in granules_list:
+            names = _granule_filenames(g)
+            if names and all(n in existing_filenames for n in names):
+                skipped += 1
+                continue
+            keep.append(g)
+        if skipped and logger:
+            logger.info(f"HLS skip: {skipped} granules already present in storage/DB")
+        granules_list = keep
 
     if not granules_list:
         return HLSDownloadResult(
@@ -609,6 +660,7 @@ def download_collections(
     option: str = "fetch",
     search_method: str = "intersect",
     overlap: float = 25.0,
+    skip_existing: bool = True,
     logger: Optional[Any] = None,
     db_session: Optional[Any] = None,
     job_id: Optional[int] = None,
@@ -650,12 +702,54 @@ def download_collections(
             target_root = out_base / _collection_dir_name(col)
             tmp_dir = target_root / "_tmp"
             tmp_dir.mkdir(parents=True, exist_ok=True)
+            existing_filenames: set[str] = set()
+            existing_files: List[str] = []
+            # DB-backed cache
+            if db_session is not None:
+                try:
+                    from app.database import ImageryFile
+
+                    rows = (
+                        db_session.query(ImageryFile.filename, ImageryFile.path)
+                        .filter(ImageryFile.collection == col)
+                        .all()
+                    )
+                    for (fname, path) in rows:
+                        if fname:
+                            existing_filenames.add(str(fname))
+                        if path and Path(str(path)).exists():
+                            existing_files.append(str(path))
+                except Exception:
+                    pass
+
+            # Disk-backed cache
+            try:
+                for p in target_root.rglob("*.tif"):
+                    existing_filenames.add(p.name)
+                    existing_files.append(str(p))
+            except Exception:
+                pass
+
+            if skip_existing and existing_files:
+                results_by_collection[col] = {
+                    "outdir": str(target_root),
+                    "granules_found": 0,
+                    "files_downloaded": 0,
+                    "downloaded_files": list(existing_files),
+                    "time_bounds": list(time_bounds) if time_bounds else [],
+                    "bbox": list(bounds) if isinstance(bounds, (list, tuple)) else [],
+                    "skipped_existing": True,
+                }
+                all_files.extend(existing_files)
+                continue
+
             res = download_hls(
                 bounds=bounds,
                 time_bounds=time_bounds,
                 collection=col,
                 outdir=str(tmp_dir),
                 logger=logger,
+                existing_filenames=existing_filenames or None,
             )
             organized = _organize_by_year(res.downloaded_files, target_root)
             # best-effort cleanup of tmp dir
@@ -700,6 +794,7 @@ def download_collections(
                                     filename=fname,
                                     path=str(fp),
                                     size_bytes=int(fp.stat().st_size),
+                                    status="downloaded",
                                     extra={"source": "earthaccess"},
                                 )
                             )

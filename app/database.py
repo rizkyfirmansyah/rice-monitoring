@@ -35,6 +35,7 @@ class Job(Base):
     __tablename__ = "jobs"
     
     id = Column(Integer, primary_key=True, index=True)
+    pipeline_id = Column(Integer, ForeignKey("pipeline_executions.id"), nullable=True, index=True)
     job_type = Column(String(50), nullable=False, index=True)
     status = Column(Enum(JobStatus), default=JobStatus.PENDING, index=True)
     config = Column(JSON, nullable=False)
@@ -46,6 +47,7 @@ class Job(Base):
     
     # Relationship to log entries
     logs = relationship("LogEntry", back_populates="job", cascade="all, delete-orphan")
+    pipeline = relationship("PipelineExecution")
 
 
 class ImageryFile(Base):
@@ -71,6 +73,7 @@ class ImageryFile(Base):
     path = Column(Text, nullable=False)
 
     size_bytes = Column(BigInteger, nullable=True)
+    status = Column(String(32), nullable=True, index=True)
     extra = Column(JSON, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, index=True)

@@ -61,6 +61,7 @@ export default function PipelinePanel({
   const [isPipelinesExpanded, setIsPipelinesExpanded] = useState(false);
   const [expandedPipelineItems, setExpandedPipelineItems] = useState(new Set());
   const [showStep2Confirm, setShowStep2Confirm] = useState(false);
+  const [showCleanupConfirm, setShowCleanupConfirm] = useState(false);
 
   const monthOptions = useMemo(
     () => [
@@ -324,6 +325,39 @@ export default function PipelinePanel({
                 }}
               >
                 Confirm & Run Step 2
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {showCleanupConfirm && (
+        <div
+          className="pipeline-modal-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setShowCleanupConfirm(false);
+            }
+          }}
+        >
+          <div className="pipeline-modal">
+            <div className="pipeline-modal-title">Confirm Sanity Cleanup</div>
+            <div className="pipeline-modal-body">
+              <div className="pipeline-modal-section">
+                This will delete downloaded imagery and intermediate data after a successful publish. This cannot be undone.
+              </div>
+            </div>
+            <div className="pipeline-modal-actions">
+              <button className="btn btn-secondary" onClick={() => setShowCleanupConfirm(false)}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => {
+                  setShowCleanupConfirm(false);
+                  setPipelineRequest((prev) => ({ ...prev, cleanup_raw: true }));
+                }}
+              >
+                Enable Cleanup
               </button>
             </div>
           </div>
@@ -793,13 +827,19 @@ export default function PipelinePanel({
           </div>
 
           <div className="pipeline-control-row pipeline-checkbox">
-            <label title="When enabled, the server will delete raw/intermediate data after a successful run (typically after publish).">
+            <label title="When enabled, the server will delete raw/intermediate data and downloaded imagery after a successful run (typically after publish).">
               <input
                 type="checkbox"
                 checked={pipelineRequest.cleanup_raw !== false}
-                onChange={(e) => setPipelineRequest((prev) => ({ ...prev, cleanup_raw: e.target.checked }))}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    setShowCleanupConfirm(true);
+                    return;
+                  }
+                  setPipelineRequest((prev) => ({ ...prev, cleanup_raw: false }));
+                }}
               />
-              Sanity cleanup (delete raw/intermediate after successful publish)
+              Sanity cleanup (delete raw/intermediate + downloaded imagery after successful publish)
             </label>
           </div>
 

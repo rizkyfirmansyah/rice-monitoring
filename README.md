@@ -1,6 +1,6 @@
-# Rice Monitoring Pipeline Middleware
+# Rice Monitoring Microservices
 
-A comprehensive middleware system for orchestrating Sentinel data processing and rice paddy monitoring using machine learning inference. This system provides APIs, job management, and GeoServer integration for publishing geospatial results.
+A microservice for orchestrating Sentinel & Landsat data processing and rice paddy monitoring using machine learning inference. This system provides APIs, job management, and GeoServer integration for publishing geospatial results.
 
 ## Features
 
@@ -44,7 +44,7 @@ A comprehensive middleware system for orchestrating Sentinel data processing and
 ### Pipeline Flow (Sequential Steps)
 
 ```
-Step 1: Sentinel Download
+Step 1: Sentinel & Landsat Download
   ↓ (HLS/Sentinel data)
 Step 2: RS Preprocessing (mosaic → indices → merge → count_valid)
   ↓ (NDVI + LSWI merged rasters)
@@ -63,14 +63,15 @@ Published WMS/WCS Layers
 - Docker Compose 2.0+
 - Node.js 16+ (for frontend development)
 - At least 8GB RAM available
+- 300GB of free storage space
 
 ### 1. Clone and Setup
 
 ```bash
-cd monitoring-rice
+cd rice-monitoring
 
 # Copy environment file
-cp env.example .env
+cp env.prod .env
 
 # Edit .env with your configuration
 nano .env  # or use your preferred editor
@@ -477,7 +478,7 @@ data/results/inference/
 ├── {AOI}_class_xgb.tif      # Classification map (raster)
 ├── {AOI}_prob_xgb.tif       # Probability map (raster)
 └── vectors/
-    └── {AOI}_class_xgb/     # Vectorized outputs (GeoPackage/Shapefile)
+    └── {AOI}_rice_classification     # Vectorized outputs (Shapefile)
 ```
 
 These can be automatically published to GeoServer via Step 4 or manually using the API.

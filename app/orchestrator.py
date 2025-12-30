@@ -21,9 +21,10 @@ class PipelineOrchestrator:
     def __init__(self, db_session: Session):
         self.db_session = db_session
         
-    def create_job(self, job_type: str, config: Dict[str, Any]) -> Job:
+    def create_job(self, job_type: str, config: Dict[str, Any], pipeline_id: Optional[int] = None) -> Job:
         """Create a new job record"""
         job = Job(
+            pipeline_id=int(pipeline_id) if pipeline_id is not None else None,
             job_type=job_type,
             status=JobStatus.PENDING,
             config=config
@@ -359,6 +360,9 @@ class PipelineOrchestrator:
                 option=dl_config.get("OPTION", "fetch"),
                 search_method=dl_config.get("SEARCH_METHOD", "intersect"),
                 overlap=dl_config.get("OVERLAP", 25.0),
+                skip_existing=bool(
+                    dl_config.get("SKIP_EXISTING", dl_config.get("skip_existing", True))
+                ),
                 logger=loguru_logger,
                 db_session=self.db_session,
                 job_id=int(job.id),
@@ -411,7 +415,7 @@ class PipelineOrchestrator:
                         "OUTDIR_BASE": dl_config["OUTDIR_BASE"],
                         "PROCESS_ENTRIES": s1_entries,
                     }
-                    process_job = self.create_job("sentinel_process", process_config)
+                    process_job = self.create_job("sentinel_process", process_config, pipeline_id=job.pipeline_id)
                     try:
                         self.execute_sentinel_process(process_job, process_config)
                         job.job_metadata = {**(job.job_metadata or {}), "post_process_job_id": int(process_job.id)}
@@ -463,6 +467,9 @@ class PipelineOrchestrator:
                 collection="S1",
                 outdir_base=str(outdir_base),
                 option="process",
+                skip_existing=bool(
+                    config.get("SKIP_EXISTING", config.get("skip_existing", True))
+                ),
                 logger=loguru_logger,
                 db_session=self.db_session,
                 job_id=int(job.id),
@@ -1087,6 +1094,13 @@ class PipelineOrchestrator:
             pipeline_id = config.get("step3_job_id") or config.get("pipeline_id")
             date_str = config.get("date")
             postgis_upsert = config.get("postgis_upsert", True)
+            collection = config.get("collection")
+            years = config.get("years")
+            months = config.get("months")
+            geoserver_postgis_publish = config.get("geoserver_postgis_publish", False)
+            geoserver_store_name = config.get("geoserver_store_name")
+            geoserver_table_name = config.get("geoserver_table_name")
+            geoserver_schema = config.get("geoserver_schema", "public")
             
             # Resolve paths
             base_dir = Path(settings.DATA_BASE_DIR or settings.BALI_BASE_DIR or "data")
@@ -1114,6 +1128,13 @@ class PipelineOrchestrator:
                 pipeline_id=str(pipeline_id) if pipeline_id is not None else None,
                 date_str=str(date_str) if date_str else None,
                 postgis_upsert=bool(postgis_upsert),
+                collection=str(collection) if collection is not None else None,
+                years=str(years) if years is not None else None,
+                months=str(months) if months is not None else None,
+                geoserver_postgis_publish=bool(geoserver_postgis_publish),
+                geoserver_store_name=str(geoserver_store_name) if geoserver_store_name else None,
+                geoserver_table_name=str(geoserver_table_name) if geoserver_table_name else None,
+                geoserver_schema=str(geoserver_schema) if geoserver_schema else "public",
             )
             
             loguru_logger.info(f"Processing complete: {len(results['processed'])}/{results['total']} files processed")
@@ -1222,14 +1243,24 @@ class PipelineOrchestrator:
                     continue
                 _safe_rm(p)
 
-            # If we deleted downloads, also delete ImageryFile rows whose paths are gone
-            if delete_downloads and job_ids:
+            # If requested, delete Step 1 downloads tracked in imagery_files (and remove DB rows).
+            if delete_downloads:
                 try:
-                    rows = self.db_session.query(ImageryFile).filter(ImageryFile.job_id.in_(job_ids)).all()
-                    for r in rows:
-                        if r.path and (not Path(str(r.path)).exists()):
+                    download_job_ids = list(job_ids)
+                    if pipeline_id is not None and not download_job_ids:
+                        from app.database import Job as JobRow
+
+                        download_job_ids = [
+                            int(j.id)
+                            for j in self.db_session.query(JobRow).filter(JobRow.pipeline_id == int(pipeline_id)).all()
+                        ]
+                    if download_job_ids:
+                        rows = self.db_session.query(ImageryFile).filter(ImageryFile.job_id.in_(download_job_ids)).all()
+                        for r in rows:
+                            if r.path:
+                                _safe_rm(Path(str(r.path)))
                             self.db_session.delete(r)
-                    self.db_session.commit()
+                        self.db_session.commit()
                 except Exception:
                     self.db_session.rollback()
         except Exception:
@@ -1280,7 +1311,7 @@ class PipelineOrchestrator:
                 step_name = step.get("name", f"step_{idx}")
                 
                 if step_type == "sentinel_download":
-                    job = self.create_job("sentinel_download", step_config)
+                    job = self.create_job("sentinel_download", step_config, pipeline_id=pipeline.id)
                     self.execute_sentinel_download(job, step_config)
                     results[step_name] = {
                         "job_id": job.id, 
@@ -1288,7 +1319,7 @@ class PipelineOrchestrator:
                         "error": job.error_message
                     }
                 elif step_type == "sentinel_process":
-                    job = self.create_job("sentinel_process", step_config)
+                    job = self.create_job("sentinel_process", step_config, pipeline_id=pipeline.id)
                     self.execute_sentinel_process(job, step_config)
                     results[step_name] = {
                         "job_id": job.id,
@@ -1297,7 +1328,7 @@ class PipelineOrchestrator:
                     }
                     
                 elif step_type == "rice_training":
-                    job = self.create_job("rice_training", step_config)
+                    job = self.create_job("rice_training", step_config, pipeline_id=pipeline.id)
                     self.execute_rice_training(job, step_config)
                     results[step_name] = {
                         "job_id": job.id, 
@@ -1306,7 +1337,7 @@ class PipelineOrchestrator:
                     }
                     
                 elif step_type == "rice_inference":
-                    job = self.create_job("rice_inference", step_config)
+                    job = self.create_job("rice_inference", step_config, pipeline_id=pipeline.id)
                     self.execute_rice_inference(job, step_config)
                     results[step_name] = {
                         "job_id": job.id, 
@@ -1315,7 +1346,7 @@ class PipelineOrchestrator:
                     }
                     
                 elif step_type == "rs_preprocessing":
-                    job = self.create_job("rs_preprocessing", step_config)
+                    job = self.create_job("rs_preprocessing", step_config, pipeline_id=pipeline.id)
                     self.execute_rs_preprocessing(job, step_config)
                     results[step_name] = {
                         "job_id": job.id, 
@@ -1324,7 +1355,7 @@ class PipelineOrchestrator:
                     }
                     
                 elif step_type == "geoserver_publish":
-                    job = self.create_job("geoserver_publish", step_config)
+                    job = self.create_job("geoserver_publish", step_config, pipeline_id=pipeline.id)
                     self.execute_geoserver_publish(job, step_config)
                     results[step_name] = {
                         "job_id": job.id, 
@@ -1366,7 +1397,7 @@ class PipelineOrchestrator:
             pipeline.started_at = datetime.utcnow()
             self.db_session.commit()
 
-            results: Dict[str, Any] = {}
+            results: Dict[str, Any] = dict(pipeline.results or {})
             for idx, step in enumerate(pipeline_config["steps"]):
                 pipeline.current_step = idx
                 self.db_session.commit()
@@ -1378,7 +1409,7 @@ class PipelineOrchestrator:
                 # Pre-create job record so UI can follow logs immediately
                 job: Optional[Job] = None
                 if step_type in ("sentinel_download", "sentinel_process", "rs_preprocessing", "rice_training", "rice_inference", "geoserver_publish"):
-                    job = self.create_job(step_type, step_config)
+                    job = self.create_job(step_type, step_config, pipeline_id=pipeline.id)
                     results[step_name] = {"job_id": job.id, "status": job.status.value, "error": None}
                     pipeline.results = results
                     self.db_session.commit()
@@ -1475,6 +1506,7 @@ class PipelineOrchestrator:
                 if (cleanup_after_publish and has_publish) or (not cleanup_after_publish):
                     try:
                         ctx = pipeline_config.get("cleanup_context") or {}
+                        ctx["delete_downloads"] = True
                         # infer best step job ids from results
                         for k in ("sentinel_download", "rs_preprocessing", "rice_inference"):
                             if k in results and isinstance(results[k], dict) and results[k].get("job_id"):
