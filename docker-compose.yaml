@@ -176,4 +176,5 @@ volumes:
 
 networks:
   rice-monitoring:
-    driver: bridge
+    external: true
+    name: rice-monitoring
