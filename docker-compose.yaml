@@ -120,7 +120,7 @@ services:
       - HOME=/root
     volumes:
       - ./app:/app/app
-      - ./data:/app/data
+      - microservice:${BALI_BASE_DIR:-/app/data}
       - ./.env:/app/.env
       - ./web/build:/app/web/build
       # Mount .netrc for Sentinel data authentication
@@ -172,6 +172,8 @@ volumes:
   redis_data:
     driver: local
   geoserver_data:
+    driver: local
+  microservice:
     driver: local
 
 networks:
