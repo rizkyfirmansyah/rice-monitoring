@@ -1,8 +1,9 @@
 services:
   # PostgreSQL Database with PostGIS
   postgres:
-    image: postgis/postgis:16-3.4
-    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: Dockerfile.postgres
     container_name: rice-monitoring-postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-rice_admin}
@@ -13,6 +14,7 @@ services:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - microservice:/app/data:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rice_admin} -d ${POSTGRES_DB:-rice_monitoring}"]
       interval: 10s
@@ -56,7 +58,6 @@ services:
     restart: unless-stopped
 
   api:
-    platform: linux/amd64
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -144,7 +145,6 @@ services:
 
   geoserver:
     image: oscarfonts/geoserver:latest
-    platform: linux/amd64
     container_name: rice-monitoring-geoserver
     ports:
       - "${GEOSERVER_PORT:-8080}:8080"
