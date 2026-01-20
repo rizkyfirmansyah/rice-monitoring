@@ -91,3 +91,5 @@ geoserver_data/
 *.tif.part
 *.tif.aux.xml
 .gitignore
+
+*package-lock.json

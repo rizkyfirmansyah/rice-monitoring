@@ -1131,65 +1131,55 @@ def update_config(updates: dict):
         raise HTTPException(status_code=500, detail=f"Failed to update configuration: {str(e)}")
     finally:
         db.close()
+
 @app.get("/api/districts")
 async def get_districts(
-    shp_path: Optional[str] = None,
     field_name: str = "district",
     db: Session = Depends(get_db)
 ):
     """
-    Fetch unique district names from district.shp shapefile.
+    Fetch unique district names from the PostGIS `public.district` table.
     
     Args:
-        shp_path: Optional path to district.shp (defaults to data/boundaries/administrative/district.shp)
-        field_name: Attribute field name to extract (default: "district")
+        field_name: Column name to extract (default: "district")
     
     Returns:
         List of unique district names
     """
     try:
-        import geopandas as gpd
-        from pathlib import Path
-        
-        # Determine shapefile path
-        if shp_path is None:
-            shp_path = Path("/app/data") / "boundaries" / "administrative" / "district.shp"
-        else:
-            shp_path = Path(shp_path)
-        
-        if not shp_path.exists():
-            raise HTTPException(
-                status_code=404,
-                detail=f"Shapefile not found: {shp_path}"
-            )
-        
-        # Read shapefile
-        gdf = gpd.read_file(shp_path)
-        
-        # Check if field exists
-        if field_name not in gdf.columns:
-            available_fields = ", ".join(gdf.columns.tolist())
+        from sqlalchemy import inspect, text
+
+        if '"' in field_name:
+            raise HTTPException(status_code=400, detail="Invalid field_name")
+
+        bind = db.get_bind()
+        inspector = inspect(bind)
+
+        if not inspector.has_table("district", schema="public"):
+            raise HTTPException(status_code=404, detail="Table not found: public.district")
+
+        available_fields = [c["name"] for c in inspector.get_columns("district", schema="public")]
+        if field_name not in set(available_fields):
             raise HTTPException(
                 status_code=400,
-                detail=f"Field '{field_name}' not found in shapefile. Available fields: {available_fields}"
+                detail=f"Field '{field_name}' not found in database table public.district. Available fields: {', '.join(available_fields)}",
             )
-        
-        # Get unique district names, sorted, excluding null/empty values
-        districts = gdf[field_name].dropna().astype(str).str.strip()
-        districts = districts[districts != ""].unique().tolist()
-        districts.sort()
-        
-        return {"districts": districts, "count": len(districts)}
-    
-    except ImportError:
-        raise HTTPException(
-            status_code=500,
-            detail="geopandas is not installed. Install with: pip install geopandas"
+
+        q = text(
+            f"""
+            SELECT DISTINCT BTRIM(CAST("{field_name}" AS TEXT)) AS name
+            FROM public.district
+            WHERE "{field_name}" IS NOT NULL
+              AND BTRIM(CAST("{field_name}" AS TEXT)) <> ''
+            ORDER BY name
+            """
         )
+        districts = db.execute(q).scalars().all()
+        return {"districts": districts, "count": len(districts)}
     except Exception as e:
         raise HTTPException(
             status_code=500,
-            detail=f"Error reading shapefile: {str(e)}"
+            detail=f"Error querying database: {str(e)}"
         )
 
 
