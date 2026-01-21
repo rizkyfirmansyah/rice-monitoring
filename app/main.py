@@ -224,7 +224,6 @@ class MasterPipelineRequest(BaseModel):
 
 _scheduler: Optional[BackgroundScheduler] = None
 
-
 def _next_run_at(hour: int, minute: int) -> datetime:
     """
     Compute the next run time at HH:MM in the current container time.
@@ -864,6 +863,25 @@ def start_master_pipeline(
     )
 
     return pipeline_obj
+
+
+@app.post("/api/pipelines/{pipeline_id}/cancel", status_code=200)
+def cancel_pipeline(pipeline_id: int, db: Session = Depends(get_db)):
+    pipeline = db.query(PipelineExecution).filter(PipelineExecution.id == pipeline_id).first()
+    if not pipeline:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    if pipeline.status in [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot cancel pipeline with status: {pipeline.status.value}"
+        )
+
+    pipeline.status = JobStatus.CANCELLED
+    pipeline.error_message = pipeline.error_message or "Canceled via UI"
+    pipeline.completed_at = datetime.utcnow()
+    db.commit()
+
+    return {"message": f"Pipeline {pipeline_id} cancelled", "status": JobStatus.CANCELLED.value}
 
 
 @app.get("/api/results/inference")

@@ -950,6 +950,40 @@
   opacity: 0.6;
 }
 
+.pipeline-header-left {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.pipeline-output-cancel-btn {
+  font-size: 0.85rem !important;
+  padding: 0.4rem 0.75rem !important;
+  background-color: #f97316 !important;
+  border-color: #f97316 !important;
+  color: white !important;
+  margin-left: auto;
+}
+
+.pipeline-output-cancel-btn:hover:not(:disabled) {
+  background-color: #ea580c !important;
+  border-color: #c2410c !important;
+}
+
+.pipeline-output-cancel-btn:disabled {
+  background-color: #ccc !important;
+  border-color: #ccc !important;
+  cursor: not-allowed !important;
+  opacity: 0.6;
+}
+
+.status-cancelled {
+  background: #e2e3e5;
+  color: #383d41;
+  font-weight: bold;
+  padding: 0.4rem 0.75rem !important;
+}
+
 .pipeline-tree-delete-btn {
   background: transparent;
   border: none;

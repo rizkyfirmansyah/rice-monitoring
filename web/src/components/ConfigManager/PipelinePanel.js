@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Select from 'react-select';
 import axios from 'axios';
+import ModalPanel, { ModalSection, ModalSubtext } from './ModalPanel';
 
 import { API_BASE_URL } from './utils';
 
@@ -22,7 +23,6 @@ export default function PipelinePanel({
   hasPublishableInferenceTifs,
   inferenceOutputs,
   deletingOutputs,
-  onDeleteInferenceOutputs,
   onRefreshOutputs,
   pipelineRequest,
   setPipelineRequest,
@@ -61,6 +61,8 @@ export default function PipelinePanel({
   step3Enabled,
   pipelineLogs,
   fetchJobLogs,
+  cancelingPipelineId,
+  onCancelPipeline,
 }) {
   const [expandedOutputItems, setExpandedOutputItems] = useState(new Set());
   const [isOutputsExpanded, setIsOutputsExpanded] = useState(false);
@@ -74,6 +76,8 @@ export default function PipelinePanel({
   const [imageriesBaseDir, setimageriesBaseDir] = useState('');
   const [sentinelDeleteTarget, setSentinelDeleteTarget] = useState(null);
   const [sentinelDeleteBusy, setSentinelDeleteBusy] = useState(false);
+  const [showCancelPipelineConfirm, setShowCancelPipelineConfirm] = useState(false);
+  const [pipelineToCancel, setPipelineToCancel] = useState(null);
 
   const monthOptions = useMemo(
     () => [
@@ -165,15 +169,32 @@ export default function PipelinePanel({
 
     return (
       <div key={key} className="pipeline-status-item pipeline-status-collapsible">
-        <div
-          className="pipeline-status-collapsible-header"
-          onClick={() => togglePipelineExpanded(key)}
-          title="Click to expand/collapse pipeline details"
+        <div className="pipeline-status-collapsible-header"
+            onClick={() => togglePipelineExpanded(key)}
+            role="button"
+            aria-label="Toggle pipeline details"
+            style={{ cursor: 'pointer' }}
         >
-          <span style={{ marginRight: '0.5rem', fontSize: '0.9rem' }}>{isExpanded ? '▼' : '▶'}</span>
-          <strong>{p?.pipeline_name || 'pipeline'}</strong>
-          <span style={{ color: '#666' }}>ID {pid}</span>
-          <span className={`status-badge status-${statusLower}`}>{p?.status || 'pending'}</span>
+          <div className="pipeline-header-left">
+            <span style={{ marginRight: '0.5rem', fontSize: '0.9rem' }}>{isExpanded ? '▼' : '▶'}</span>
+            <strong>{p?.pipeline_name || 'pipeline'}</strong>
+            <span style={{ color: '#666' }}>ID {pid}</span>
+            <span className={`status-badge status-${statusLower}`}>{p?.status || 'pending'}</span>
+          </div>
+          {['running', 'pending'].includes(statusLower) && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setPipelineToCancel(p);
+                setShowCancelPipelineConfirm(true);
+              }}
+              className="btn btn-warning pipeline-output-cancel-btn"
+              disabled={cancelingPipelineId === pid}
+              title="Cancel this pipeline execution"
+            >
+              {cancelingPipelineId === pid ? 'Cancelling...' : 'Cancel'}
+            </button>
+          )}
         </div>
 
         {isExpanded && (
@@ -341,6 +362,14 @@ export default function PipelinePanel({
     if (!entry || (!entry.loading && !Array.isArray(entry.items))) {
       await fetchSentinelChildren(key);
     }
+  };
+
+  const handleConfirmCancel = () => {
+    if (!pipelineToCancel?.id) return;
+    console.debug('Cancelling pipeline', pipelineToCancel.id);
+    onCancelPipeline(pipelineToCancel.id);
+    setShowCancelPipelineConfirm(false);
+    setPipelineToCancel(null);
   };
 
   const deleteSentinelItem = async (relPath) => {
@@ -605,19 +634,6 @@ export default function PipelinePanel({
               <span style={{ fontSize: '0.85rem', color: '#666' }}>({inferenceOutputs.items?.length || 0} items)</span>
             )}
           </div>
-          {inferenceOutputs?.exists && (inferenceOutputs.items?.length || 0) > 0 && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onDeleteInferenceOutputs();
-              }}
-              className="btn btn-secondary pipeline-output-delete-btn"
-              disabled={deletingOutputs}
-              title="Delete all files in inference outputs directory"
-            >
-              {deletingOutputs ? 'Deleting...' : '🗑️ Delete All'}
-            </button>
-          )}
           {isOutputsExpanded && inferenceOutputs?.exists && (
             <ul className="pipeline-outputs-list" style={{ marginTop: '0.75rem' }}>
               {(inferenceOutputs.items || []).slice(0, 200).map((it) => {
@@ -1365,6 +1381,44 @@ export default function PipelinePanel({
             </ul>
           </div>
         ) : null}
+        {showCancelPipelineConfirm && pipelineToCancel && (
+          <ModalPanel
+            title={`Cancel pipeline ${pipelineToCancel.id}`}
+            onClose={() => {
+              if (cancelingPipelineId !== null) return;
+              setShowCancelPipelineConfirm(false);
+              setPipelineToCancel(null);
+            }}
+            closeOnBackdrop={true}
+            disableBackdropClose={cancelingPipelineId !== null}
+            actions={
+              <>
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    setShowCancelPipelineConfirm(false);
+                    setPipelineToCancel(null);
+                  }}
+                  disabled={cancelingPipelineId !== null}
+                >
+                  Close
+                </button>
+                <button
+                  className="btn btn-primary"
+                  onClick={handleConfirmCancel}
+                  disabled={cancelingPipelineId !== null}
+                >
+                  {cancelingPipelineId ? 'Cancelling...' : 'Confirm cancel'}
+                </button>
+              </>
+            }
+          >
+            <ModalSection>
+              Are you sure you want to cancel pipeline <strong>{pipelineToCancel.pipeline_name || pipelineToCancel.id}</strong>?
+            </ModalSection>
+            <ModalSubtext>Only pending/running executions can be cancelled.</ModalSubtext>
+          </ModalPanel>
+        )}
       </div>
     </div>
   );

@@ -50,6 +50,7 @@ const ConfigManagerApp = () => {
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [frequencyLocked, setFrequencyLocked] = useState(true);
   const [autoRunEnabled, setAutoRunEnabled] = useState(false);
+  const [cancelingPipelineId, setCancelingPipelineId] = useState(null);
 
   // Individual step pipelines
   const [step1Pipeline, setStep1Pipeline] = useState(null);
@@ -87,7 +88,7 @@ const ConfigManagerApp = () => {
     setScheduleSaving(true);
     setMessage({
       type: 'warning',
-      text: 'Automatic scheduling has been disabled; Run All Steps Now executes immediately.',
+      text: 'Automatic scheduling is disabled; Run All Steps Now executes immediately.',
     });
     setTimeout(() => setMessage({ type: '', text: '' }), 2000);
     setScheduleSaving(false);
@@ -332,6 +333,27 @@ const ConfigManagerApp = () => {
       console.error('deleteInferenceOutputs error:', e);
     } finally {
       setDeletingOutputs(false);
+    }
+  };
+
+  const cancelPipeline = async (pipelineId) => {
+    try {
+      setCancelingPipelineId(pipelineId);
+      setMessage({ type: '', text: '' });
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.post(`${apiUrl}/api/pipelines/${pipelineId}/cancel`, null, { timeout: 15000 });
+      setMessage({ type: 'success', text: resp.data?.message || `Cancelled pipeline ${pipelineId}` });
+      setTimeout(() => setMessage({ type: '', text: '' }), 3000);
+    } catch (e) {
+      const errorMsg = e.response
+        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        : e.code === 'ECONNABORTED'
+        ? 'Request timeout. Please try again.'
+        : `Network error: ${e.message}`;
+      setMessage({ type: 'error', text: `Failed to cancel pipeline: ${errorMsg}` });
+      console.error('cancelPipeline error:', e);
+    } finally {
+      setCancelingPipelineId(null);
     }
   };
 
@@ -999,6 +1021,8 @@ const ConfigManagerApp = () => {
             step3Enabled={step3Enabled}
             pipelineLogs={pipelineLogs}
             fetchJobLogs={fetchJobLogs}
+            cancelingPipelineId={cancelingPipelineId}
+            onCancelPipeline={cancelPipeline}
           />
 
           <VariablesPanel
