@@ -88,8 +88,7 @@ class TrainXGBConfig:
     model_out: Optional[str] = None
     max_rows: Optional[int] = None
     xgb_params: Optional[Dict[str, Any]] = None
-
-
+    
 def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -> Dict[str, Any]:
     log = logger or _loguru_logger
     paths = cfg.paths
@@ -151,16 +150,16 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     X = X.fillna(medians.to_dict())
     y = df[label_col].astype("int64")
 
+    # default params defined as https://github.com/WRI-Indonesia/wri-rice-mapper/blob/main/main_ML.py within xgb_model variable
     params = {
-        "n_estimators": 300,
-        "max_depth": 6,
-        "learning_rate": 0.1,
-        "subsample": 0.8,
+        "n_estimators": 500,
+        "learning_rate": 0.05,
+        "max_depth": 10,
+        "subsample": 0.85,
         "colsample_bytree": 0.8,
-        "objective": "binary:logistic",
         "eval_metric": "logloss",
-        "tree_method": "hist",
         "random_state": 42,
+        "n_jobs": -1,
     }
     if cfg.xgb_params:
         params.update(cfg.xgb_params)
@@ -168,10 +167,13 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     model = XGBClassifier(**params)
     model.fit(X, y)
 
+    from datetime import datetime
     artifact = {
         "model": model,
         "feature_cols": feature_cols,
         "feature_medians": medians,
+        "trained_at": datetime.utcnow().isoformat() + "Z",
+        "model_type": "XGBoost",
         "subprov_categories": subprov_categories,
     }
     joblib.dump(artifact, model_out)

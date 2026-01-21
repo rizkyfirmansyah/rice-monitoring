@@ -280,6 +280,7 @@ def run_inference_slice(
         for x in _split_csv(config_store.get_str("CORE_REGENCIES", "Tabanan,Gianyar"))
     ]
     is_core = reg_norm.isin(core_regencies)
+    # default 0.4, 0.65 for Karangasem & Denpasar
     thresh = np.full(len(reg_norm), 0.4, dtype=float)
 
     is_karang = reg_norm.str.contains("karangasem", na=False)
@@ -289,6 +290,7 @@ def run_inference_slice(
 
     pred = (proba >= thresh).astype(np.uint8)
 
+    # Hard rules threshold; see the original code here https://github.com/WRI-Indonesia/wri-rice-mapper/blob/main/run_inference_slice.py
     ndvi_range_thresh = config_store.get_float("NDVI_RANGE_THRESH", 0.198)
     lswi_min_noncore = config_store.get_float("LSWI_MIN_NONCORE", 0.04)
     elev_min = config_store.get_float("ELEV_MIN", 0.0)
