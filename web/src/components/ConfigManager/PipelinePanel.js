@@ -1,5 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Select from 'react-select';
+import axios from 'axios';
+
+import { API_BASE_URL } from './utils';
 
 export default function PipelinePanel({
   getGroupId,
@@ -58,10 +61,16 @@ export default function PipelinePanel({
 }) {
   const [expandedOutputItems, setExpandedOutputItems] = useState(new Set());
   const [isOutputsExpanded, setIsOutputsExpanded] = useState(false);
+  const [isSentinelExpanded, setIsSentinelExpanded] = useState(false);
   const [isPipelinesExpanded, setIsPipelinesExpanded] = useState(false);
   const [expandedPipelineItems, setExpandedPipelineItems] = useState(new Set());
   const [showStep2Confirm, setShowStep2Confirm] = useState(false);
   const [showCleanupConfirm, setShowCleanupConfirm] = useState(false);
+  const [sentinelTree, setSentinelTree] = useState(() => new Map());
+  const [sentinelExpandedItems, setSentinelExpandedItems] = useState(() => new Set());
+  const [sentinelBaseDir, setSentinelBaseDir] = useState('');
+  const [sentinelDeleteTarget, setSentinelDeleteTarget] = useState(null);
+  const [sentinelDeleteBusy, setSentinelDeleteBusy] = useState(false);
 
   const monthOptions = useMemo(
     () => [
@@ -254,6 +263,110 @@ export default function PipelinePanel({
     );
   };
 
+  const fetchSentinelChildren = async (relPath = '') => {
+    const key = relPath || '';
+
+    setSentinelTree((prev) => {
+      const next = new Map(prev);
+      const current = next.get(key);
+      next.set(key, { ...(current || {}), loading: true, error: '' });
+      return next;
+    });
+
+    try {
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.get(`${apiUrl}/api/sentinel_downloads`, {
+        timeout: 20000,
+        params: { path: relPath || '' },
+      });
+      const baseDir = resp.data?.base_dir || '';
+      const items = Array.isArray(resp.data?.items) ? resp.data.items : [];
+      setSentinelBaseDir(baseDir);
+      setSentinelTree((prev) => {
+        const next = new Map(prev);
+        next.set(key, { loading: false, error: '', items });
+        return next;
+      });
+    } catch (e) {
+      const errorMsg = e.response ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}` : e.message;
+      setSentinelTree((prev) => {
+        const next = new Map(prev);
+        const current = next.get(key);
+        next.set(key, { ...(current || {}), loading: false, error: errorMsg, items: (current && current.items) || [] });
+        return next;
+      });
+    }
+  };
+
+  const clearSentinelCacheUnder = (prefixPath) => {
+    const prefix = prefixPath ? `${prefixPath.replace(/\/$/, '')}/` : '';
+    setSentinelTree((prev) => {
+      const next = new Map();
+      for (const [k, v] of prev.entries()) {
+        if (k === prefixPath) continue;
+        if (prefix && (k === prefixPath || k.startsWith(prefix))) continue;
+        next.set(k, v);
+      }
+      return next;
+    });
+    setSentinelExpandedItems((prev) => {
+      const next = new Set();
+      for (const k of prev.values()) {
+        if (k === prefixPath) continue;
+        if (prefix && (k === prefixPath || k.startsWith(prefix))) continue;
+        next.add(k);
+      }
+      return next;
+    });
+  };
+
+  const refreshSentinelRoot = async () => {
+    setSentinelTree(new Map());
+    setSentinelExpandedItems(new Set());
+    await fetchSentinelChildren('');
+  };
+
+  const toggleSentinelExpanded = async (relPath) => {
+    const key = relPath || '';
+    setSentinelExpandedItems((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    const entry = sentinelTree.get(key);
+    if (!entry || (!entry.loading && !Array.isArray(entry.items))) {
+      await fetchSentinelChildren(key);
+    }
+  };
+
+  const deleteSentinelItem = async (relPath) => {
+    if (!relPath) return;
+    try {
+      setSentinelDeleteBusy(true);
+      const apiUrl = API_BASE_URL || '';
+      await axios.delete(`${apiUrl}/api/sentinel_downloads`, { timeout: 60000, params: { path: relPath } });
+
+      const parent = relPath.includes('/') ? relPath.split('/').slice(0, -1).join('/') : '';
+      clearSentinelCacheUnder(relPath);
+      await fetchSentinelChildren(parent);
+      setSentinelDeleteTarget(null);
+    } catch (e) {
+      const errorMsg = e.response ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}` : e.message;
+      alert(`Failed to delete: ${errorMsg}`);
+    } finally {
+      setSentinelDeleteBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isSentinelExpanded) return;
+    if (!sentinelTree.has('')) {
+      fetchSentinelChildren('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSentinelExpanded]);
+
   return (
     <div id={getGroupId('Master Pipeline')} className="config-group pipeline-group">
       {showStep2Confirm && (
@@ -358,6 +471,40 @@ export default function PipelinePanel({
                 }}
               >
                 Enable Cleanup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {sentinelDeleteTarget && (
+        <div
+          className="pipeline-modal-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !sentinelDeleteBusy) {
+              setSentinelDeleteTarget(null);
+            }
+          }}
+        >
+          <div className="pipeline-modal">
+            <div className="pipeline-modal-title">Confirm Delete (Sentinel downloads)</div>
+            <div className="pipeline-modal-body">
+              <div className="pipeline-modal-section">
+                This will permanently delete{' '}
+                <strong>{sentinelDeleteTarget?.is_dir ? 'the folder' : 'the file'}</strong>:
+                <div className="pipeline-modal-subtext">{sentinelDeleteTarget?.path}</div>
+              </div>
+              <div className="pipeline-modal-section">This action cannot be undone.</div>
+            </div>
+            <div className="pipeline-modal-actions">
+              <button className="btn btn-secondary" onClick={() => setSentinelDeleteTarget(null)} disabled={sentinelDeleteBusy}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-primary pipeline-output-delete-btn"
+                onClick={() => deleteSentinelItem(sentinelDeleteTarget?.path)}
+                disabled={sentinelDeleteBusy}
+              >
+                {sentinelDeleteBusy ? 'Deleting...' : '🗑️ Delete'}
               </button>
             </div>
           </div>
@@ -495,14 +642,14 @@ export default function PipelinePanel({
                         <span style={{ marginRight: '0.5rem', fontSize: '0.8rem' }}>{isExpanded ? '▼' : '▶'}</span>
                         {it.is_dir ? 'DIR' : 'FILE'}: {it.path}
                       </span>
-                      {!it.is_dir && <span className="pipeline-output-size">{Math.round((it.size_bytes || 0) / 1024)} KB</span>}
+                      {!it.is_dir && <span className="pipeline-output-size">{Math.round((it.size_bytes || 0) / (1024 * 1024)).toLocaleString()} MB</span>}
                     </div>
                     {isExpanded && (
                       <div
                         className="pipeline-output-details"
                         style={{ marginTop: '0.5rem', paddingLeft: '1.5rem', fontSize: '0.85rem', color: '#666' }}
                       >
-                        {it.is_dir ? 'Directory contents' : `File size: ${Math.round((it.size_bytes || 0) / 1024)} KB`}
+                        {it.is_dir ? 'Directory contents' : `File size: ${Math.round((it.size_bytes || 0) / (1024 * 1024)).toLocaleString()} MB`}
                       </div>
                     )}
                   </li>
@@ -516,6 +663,71 @@ export default function PipelinePanel({
             </div>
           )}
         </div>
+      </div>
+
+      <div className="pipeline-outputs">
+        <div className="pipeline-subtitle">Sentinel downloads</div>
+        <div
+          className="pipeline-output-path"
+          onClick={() => setIsSentinelExpanded(!isSentinelExpanded)}
+          style={{
+            cursor: 'pointer',
+            userSelect: 'none',
+            position: 'relative',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '0.75rem',
+          }}
+          title="Click to expand/collapse sentinel downloads"
+        >
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', flex: 1 }}>
+            <span style={{ fontSize: '0.9rem' }}>{isSentinelExpanded ? '▼' : '▶'}</span>
+            <strong>Path:</strong> {sentinelBaseDir || '/app/data/sentinel_downloads'}
+            {sentinelTree.get('')?.items && (
+              <span style={{ fontSize: '0.85rem', color: '#666' }}>({sentinelTree.get('')?.items?.length || 0} items)</span>
+            )}
+          </div>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              refreshSentinelRoot();
+            }}
+            className="btn btn-secondary btn-mini"
+            title="Refresh sentinel downloads listing"
+          >
+            Refresh
+          </button>
+        </div>
+
+        {isSentinelExpanded && (
+          <div style={{ marginTop: '-0.5rem', marginBottom: '0.5rem' }}>
+            {sentinelTree.get('')?.loading && <div className="pipeline-hint">Loading sentinel downloads…</div>}
+            {sentinelTree.get('')?.error && <div className="pipeline-hint">Error: {sentinelTree.get('')?.error}</div>}
+
+            {Array.isArray(sentinelTree.get('')?.items) && sentinelTree.get('')?.items?.length === 0 && (
+              <div className="pipeline-hint" style={{ marginTop: '0.5rem' }}>
+                No imageries downloads found yet.
+              </div>
+            )}
+
+            {Array.isArray(sentinelTree.get('')?.items) && sentinelTree.get('')?.items?.length > 0 && (
+              <ul className="pipeline-outputs-list" style={{ marginTop: '0.75rem' }}>
+                {(sentinelTree.get('')?.items || []).map((it) => (
+                  <SentinelTreeNode
+                    key={it.path}
+                    item={it}
+                    level={0}
+                    expandedItems={sentinelExpandedItems}
+                    tree={sentinelTree}
+                    onToggle={toggleSentinelExpanded}
+                    onDelete={(target) => setSentinelDeleteTarget(target)}
+                  />
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="pipeline-panel">
@@ -1133,5 +1345,79 @@ export default function PipelinePanel({
         ) : null}
       </div>
     </div>
+  );
+}
+
+function SentinelTreeNode({ item, level, expandedItems, tree, onToggle, onDelete }) {
+  const isDir = !!item?.is_dir;
+  const relPath = item?.path || '';
+  const isExpanded = isDir && expandedItems.has(relPath);
+  const entry = tree.get(relPath);
+  const children = entry?.items;
+  const isLoading = !!entry?.loading;
+  const error = entry?.error;
+
+  const indent = level * 16;
+
+  return (
+    <li className="pipeline-output-item" style={{ marginLeft: indent }}>
+      <div
+        className="pipeline-output-header"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (isDir) onToggle(relPath);
+        }}
+        style={{
+          cursor: isDir ? 'pointer' : 'default',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '0.75rem',
+        }}
+        title={relPath}
+      >
+        <span className="pipeline-output-name">
+          {isDir ? <span style={{ marginRight: '0.5rem', fontSize: '0.8rem' }}>{isExpanded ? '▼' : '▶'}</span> : <span style={{ marginRight: '1.15rem' }} />}
+          {isDir ? 'DIR' : 'FILE'}: {item?.name || relPath}
+        </span>
+
+        <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          {!isDir && <span className="pipeline-output-size">{Math.round((item?.size_bytes || 0) / (1024 * 1024)).toLocaleString()} MB</span>}
+          <button
+            className="btn btn-secondary btn-mini pipeline-tree-delete-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete({ path: relPath, is_dir: isDir, name: item?.name });
+            }}
+            title={`Delete ${isDir ? 'folder' : 'file'}: ${relPath}`}
+          >
+            🗑️
+          </button>
+        </span>
+      </div>
+
+      {isDir && isExpanded && (
+        <div className="pipeline-output-details" style={{ marginTop: '0.5rem' }}>
+          {isLoading && <div className="pipeline-hint">Loading…</div>}
+          {error && <div className="pipeline-hint">Error: {error}</div>}
+          {Array.isArray(children) && children.length === 0 && <div className="pipeline-hint">Empty folder</div>}
+          {Array.isArray(children) && children.length > 0 && (
+            <ul className="pipeline-outputs-list" style={{ marginTop: '0.5rem' }}>
+              {children.map((child) => (
+                <SentinelTreeNode
+                  key={child.path}
+                  item={child}
+                  level={level + 1}
+                  expandedItems={expandedItems}
+                  tree={tree}
+                  onToggle={onToggle}
+                  onDelete={onDelete}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </li>
   );
 }

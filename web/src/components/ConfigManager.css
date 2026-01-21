@@ -950,6 +950,38 @@
   opacity: 0.6;
 }
 
+.pipeline-tree-delete-btn {
+  background: transparent;
+  border: none;
+  color: #9ca3af;
+  padding: 4px;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  border-radius: 6px;
+  opacity: 0.6;
+  transition: 
+    color 0.15s ease,
+    background-color 0.15s ease,
+    opacity 0.15s ease,
+    transform 0.1s ease;
+}
+
+.pipeline-tree-delete-btn:hover {
+  color: #dc3545;            /* danger red */
+  background-color: rgba(220, 53, 69, 0.1);
+  opacity: 1;
+}
+
+.pipeline-tree-delete-btn:active {
+  transform: scale(0.95);
+}
+
+.pipeline-tree-delete-btn:focus-visible {
+  outline: 2px solid rgba(220, 53, 69, 0.4);
+  outline-offset: 2px;
+}
+
 .pipeline-output-name {
   overflow: hidden;
   text-overflow: ellipsis;

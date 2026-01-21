@@ -952,6 +952,112 @@ def delete_inference_outputs():
         )
 
 
+def _resolve_sentinel_downloads_base_dir() -> Path:
+    """
+    Resolve the sentinel downloads base directory.
+
+    """
+    from app.services import config_store
+
+    base_dir = config_store.get_str("BALI_BASE_DIR", str(settings.BALI_BASE_DIR))
+    workdir_sentinel = config_store.get_str("WORKDIR_SENTINEL", "") or str(settings.SENTINEL_DOWNLOADS_DIR)
+    p = Path(workdir_sentinel)
+    if not p.is_absolute():
+        p = Path(base_dir) / p
+    return p
+
+
+def _safe_sentinel_rel_path(path: Optional[str]) -> str:
+    raw = "" if path is None else str(path)
+    raw = raw.strip().lstrip("/")
+    if raw in ("", "."):
+        return ""
+    if "\x00" in raw:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    parts = [p for p in raw.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise HTTPException(status_code=400, detail="Invalid path")
+    return "/".join(parts)
+
+
+def _safe_join_under_base(base_dir: Path, rel_path: str) -> Path:
+    base_resolved = base_dir.resolve()
+    target = (base_resolved / rel_path).resolve()
+    if target == base_resolved:
+        return target
+    if not str(target).startswith(str(base_resolved) + "/"):
+        raise HTTPException(status_code=400, detail="Invalid path")
+    return target
+
+
+@app.get("/api/sentinel_downloads")
+def list_sentinel_downloads(path: Optional[str] = None):
+    """List folders/files under the sentinel downloads base directory (non-recursive)."""
+    rel = _safe_sentinel_rel_path(path)
+    base_dir = _resolve_sentinel_downloads_base_dir()
+    target_dir = _safe_join_under_base(base_dir, rel)
+
+    if not base_dir.exists():
+        return {"base_dir": str(base_dir), "exists": False, "path": rel, "items": []}
+    if not target_dir.exists():
+        raise HTTPException(status_code=404, detail=f"Path not found: {rel or '.'}")
+    if not target_dir.is_dir():
+        raise HTTPException(status_code=400, detail=f"Not a directory: {rel}")
+
+    items = []
+    try:
+        children = list(target_dir.iterdir())
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to list directory: {str(e)}")
+
+    def _sort_key(p: Path):
+        return (0 if p.is_dir() else 1, p.name.lower())
+
+    for p in sorted(children, key=_sort_key):
+        if p.name.startswith("."):
+            continue
+        try:
+            st = p.stat()
+            items.append(
+                {
+                    "name": p.name,
+                    "path": str(p.relative_to(base_dir).as_posix()),
+                    "is_dir": p.is_dir(),
+                    "size_bytes": None if p.is_dir() else st.st_size,
+                    "modified_at": datetime.fromtimestamp(st.st_mtime).isoformat(),
+                }
+            )
+        except Exception:
+            continue
+
+    return {"base_dir": str(base_dir), "exists": True, "path": rel, "items": items}
+
+
+@app.delete("/api/sentinel_downloads", status_code=200)
+def delete_sentinel_download_item(path: str):
+    """Delete a file or folder under the sentinel downloads base directory."""
+    import shutil
+
+    rel = _safe_sentinel_rel_path(path)
+    if not rel:
+        raise HTTPException(status_code=400, detail="Refusing to delete sentinel downloads root. Provide a non-empty path.")
+
+    base_dir = _resolve_sentinel_downloads_base_dir()
+    target = _safe_join_under_base(base_dir, rel)
+
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"Path not found: {rel}")
+
+    try:
+        if target.is_dir():
+            shutil.rmtree(target)
+            return {"deleted": True, "path": rel, "is_dir": True, "message": f"Deleted folder: {rel}"}
+        target.unlink()
+        return {"deleted": True, "path": rel, "is_dir": False, "message": f"Deleted file: {rel}"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to delete {rel}: {str(e)}")
+
+
 @app.get("/api/pipelines/{pipeline_id}", response_model=PipelineResponse)
 def get_pipeline(pipeline_id: int, db: Session = Depends(get_db)):
     """Get pipeline status by ID"""
