@@ -40,6 +40,9 @@ export default function PipelinePanel({
   applyMasterSchedule,
   frequencyLocked,
   setFrequencyLocked,
+  autoRunEnabled,
+  setAutoRunEnabled,
+  disableMasterSchedule,
   startMasterPipeline,
   runStep1,
   runStep2,
@@ -61,14 +64,14 @@ export default function PipelinePanel({
 }) {
   const [expandedOutputItems, setExpandedOutputItems] = useState(new Set());
   const [isOutputsExpanded, setIsOutputsExpanded] = useState(false);
-  const [isSentinelExpanded, setIsSentinelExpanded] = useState(false);
+  const [isImageriesExpanded, setisImageriesExpanded] = useState(false);
   const [isPipelinesExpanded, setIsPipelinesExpanded] = useState(false);
   const [expandedPipelineItems, setExpandedPipelineItems] = useState(new Set());
   const [showStep2Confirm, setShowStep2Confirm] = useState(false);
   const [showCleanupConfirm, setShowCleanupConfirm] = useState(false);
-  const [sentinelTree, setSentinelTree] = useState(() => new Map());
+  const [imageriesTree, setimageriesTree] = useState(() => new Map());
   const [sentinelExpandedItems, setSentinelExpandedItems] = useState(() => new Set());
-  const [sentinelBaseDir, setSentinelBaseDir] = useState('');
+  const [imageriesBaseDir, setimageriesBaseDir] = useState('');
   const [sentinelDeleteTarget, setSentinelDeleteTarget] = useState(null);
   const [sentinelDeleteBusy, setSentinelDeleteBusy] = useState(false);
 
@@ -266,7 +269,7 @@ export default function PipelinePanel({
   const fetchSentinelChildren = async (relPath = '') => {
     const key = relPath || '';
 
-    setSentinelTree((prev) => {
+    setimageriesTree((prev) => {
       const next = new Map(prev);
       const current = next.get(key);
       next.set(key, { ...(current || {}), loading: true, error: '' });
@@ -281,15 +284,15 @@ export default function PipelinePanel({
       });
       const baseDir = resp.data?.base_dir || '';
       const items = Array.isArray(resp.data?.items) ? resp.data.items : [];
-      setSentinelBaseDir(baseDir);
-      setSentinelTree((prev) => {
+      setimageriesBaseDir(baseDir);
+      setimageriesTree((prev) => {
         const next = new Map(prev);
         next.set(key, { loading: false, error: '', items });
         return next;
       });
     } catch (e) {
       const errorMsg = e.response ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}` : e.message;
-      setSentinelTree((prev) => {
+      setimageriesTree((prev) => {
         const next = new Map(prev);
         const current = next.get(key);
         next.set(key, { ...(current || {}), loading: false, error: errorMsg, items: (current && current.items) || [] });
@@ -300,7 +303,7 @@ export default function PipelinePanel({
 
   const clearSentinelCacheUnder = (prefixPath) => {
     const prefix = prefixPath ? `${prefixPath.replace(/\/$/, '')}/` : '';
-    setSentinelTree((prev) => {
+    setimageriesTree((prev) => {
       const next = new Map();
       for (const [k, v] of prev.entries()) {
         if (k === prefixPath) continue;
@@ -321,7 +324,7 @@ export default function PipelinePanel({
   };
 
   const refreshSentinelRoot = async () => {
-    setSentinelTree(new Map());
+    setimageriesTree(new Map());
     setSentinelExpandedItems(new Set());
     await fetchSentinelChildren('');
   };
@@ -334,7 +337,7 @@ export default function PipelinePanel({
       else next.add(key);
       return next;
     });
-    const entry = sentinelTree.get(key);
+    const entry = imageriesTree.get(key);
     if (!entry || (!entry.loading && !Array.isArray(entry.items))) {
       await fetchSentinelChildren(key);
     }
@@ -360,12 +363,12 @@ export default function PipelinePanel({
   };
 
   useEffect(() => {
-    if (!isSentinelExpanded) return;
-    if (!sentinelTree.has('')) {
+    if (!isImageriesExpanded) return;
+    if (!imageriesTree.has('')) {
       fetchSentinelChildren('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isSentinelExpanded]);
+  }, [isImageriesExpanded]);
 
   return (
     <div id={getGroupId('Master Pipeline')} className="config-group pipeline-group">
@@ -486,7 +489,7 @@ export default function PipelinePanel({
           }}
         >
           <div className="pipeline-modal">
-            <div className="pipeline-modal-title">Confirm Delete (Sentinel downloads)</div>
+            <div className="pipeline-modal-title">Confirm Delete (Imageries downloads)</div>
             <div className="pipeline-modal-body">
               <div className="pipeline-modal-section">
                 This will permanently delete{' '}
@@ -511,7 +514,7 @@ export default function PipelinePanel({
         </div>
       )}
       <h3 className="group-title">
-        Scheduled Pipeline (All Steps)
+        Master Pipeline (All Steps)
         <span className="group-count">(download → preprocess → ML → publish)</span>
       </h3>
 
@@ -666,10 +669,10 @@ export default function PipelinePanel({
       </div>
 
       <div className="pipeline-outputs">
-        <div className="pipeline-subtitle">Sentinel downloads</div>
+        <div className="pipeline-subtitle">Imageries downloads</div>
         <div
           className="pipeline-output-path"
-          onClick={() => setIsSentinelExpanded(!isSentinelExpanded)}
+          onClick={() => setisImageriesExpanded(!isImageriesExpanded)}
           style={{
             cursor: 'pointer',
             userSelect: 'none',
@@ -679,13 +682,13 @@ export default function PipelinePanel({
             alignItems: 'center',
             gap: '0.75rem',
           }}
-          title="Click to expand/collapse sentinel downloads"
+          title="Click to expand/collapse imageries downloads"
         >
           <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', flex: 1 }}>
-            <span style={{ fontSize: '0.9rem' }}>{isSentinelExpanded ? '▼' : '▶'}</span>
-            <strong>Path:</strong> {sentinelBaseDir || '/app/data/sentinel_downloads'}
-            {sentinelTree.get('')?.items && (
-              <span style={{ fontSize: '0.85rem', color: '#666' }}>({sentinelTree.get('')?.items?.length || 0} items)</span>
+            <span style={{ fontSize: '0.9rem' }}>{isImageriesExpanded ? '▼' : '▶'}</span>
+            <strong>Path:</strong> {imageriesBaseDir || '/app/data/sentinel_downloads'}
+            {imageriesTree.get('')?.items && (
+              <span style={{ fontSize: '0.85rem', color: '#666' }}>({imageriesTree.get('')?.items?.length || 0} items)</span>
             )}
           </div>
           <button
@@ -694,32 +697,32 @@ export default function PipelinePanel({
               refreshSentinelRoot();
             }}
             className="btn btn-secondary btn-mini"
-            title="Refresh sentinel downloads listing"
+            title="Refresh imageries downloads listing"
           >
             Refresh
           </button>
         </div>
 
-        {isSentinelExpanded && (
+        {isImageriesExpanded && (
           <div style={{ marginTop: '-0.5rem', marginBottom: '0.5rem' }}>
-            {sentinelTree.get('')?.loading && <div className="pipeline-hint">Loading sentinel downloads…</div>}
-            {sentinelTree.get('')?.error && <div className="pipeline-hint">Error: {sentinelTree.get('')?.error}</div>}
+            {imageriesTree.get('')?.loading && <div className="pipeline-hint">Loading imageries downloads…</div>}
+            {imageriesTree.get('')?.error && <div className="pipeline-hint">Error: {imageriesTree.get('')?.error}</div>}
 
-            {Array.isArray(sentinelTree.get('')?.items) && sentinelTree.get('')?.items?.length === 0 && (
+            {Array.isArray(imageriesTree.get('')?.items) && imageriesTree.get('')?.items?.length === 0 && (
               <div className="pipeline-hint" style={{ marginTop: '0.5rem' }}>
                 No imageries downloads found yet.
               </div>
             )}
 
-            {Array.isArray(sentinelTree.get('')?.items) && sentinelTree.get('')?.items?.length > 0 && (
+            {Array.isArray(imageriesTree.get('')?.items) && imageriesTree.get('')?.items?.length > 0 && (
               <ul className="pipeline-outputs-list" style={{ marginTop: '0.75rem' }}>
-                {(sentinelTree.get('')?.items || []).map((it) => (
-                  <SentinelTreeNode
+                {(imageriesTree.get('')?.items || []).map((it) => (
+                  <ImageriesTreeNode
                     key={it.path}
                     item={it}
                     level={0}
                     expandedItems={sentinelExpandedItems}
-                    tree={sentinelTree}
+                    tree={imageriesTree}
                     onToggle={toggleSentinelExpanded}
                     onDelete={(target) => setSentinelDeleteTarget(target)}
                   />
@@ -1039,6 +1042,25 @@ export default function PipelinePanel({
           </div>
 
           <div className="pipeline-control-row pipeline-checkbox">
+            <label title="Enable the cron job. Run Automatically (all steps) triggers the pipeline immediately.">
+              <input
+                type="checkbox"
+                checked={!!autoRunEnabled}
+                onChange={(e) => {
+                  const enabled = !!e.target.checked;
+                  setAutoRunEnabled(enabled);
+                  if (enabled) {
+                    applyMasterSchedule();
+                  } else {
+                    disableMasterSchedule();
+                  }
+                }}
+              />
+              Enable cron job (auto-run)
+            </label>
+          </div>
+
+          <div className="pipeline-control-row pipeline-checkbox">
             <label title="When enabled, the server will delete raw/intermediate data and downloaded imagery after a successful run (typically after publish).">
               <input
                 type="checkbox"
@@ -1057,7 +1079,7 @@ export default function PipelinePanel({
 
           <div className="pipeline-actions">
             <button onClick={startMasterPipeline} className="btn btn-primary" disabled={pipelineLoading}>
-              {pipelineLoading ? 'Starting...' : 'Run All Steps Now'}
+              {pipelineLoading ? 'Starting...' : 'Run Automatically (all steps)'}
             </button>
             <button
               onClick={onRefreshOutputs}
@@ -1348,7 +1370,7 @@ export default function PipelinePanel({
   );
 }
 
-function SentinelTreeNode({ item, level, expandedItems, tree, onToggle, onDelete }) {
+function ImageriesTreeNode({ item, level, expandedItems, tree, onToggle, onDelete }) {
   const isDir = !!item?.is_dir;
   const relPath = item?.path || '';
   const isExpanded = isDir && expandedItems.has(relPath);
@@ -1404,7 +1426,7 @@ function SentinelTreeNode({ item, level, expandedItems, tree, onToggle, onDelete
           {Array.isArray(children) && children.length > 0 && (
             <ul className="pipeline-outputs-list" style={{ marginTop: '0.5rem' }}>
               {children.map((child) => (
-                <SentinelTreeNode
+                <ImageriesTreeNode
                   key={child.path}
                   item={child}
                   level={level + 1}

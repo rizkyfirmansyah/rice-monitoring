@@ -44,11 +44,12 @@ const ConfigManagerApp = () => {
 
   // Master pipeline schedule
   const [scheduleTime, setScheduleTime] = useState('01:00');
-  const [scheduleTimezone, setScheduleTimezone] = useState('UTC');
+  const [scheduleTimezone] = useState('UTC');
   const [scheduleNextRunTime, setScheduleNextRunTime] = useState(null);
   const [scheduleLocked, setScheduleLocked] = useState(true);
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [frequencyLocked, setFrequencyLocked] = useState(true);
+  const [autoRunEnabled, setAutoRunEnabled] = useState(false);
 
   // Individual step pipelines
   const [step1Pipeline, setStep1Pipeline] = useState(null);
@@ -74,61 +75,28 @@ const ConfigManagerApp = () => {
     loadMasterSchedule();
   }, []);
 
-  const loadMasterSchedule = async () => {
-    try {
-      const apiUrl = API_BASE_URL || '';
-      const resp = await axios.get(`${apiUrl}/api/pipelines/master/schedule`, { timeout: 10000 });
-      const data = resp.data || {};
-      setScheduleTime(data.scheduled_time || '01:00');
-      if (data.interval_days != null) {
-        setPipelineRequest((prev) => ({ ...prev, frequency: Number(data.interval_days) }));
-      }
-      setScheduleTimezone(data.timezone || 'UTC');
-      setScheduleNextRunTime(data.next_run_time || null);
-      setScheduleLocked(true);
-      setFrequencyLocked(true);
-    } catch (e) {
-      console.error('Failed to load master pipeline schedule:', e);
-    }
+  const loadMasterSchedule = () => {
+    setScheduleTime('01:00');
+    setScheduleNextRunTime(null);
+    setScheduleLocked(true);
+    setFrequencyLocked(true);
+    setAutoRunEnabled(false);
   };
 
-  const applyMasterSchedule = async () => {
-    if (!scheduleTime) {
-      setMessage({ type: 'error', text: 'Please set a schedule time (HH:MM) first.' });
-      return;
-    }
-    try {
-      setScheduleSaving(true);
-      setMessage({ type: '', text: '' });
-      const apiUrl = API_BASE_URL || '';
-      const intervalDays = Number(pipelineRequest.frequency || 30);
-      const resp = await axios.post(
-        `${apiUrl}/api/pipelines/master/schedule`,
-        { scheduled_time: scheduleTime, interval_days: intervalDays },
-        { timeout: 15000, headers: { 'Content-Type': 'application/json' } }
-      );
-      const data = resp.data || {};
-      setScheduleTime(data.scheduled_time || scheduleTime);
-      if (data.interval_days != null) {
-        setPipelineRequest((prev) => ({ ...prev, frequency: Number(data.interval_days) }));
-      }
-      setScheduleTimezone(data.timezone || scheduleTimezone || 'UTC');
-      setScheduleNextRunTime(data.next_run_time || null);
-      setScheduleLocked(true);
-      setFrequencyLocked(true);
-      setMessage({ type: 'success', text: data.message || `Schedule saved: ${scheduleTime} every ${intervalDays} days` });
-      setTimeout(() => setMessage({ type: '', text: '' }), 3000);
-    } catch (e) {
-      const errorMsg = e.response
-        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
-        : e.code === 'ECONNABORTED'
-        ? 'Request timeout. Please try again.'
-        : `Network error: ${e.message}. Make sure the API server is running.`;
-      setMessage({ type: 'error', text: `Failed to save schedule: ${errorMsg}` });
-      console.error('applyMasterSchedule error:', e);
-    } finally {
-      setScheduleSaving(false);
-    }
+  const applyMasterSchedule = () => {
+    setScheduleSaving(true);
+    setMessage({
+      type: 'warning',
+      text: 'Automatic scheduling has been disabled; Run All Steps Now executes immediately.',
+    });
+    setTimeout(() => setMessage({ type: '', text: '' }), 2000);
+    setScheduleSaving(false);
+  };
+
+  const disableMasterSchedule = () => {
+    setAutoRunEnabled(false);
+    setMessage({ type: 'info', text: 'Automatic runs disabled in this deployment (logging only).' });
+    setTimeout(() => setMessage({ type: '', text: '' }), 2000);
   };
 
   const loadDistricts = async () => {
@@ -1010,6 +978,9 @@ const ConfigManagerApp = () => {
             applyMasterSchedule={applyMasterSchedule}
             frequencyLocked={frequencyLocked}
             setFrequencyLocked={setFrequencyLocked}
+            autoRunEnabled={autoRunEnabled}
+            setAutoRunEnabled={setAutoRunEnabled}
+            disableMasterSchedule={disableMasterSchedule}
             startMasterPipeline={startMasterPipeline}
             runStep1={runStep1}
             runStep2={runStep2}
