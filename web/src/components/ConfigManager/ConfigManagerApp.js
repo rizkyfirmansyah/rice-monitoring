@@ -852,7 +852,7 @@ const ConfigManagerApp = () => {
 
   useEffect(() => {
     loadInferenceOutputs();
-  }, [loadInferenceOutputs]);
+  }, []);
 
   const categorized = useMemo(() => {
     const allKeys = Object.keys(editing).sort();
