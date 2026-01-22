@@ -99,7 +99,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.worker
-    container_name: rice-monitoring-worker-sentinel
     platform: linux/amd64
     environment:
       - REDIS_HOST=redis
@@ -145,7 +144,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.worker
-    container_name: rice-monitoring-worker-rs-preprocessing
     platform: linux/amd64
     environment:
       - REDIS_HOST=redis
@@ -188,7 +186,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.worker
-    container_name: rice-monitoring-worker-rice-training
     platform: linux/amd64
     environment:
       - REDIS_HOST=redis
@@ -231,7 +228,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.worker
-    container_name: rice-monitoring-worker-rice-inference
     platform: linux/amd64
     environment:
       - REDIS_HOST=redis
