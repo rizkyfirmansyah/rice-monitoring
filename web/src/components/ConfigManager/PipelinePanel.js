@@ -1050,7 +1050,7 @@ export default function PipelinePanel({
             <label>
               <input
                 type="checkbox"
-                checked={!!pipelineRequest.include_training}
+                checked={pipelineRequest.include_training !== false}
                 onChange={(e) => setPipelineRequest((prev) => ({ ...prev, include_training: e.target.checked }))}
               />
               Include training step (optional)

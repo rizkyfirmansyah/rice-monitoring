@@ -66,4 +66,43 @@ export const slugifyAoiNames = (names) =>
     .filter(Boolean)
     .join('-');
 
+export const formatMonths = (months) => {
+    if (!months) return null;
+    const monthNames = [
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
+    ];
 
+    if (Array.isArray(months)) {
+      return months
+        .map((m) => {
+          const monthNum = typeof m === 'string' ? parseInt(m.trim(), 10) : m;
+          if (monthNum >= 1 && monthNum <= 12) return monthNames[monthNum - 1];
+          return String(m);
+        })
+        .join(', ');
+    }
+    if (typeof months === 'string') {
+      const monthNums = months.split(',').map((m) => parseInt(m.trim(), 10)).filter((n) => n >= 1 && n <= 12);
+      return monthNums.map((m) => monthNames[m - 1]).join(', ');
+    }
+    const monthNum = parseInt(months, 10);
+    if (monthNum >= 1 && monthNum <= 12) return monthNames[monthNum - 1];
+    return String(months);
+};
+
+export const formatLogEntry = (logEntry) => {
+  const ts = logEntry?.timestamp ? new Date(logEntry.timestamp).toLocaleString() : '';
+  const level = logEntry?.level || 'INFO';
+  return { timestamp: ts, level, module: logEntry?.module || '', message: logEntry?.message || '', exception: logEntry?.exception || '', raw: logEntry };
+};

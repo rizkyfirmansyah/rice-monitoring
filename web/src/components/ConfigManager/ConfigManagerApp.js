@@ -5,7 +5,7 @@ import NavSidebar from './NavSidebar';
 import PipelinePanel from './PipelinePanel';
 import VariablesPanel from './VariablesPanel';
 
-import { API_BASE_URL, filterHiddenVars, groupedVariables, parseCsvInts, slugifyAoiNames } from './utils';
+import { API_BASE_URL, filterHiddenVars, groupedVariables, parseCsvInts, slugifyAoiNames, formatMonths, formatLogEntry } from './utils';
 
 const ConfigManagerApp = () => {
   const [variables, setVariables] = useState({});
@@ -19,7 +19,7 @@ const ConfigManagerApp = () => {
 
   // Master pipeline UI state
   const [pipelineRequest, setPipelineRequest] = useState({
-    include_training: false,
+    include_training: true,
     aoi: [],
     years: String(new Date().getFullYear()),
     months: [new Date().getMonth() + 1],
@@ -49,7 +49,7 @@ const ConfigManagerApp = () => {
   const [scheduleLocked, setScheduleLocked] = useState(true);
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [frequencyLocked, setFrequencyLocked] = useState(true);
-  const [autoRunEnabled, setAutoRunEnabled] = useState(false);
+  const [autoRunEnabled, setAutoRunEnabled] = useState(true);
   const [cancelingPipelineId, setCancelingPipelineId] = useState(null);
 
   // Individual step pipelines
@@ -81,17 +81,16 @@ const ConfigManagerApp = () => {
     setScheduleNextRunTime(null);
     setScheduleLocked(true);
     setFrequencyLocked(true);
-    setAutoRunEnabled(false);
+    setAutoRunEnabled(true);
   };
 
   const applyMasterSchedule = () => {
     setScheduleSaving(true);
-    setMessage({
-      type: 'warning',
-      text: 'Automatic scheduling is disabled; Run All Steps Now executes immediately.',
-    });
+    setScheduleLocked(true);
+    setFrequencyLocked(true);
+    setMessage({ type: 'info', text: 'Schedule changes saved locally.' });
     setTimeout(() => setMessage({ type: '', text: '' }), 2000);
-    setScheduleSaving(false);
+    setTimeout(() => setScheduleSaving(false), 400);
   };
 
   const disableMasterSchedule = () => {
@@ -273,41 +272,6 @@ const ConfigManagerApp = () => {
   };
 
   const getGroupId = (category) => `group-${category.replace(/\s+/g, '-').toLowerCase()}`;
-
-  const formatMonths = (months) => {
-    if (!months) return null;
-    const monthNames = [
-      'January',
-      'February',
-      'March',
-      'April',
-      'May',
-      'June',
-      'July',
-      'August',
-      'September',
-      'October',
-      'November',
-      'December',
-    ];
-
-    if (Array.isArray(months)) {
-      return months
-        .map((m) => {
-          const monthNum = typeof m === 'string' ? parseInt(m.trim(), 10) : m;
-          if (monthNum >= 1 && monthNum <= 12) return monthNames[monthNum - 1];
-          return String(m);
-        })
-        .join(', ');
-    }
-    if (typeof months === 'string') {
-      const monthNums = months.split(',').map((m) => parseInt(m.trim(), 10)).filter((n) => n >= 1 && n <= 12);
-      return monthNums.map((m) => monthNames[m - 1]).join(', ');
-    }
-    const monthNum = parseInt(months, 10);
-    if (monthNum >= 1 && monthNum <= 12) return monthNames[monthNum - 1];
-    return String(months);
-  };
 
   const deleteInferenceOutputs = async () => {
     const baseDir = inferenceOutputs?.base_dir || '/app/data/results/inference';
@@ -788,12 +752,6 @@ const ConfigManagerApp = () => {
     }
   };
 
-  const formatLogEntry = (logEntry) => {
-    const ts = logEntry?.timestamp ? new Date(logEntry.timestamp).toLocaleString() : '';
-    const level = logEntry?.level || 'INFO';
-    return { timestamp: ts, level, module: logEntry?.module || '', message: logEntry?.message || '', exception: logEntry?.exception || '', raw: logEntry };
-  };
-
   const fetchJobLogs = async (jobId) => {
     try {
       const apiUrl = API_BASE_URL || '';
@@ -812,7 +770,7 @@ const ConfigManagerApp = () => {
       setMessage({ type: '', text: '' });
       const apiUrl = API_BASE_URL || '';
       const body = {
-        include_training: !!pipelineRequest.include_training,
+        include_training: pipelineRequest.include_training !== false,
         aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
         years: parseCsvInts(pipelineRequest.years),
         months: Array.isArray(pipelineRequest.months) && pipelineRequest.months.length ? pipelineRequest.months : null,
@@ -894,7 +852,7 @@ const ConfigManagerApp = () => {
 
   useEffect(() => {
     loadInferenceOutputs();
-  }, []);
+  }, [loadInferenceOutputs]);
 
   const categorized = useMemo(() => {
     const allKeys = Object.keys(editing).sort();
