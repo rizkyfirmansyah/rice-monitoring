@@ -11,10 +11,6 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = "postgresql://user:password@postgres:5432/rice_monitoring"
     
-    # Paths to modules
-    # - HLS/ECO via `app/services/hls_download.py` (earthaccess)
-    # - S1/S2 via `app/services/hls_download.py`
-    
     SENTINEL_TOOLKIT_PATH: Optional[str] = None
     RS_MAPPER_PATH: Optional[str] = None
     RICE_MAPPER_PATH: Optional[str] = None
@@ -25,6 +21,8 @@ class Settings(BaseSettings):
     SENTINEL_DOWNLOADS_DIR: str = "/app/data/sentinel_downloads"
     # Max parallel workers for Sentinel-1 processing (SNAP GPT). Keep low to avoid RAM spikes.
     S1_MAX_WORKERS: int = 1
+    # Number of concurrent Step 1 download threads (per collection group).
+    STEP1_DOWNLOAD_WORKERS: int = 1
     
     # API Configuration
     API_HOST: str = "0.0.0.0"

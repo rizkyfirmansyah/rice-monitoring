@@ -885,7 +885,7 @@ def cancel_pipeline(pipeline_id: int, db: Session = Depends(get_db)):
 
 
 @app.get("/api/results/inference")
-def list_inference_outputs():
+def list_inference_outputs(max_items: int = 500):
     """List inference outputs (typically under $BALI_BASE_DIR/results/inference)."""
     from app.services import config_store
 
@@ -896,7 +896,7 @@ def list_inference_outputs():
         return {"base_dir": str(inference_dir), "exists": False, "items": []}
 
     items = []
-    for p in sorted(inference_dir.rglob("*")):
+    for p in sorted(inference_dir.iterdir()):
         if p.name.startswith("."):
             continue
         try:
@@ -909,6 +909,8 @@ def list_inference_outputs():
                     "modified_at": datetime.fromtimestamp(st.st_mtime).isoformat(),
                 }
             )
+            if len(items) >= max_items:
+                break
         except Exception:
             continue
 

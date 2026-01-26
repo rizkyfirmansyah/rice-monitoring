@@ -366,6 +366,7 @@ class PipelineOrchestrator:
                 logger=loguru_logger,
                 db_session=self.db_session,
                 job_id=int(job.id),
+                parallel_collections=settings.STEP1_DOWNLOAD_WORKERS,
             )
 
             loguru_logger.info(f"Completed unified download job {job.id}")

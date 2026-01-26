@@ -1,6 +1,6 @@
 import React from "react";
 
-export default function ModalPanel({
+export default function PipelineModal({
     title,
     children,
     actions,
@@ -9,6 +9,7 @@ export default function ModalPanel({
     disableBackdropClose = false,
     className = "",
 }) {
+
     return (
         <div
             className="pipeline-modal-backdrop"

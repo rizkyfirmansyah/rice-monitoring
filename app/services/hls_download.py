@@ -665,6 +665,7 @@ def download_collections(
     db_session: Optional[Any] = None,
     job_id: Optional[int] = None,
     process_entries: Optional[Any] = None,
+    parallel_collections: int = 1,
 ) -> CollectionDownloadResult:
     """
     - Supports HLS collections via earthaccess: HLSS30, HLSL30, ECO_L2T_STARS (+ aliases HLS/ALL).
@@ -672,7 +673,11 @@ def download_collections(
     - Stores everything under one base directory: outdir_base
       - HLS/ECO products are stored under: outdir_base/<hlss30|hlsl30|eco>/<YYYY>/
       - Sentinel products are stored under: outdir_base/<s1|s2>/<YYYY>/
+    - `parallel_collections` controls how many collections are downloaded concurrently. Setting it to
+      anything greater than 1 spins up that many threads (bounded by the number of requested collections),
+      each opening its own short-lived DB session so we avoid threading issues with SQLAlchemy.
     """
+    parallel_collections = max(1, int(parallel_collections or 1))
     collections = _normalize_collections(collection)
     out_base = Path(outdir_base)
     out_base.mkdir(parents=True, exist_ok=True)
@@ -696,158 +701,197 @@ def download_collections(
             return "s2"
         return c.lower()
 
-    for col in collections:
-        if col in ("HLSS30", "HLSL30", "ECO_L2T_STARS"):
-            # Store each collection under its own directory under sentinel_downloads
-            target_root = out_base / _collection_dir_name(col)
-            tmp_dir = target_root / "_tmp"
-            tmp_dir.mkdir(parents=True, exist_ok=True)
-            existing_filenames: set[str] = set()
-            existing_files: List[str] = []
-            # DB-backed cache
-            if db_session is not None:
-                try:
-                    from app.database import ImageryFile
+    def _download_single_collection(
+        col: str,
+        local_db_session: Optional[Any],
+    ) -> Tuple[str, Dict[str, Any], List[str], int, int]:
+        from app.database import SessionLocal
 
-                    rows = (
-                        db_session.query(ImageryFile.filename, ImageryFile.path)
-                        .filter(ImageryFile.collection == col)
-                        .all()
-                    )
-                    for (fname, path) in rows:
-                        if fname:
-                            existing_filenames.add(str(fname))
-                        if path and Path(str(path)).exists():
-                            existing_files.append(str(path))
+        session = local_db_session
+        owns_session = False
+        if session is None and SessionLocal is not None:
+            session = SessionLocal()
+            owns_session = True
+
+        try:
+            if col in ("HLSS30", "HLSL30", "ECO_L2T_STARS"):
+                target_root = out_base / _collection_dir_name(col)
+                tmp_dir = target_root / "_tmp"
+                tmp_dir.mkdir(parents=True, exist_ok=True)
+                existing_filenames: set[str] = set()
+                existing_files: List[str] = []
+
+                if session is not None:
+                    try:
+                        from app.database import ImageryFile
+
+                        rows = (
+                            session.query(ImageryFile.filename, ImageryFile.path)
+                            .filter(ImageryFile.collection == col)
+                            .all()
+                        )
+                        for (fname, path) in rows:
+                            if fname:
+                                existing_filenames.add(str(fname))
+                            if path and Path(str(path)).exists():
+                                existing_files.append(str(path))
+                    except Exception:
+                        pass
+
+                try:
+                    for p in target_root.rglob("*.tif"):
+                        existing_filenames.add(p.name)
+                        existing_files.append(str(p))
                 except Exception:
                     pass
 
-            # Disk-backed cache
-            try:
-                for p in target_root.rglob("*.tif"):
-                    existing_filenames.add(p.name)
-                    existing_files.append(str(p))
-            except Exception:
-                pass
+                if skip_existing and existing_files:
+                    entry = {
+                        "outdir": str(target_root),
+                        "granules_found": 0,
+                        "files_downloaded": 0,
+                        "downloaded_files": list(existing_files),
+                        "time_bounds": list(time_bounds) if time_bounds else [],
+                        "bbox": list(bounds) if isinstance(bounds, (list, tuple)) else [],
+                        "skipped_existing": True,
+                    }
+                    return col, entry, list(existing_files), 0, 0
 
-            if skip_existing and existing_files:
-                results_by_collection[col] = {
-                    "outdir": str(target_root),
-                    "granules_found": 0,
-                    "files_downloaded": 0,
-                    "downloaded_files": list(existing_files),
-                    "time_bounds": list(time_bounds) if time_bounds else [],
-                    "bbox": list(bounds) if isinstance(bounds, (list, tuple)) else [],
-                    "skipped_existing": True,
-                }
-                all_files.extend(existing_files)
-                continue
-
-            res = download_hls(
-                bounds=bounds,
-                time_bounds=time_bounds,
-                collection=col,
-                outdir=str(tmp_dir),
-                logger=logger,
-                existing_filenames=existing_filenames or None,
-            )
-            organized = _organize_by_year(res.downloaded_files, target_root)
-            # best-effort cleanup of tmp dir
-            try:
-                if tmp_dir.exists() and not any(tmp_dir.iterdir()):
-                    tmp_dir.rmdir()
-            except Exception:
-                pass
-
-            results_by_collection[col] = {
-                "outdir": str(target_root),
-                "granules_found": res.granules_found,
-                "files_downloaded": res.files_downloaded,
-                "downloaded_files": organized,
-                "time_bounds": list(res.time_bounds),
-                "bbox": list(res.bbox),
-            }
-            all_files.extend(organized)
-            total_granules += int(res.granules_found or 0)
-            total_files += int(res.files_downloaded or 0)
-
-            # Record in DB (best-effort)
-            if db_session is not None:
+                res = download_hls(
+                    bounds=bounds,
+                    time_bounds=time_bounds,
+                    collection=col,
+                    outdir=str(tmp_dir),
+                    logger=logger,
+                    existing_filenames=existing_filenames or None,
+                )
+                organized = _organize_by_year(res.downloaded_files, target_root)
                 try:
-                    from app.database import ImageryFile
-
-                    for p in organized:
-                        fp = Path(str(p))
-                        if not fp.exists():
-                            continue
-                        fname = fp.name
-                        existing = (
-                            db_session.query(ImageryFile)
-                            .filter(ImageryFile.collection == col, ImageryFile.filename == fname)
-                            .first()
-                        )
-                        if existing is None:
-                            db_session.add(
-                                ImageryFile(
-                                    job_id=int(job_id) if job_id is not None else None,
-                                    collection=col,
-                                    filename=fname,
-                                    path=str(fp),
-                                    size_bytes=int(fp.stat().st_size),
-                                    status="downloaded",
-                                    extra={"source": "earthaccess"},
-                                )
-                            )
-                    db_session.commit()
+                    if tmp_dir.exists() and not any(tmp_dir.iterdir()):
+                        tmp_dir.rmdir()
                 except Exception:
-                    try:
-                        db_session.rollback()
-                    except Exception:
-                        pass
-        elif col in ("S1", "S2"):
-            opt_norm = str(option).lower().strip()
-            if not time_bounds and opt_norm != "process":
-                raise ValueError("TIME_BOUNDS is required for S1/S2 downloads")
+                    pass
 
-            svc = SentinelToolkitService(
-                outdir_base=str(out_base),
-                search_method=search_method,
-                overlap=float(overlap),
-                logger=logger,
-            )
-            s1_entries = None
-            if col == "S1" and process_entries:
-                if isinstance(process_entries, dict):
-                    s1_entries = process_entries.get("S1") or process_entries.get("s1")
-                elif isinstance(process_entries, list):
-                    s1_entries = process_entries
-            res = svc.run(
-                collection=col,
-                bounds=bounds,
-                time_bounds=time_bounds,
-                option=option,
-                db_session=db_session,
-                job_id=job_id,
-                process_entries=s1_entries,
-            )
-            results_by_collection[col] = {
-                "outdir": res.outdir,
-                "years": res.years,
-                "months": res.months,
-                "option": res.option,
-                "files_downloaded": len(res.files),
-                "details": res.details,
-                "downloaded_files": res.files,
-                "downloaded_entries": list(res.downloaded_entries or []),
-            }
-            all_files.extend(res.files)
-            total_files += len(res.files)
-        else:
+                entry = {
+                    "outdir": str(target_root),
+                    "granules_found": res.granules_found,
+                    "files_downloaded": res.files_downloaded,
+                    "downloaded_files": organized,
+                    "time_bounds": list(res.time_bounds),
+                    "bbox": list(res.bbox),
+                }
+
+                if session is not None:
+                    try:
+                        from app.database import ImageryFile
+
+                        for p in organized:
+                            fp = Path(str(p))
+                            if not fp.exists():
+                                continue
+                            fname = fp.name
+                            existing = (
+                                session.query(ImageryFile)
+                                .filter(ImageryFile.collection == col, ImageryFile.filename == fname)
+                                .first()
+                            )
+                            if existing is None:
+                                session.add(
+                                    ImageryFile(
+                                        job_id=int(job_id) if job_id is not None else None,
+                                        collection=col,
+                                        filename=fname,
+                                        path=str(fp),
+                                        size_bytes=int(fp.stat().st_size),
+                                        status="downloaded",
+                                        extra={"source": "earthaccess"},
+                                    )
+                                )
+                        session.commit()
+                    except Exception:
+                        try:
+                            session.rollback()
+                        except Exception:
+                            pass
+
+                return col, entry, organized, int(res.granules_found or 0), int(res.files_downloaded or 0)
+
+            if col in ("S1", "S2"):
+                opt_norm = str(option).lower().strip()
+                if not time_bounds and opt_norm != "process":
+                    raise ValueError("TIME_BOUNDS is required for S1/S2 downloads")
+
+                svc = SentinelToolkitService(
+                    outdir_base=str(out_base),
+                    search_method=search_method,
+                    overlap=float(overlap),
+                    logger=logger,
+                )
+                s1_entries = None
+                if col == "S1" and process_entries:
+                    if isinstance(process_entries, dict):
+                        s1_entries = process_entries.get("S1") or process_entries.get("s1")
+                    elif isinstance(process_entries, list):
+                        s1_entries = process_entries
+                res = svc.run(
+                    collection=col,
+                    bounds=bounds,
+                    time_bounds=time_bounds,
+                    option=option,
+                    db_session=session,
+                    job_id=job_id,
+                    process_entries=s1_entries,
+                )
+                entry = {
+                    "outdir": res.outdir,
+                    "years": res.years,
+                    "months": res.months,
+                    "option": res.option,
+                    "files_downloaded": len(res.files),
+                    "details": res.details,
+                    "downloaded_files": res.files,
+                    "downloaded_entries": list(res.downloaded_entries or []),
+                }
+                return col, entry, res.files, 0, len(res.files)
+
             raise RuntimeError(
                 f"Unsupported collection '{col}'. "
                 "This revamp routes Step 1 through app/services/hls_download.py. "
                 "Supported: HLSS30, HLSL30, HLS/ALL (alias), ECO_L2T_STARS, S1, S2."
             )
+        finally:
+            if owns_session and session is not None:
+                session.close()
+
+    def _merge_result(
+        col_name: str,
+        entry: Dict[str, Any],
+        files: List[str],
+        granules: int,
+        files_count: int,
+    ) -> None:
+        nonlocal total_granules, total_files
+        results_by_collection[col_name] = entry
+        all_files.extend(files)
+        total_granules += granules
+        total_files += files_count
+
+    use_parallel = parallel_collections > 1 and len(collections) > 1
+    if use_parallel:
+        max_workers = min(parallel_collections, len(collections))
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {
+                executor.submit(_download_single_collection, col, None): col for col in collections
+            }
+            for fut in as_completed(futures):
+                col_name, entry, files, granules, files_count = fut.result()
+                _merge_result(col_name, entry, files, granules, files_count)
+    else:
+        for col in collections:
+            col_name, entry, files, granules, files_count = _download_single_collection(
+                col, db_session
+            )
+            _merge_result(col_name, entry, files, granules, files_count)
 
     return CollectionDownloadResult(
         outdir_base=str(out_base),

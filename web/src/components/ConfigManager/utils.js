@@ -106,3 +106,25 @@ export const formatLogEntry = (logEntry) => {
   const level = logEntry?.level || 'INFO';
   return { timestamp: ts, level, module: logEntry?.module || '', message: logEntry?.message || '', exception: logEntry?.exception || '', raw: logEntry };
 };
+
+export const monthOptions = [
+  { value: 1, label: "1 - January" },
+  { value: 2, label: "2 - February" },
+  { value: 3, label: "3 - March" },
+  { value: 4, label: "4 - April" },
+  { value: 5, label: "5 - May" },
+  { value: 6, label: "6 - June" },
+  { value: 7, label: "7 - July" },
+  { value: 8, label: "8 - August" },
+  { value: 9, label: "9 - September" },
+  { value: 10, label: "10 - October" },
+  { value: 11, label: "11 - November" },
+  { value: 12, label: "12 - December" },
+]
+
+export const allMonthsValue = Array.from({ length: 12 }, (_, i) => i + 1);
+
+export const monthsSelectOptions = [
+    { label: 'Quick pick', options: [{ value: '__ALL_MONTHS__', label: 'All months (1–12)' }] },
+    { label: 'Months', options: monthOptions },
+];
