@@ -606,6 +606,102 @@ def sentinel_self_check():
     return self_check_step1()
 
 
+def _sentinel_downloads_base() -> Path:
+    """
+    Base directory for sentinel downloads.
+    Uses WORKDIR_SENTINEL, then SENTINEL_DOWNLOADS_DIR, then BALI_BASE_DIR/sentinel_downloads.
+    Relative paths are resolved against the project root.
+    Fallback: project_root/data/sentinel_downloads (standard local layout).
+    """
+    import os
+
+    root = _project_root_dir()
+    raw = (
+        os.environ.get("WORKDIR_SENTINEL")
+        or getattr(settings, "SENTINEL_DOWNLOADS_DIR", None)
+        or str(Path(getattr(settings, "BALI_BASE_DIR", "/app/data")) / "sentinel_downloads")
+    )
+    p = Path(raw)
+    if not p.is_absolute():
+        p = root / p
+    p = p.resolve()
+    if not p.exists() and (root / "data" / "sentinel_downloads").exists():
+        return (root / "data" / "sentinel_downloads").resolve()
+    return p
+
+
+@app.get("/api/sentinel_downloads")
+def list_sentinel_downloads(path: str = ""):
+    """
+    List contents of the sentinel downloads directory.
+    path: relative path under the base (e.g. "hlss30/2024").
+    Returns { base_dir, items: [{ name, type: "dir"|"file", path }] }.
+    """
+    base = _sentinel_downloads_base()
+    if not base.exists():
+        return {"base_dir": str(base), "items": []}
+
+    base_resolved = base.resolve()
+    full = (base / path).resolve()
+    try:
+        full.relative_to(base_resolved)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Path escapes base directory")
+
+    if not full.exists():
+        return {"base_dir": str(base), "items": []}
+    if not full.is_dir():
+        raise HTTPException(status_code=400, detail="Path is not a directory")
+
+    items = []
+    for p in sorted(full.iterdir()):
+        rel = str(p.relative_to(base_resolved))
+        is_dir = p.is_dir()
+        entry = {
+            "name": p.name,
+            "type": "dir" if is_dir else "file",
+            "is_dir": is_dir,
+            "path": rel,
+        }
+        if not is_dir and p.is_file():
+            try:
+                entry["size_bytes"] = p.stat().st_size
+            except OSError:
+                entry["size_bytes"] = 0
+        items.append(entry)
+    return {"base_dir": str(base), "items": items}
+
+
+@app.delete("/api/sentinel_downloads", status_code=204)
+def delete_sentinel_downloads(path: str = ""):
+    """
+    Delete a file or directory under the sentinel downloads base.
+    path: relative path (required).
+    """
+    import shutil
+
+    if not path or not path.strip():
+        raise HTTPException(status_code=400, detail="path query parameter required")
+
+    base = _sentinel_downloads_base()
+    base_resolved = base.resolve()
+    full = (base / path).resolve()
+    try:
+        full.relative_to(base_resolved)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Path escapes base directory")
+    if not full.exists():
+        raise HTTPException(status_code=404, detail="Path not found")
+
+    try:
+        if full.is_dir():
+            shutil.rmtree(full)
+        else:
+            full.unlink()
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/api/jobs", response_model=JobResponse, status_code=201)
 def create_job(
     job: JobCreate,
