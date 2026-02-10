@@ -57,21 +57,19 @@ def _frontend_build_dir() -> Path:
     can intermittently fail. We anchor paths to the project root (parent of app/).
     """
     candidates = [
-        _project_root_dir() / "frontend" / "build",  # preferred (repo root)
-        Path("/app/frontend/build"),  # common Docker layout
-        Path.cwd() / "frontend" / "build",  # last-resort (old behavior)
+        _project_root_dir() / "web" / "dist",
+        Path("/app/web/dist"),
+        Path.cwd() / "web" / "dist",
     ]
     for c in candidates:
         if c.exists():
             return c
-    # Default to the most likely location even if it doesn't exist yet
     return candidates[0]
 
-
-# Mount static files for React frontend (if built)
 frontend_build = _frontend_build_dir()
-if frontend_build.exists():
-    app.mount("/static", StaticFiles(directory=str(frontend_build / "static")), name="static")
+assets_dir = frontend_build / "assets"
+if assets_dir.exists():
+    app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
 
 def _load_config_vars_from_db_into_environ() -> None:
@@ -327,7 +325,7 @@ def _cron_run_master_pipeline():
         return
     db = SessionLocal()
     try:
-        req = MasterPipelineRequest()  # defaults
+        req = MasterPipelineRequest()
         steps = _build_master_steps(req)
         pipeline_obj = PipelineExecution(
             pipeline_name="master_pipeline_cron",
@@ -553,9 +551,9 @@ def root():
     return """
     <!DOCTYPE html>
     <html>
-    <head><title>Rice Pipeline Middleware API</title></head>
+    <head><title>Rice Pipeline Microservice API</title></head>
     <body>
-        <h1>Rice Pipeline Middleware API</h1>
+        <h1>Rice Pipeline Microservice API</h1>
         <p>Version: 1.0.0</p>
         <ul>
             <li><a href="/docs">API Documentation (Swagger)</a></li>
