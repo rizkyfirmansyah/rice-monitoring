@@ -123,7 +123,7 @@ services:
       - ./app:/app/app
       - microservice:${BALI_BASE_DIR:-/app/data}
       - ./.env:/app/.env
-      - ./web/build:/app/web/build
+      - ./web/dist:/app/web/dist
       # Mount .netrc for Sentinel data authentication
       # Python's netrc module looks for .netrc in HOME directory (/root/.netrc)
       - ./.netrc:/root/.netrc:ro

@@ -1,8 +1,10 @@
 // Shared helpers extracted from the previous monolithic ConfigManager.js
 
 export const API_BASE_URL =
-  process.env.REACT_APP_API_URL ||
-  (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:8000');
+  // process.env.REACT_APP_API_URL ||
+  // (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:8000');
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.PROD ? '' : 'http://localhost:8000');
 
 // Hide runtime-managed variables from the UI.
 export const HIDDEN_PREFIXES = ['BALI_'];

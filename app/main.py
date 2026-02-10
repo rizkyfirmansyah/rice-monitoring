@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
-from typing import List, Optional, Dict, Any, Union
+from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
 from datetime import datetime
 from pathlib import Path
@@ -53,13 +53,13 @@ def _frontend_build_dir() -> Path:
     """
     Resolve the React build directory robustly.
 
-    Background jobs may call os.chdir(...), so using relative paths (like "web/build")
+    Background jobs may call os.chdir(...), so using relative paths (like "web/dist")
     can intermittently fail. We anchor paths to the project root (parent of app/).
     """
     candidates = [
-        _project_root_dir() / "web" / "build",  # preferred (repo root)
-        Path("/app/web/build"),  # common Docker layout
-        Path.cwd() / "web" / "build",  # last-resort
+        _project_root_dir() / "frontend" / "build",  # preferred (repo root)
+        Path("/app/frontend/build"),  # common Docker layout
+        Path.cwd() / "frontend" / "build",  # last-resort (old behavior)
     ]
     for c in candidates:
         if c.exists():
@@ -98,24 +98,6 @@ def _load_config_vars_from_db_into_environ() -> None:
                 os.environ[r.key] = str(r.value)
     finally:
         db.close()
-
-    # After loading, resolve template variables (e.g. <AOI_SLUG>, $BALI_BASE_DIR)
-    try:
-        from app.services.config_resolver import resolve_templates
-
-        snapshot = {k: str(v) for k, v in os.environ.items()}
-        resolved = resolve_templates(snapshot)
-        os.environ.update(resolved)
-    except Exception:
-        pass
-
-    # Also refresh the in-process config cache
-    try:
-        from app.services import config_store
-
-        config_store.refresh()
-    except Exception:
-        pass
 
 
 def _seed_config_vars_from_env_if_empty() -> None:
@@ -181,11 +163,6 @@ class JobCreate(BaseModel):
 class PipelineCreate(BaseModel):
     name: str
     steps: List[dict]
-    # Sanity cleanup (delete raw/intermediate data) options
-    cleanup_raw: bool = True
-    cleanup_after_publish: bool = True
-    cleanup_context: Optional[Dict[str, Any]] = None  # optional hints: {step1_job_id, step2_job_id, step3_job_id}
-    pipeline_id: Optional[int] = None
 
 
 class MasterPipelineRequest(BaseModel):
@@ -205,8 +182,7 @@ class MasterPipelineRequest(BaseModel):
     sensor: str = "sentinel30"
     frequency: int = 30
     rs_overlap: bool = False
-    # Allow multi-index preprocessing (e.g. ["NDVI","LSWI"]) for Step 2 merge/count_valid
-    index: Union[str, List[str]] = "NDVI"
+    index: str = "NDVI"
     rs_steps: Optional[List[str]] = None
 
     # Rice ML
@@ -214,15 +190,13 @@ class MasterPipelineRequest(BaseModel):
     aoi: Optional[List[str]] = None  # e.g. ["Tabanan", "Gianyar"] - list of district names
     inference_steps: Optional[List[dict]] = None
 
-    # Sanity cleanup (default ON): delete raw/intermediate data after successful run
-    cleanup_raw: bool = True
-
 
 # -----------------------------------------------------------------------------
 # Master pipeline scheduler + shared step builder
 # -----------------------------------------------------------------------------
 
 _scheduler: Optional[BackgroundScheduler] = None
+
 
 def _next_run_at(hour: int, minute: int) -> datetime:
     """
@@ -241,16 +215,11 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     Build the full master pipeline steps list (1→4).
     Shared by HTTP endpoint and the cron scheduler so behavior is consistent.
     """
-    from app.services import config_store
+    import os
 
     # Refresh runtime config from Postgres (so UI changes apply immediately).
     # `.env` is treated as static baseline and is not reloaded at runtime.
     _load_config_vars_from_db_into_environ()
-    # Ensure config cache is refreshed too (best-effort)
-    try:
-        config_store.refresh()
-    except Exception:
-        pass
 
     default_bounds = [[114.431628, -8.061622], [115.712436, -8.849259]]
     bounds = req.bounds or default_bounds
@@ -276,22 +245,17 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
         years = sorted(list(years_set)) if req.years is None else req.years
     else:
         months = req.months
-        years = req.years or [config_store.get_int("DATA_YEAR", config_store.get_int("HLS_YEAR", 2024))]
+        years = req.years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
 
-    sentinel_workdir = req.sentinel_workdir or config_store.get_str("WORKDIR_SENTINEL", "") or str(Path(settings.BALI_BASE_DIR) / "sentinel_downloads")
+    sentinel_workdir = req.sentinel_workdir or os.environ.get("WORKDIR_SENTINEL") or str(Path(settings.BALI_BASE_DIR) / "sentinel_downloads")
     rs_year = req.rs_year or years[0]
-    rs_steps = req.rs_steps or ["mosaic", "indices", "merge", "count_valid", "s1_extraction", "feature_parquet"]
+    rs_steps = req.rs_steps or ["mosaic", "indices", "merge", "count_valid"]
 
     # ML defaults
-    aoi = req.aoi or config_store.get_str("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
+    aoi = req.aoi or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
     inference_steps = req.inference_steps or [
-        # Step 1: Build ID slices (prerequisite - creates slice_XXXX.parquet files)
-        {"name": "build_id_slices", "type": "build_id_slices", "config": {"aoi": aoi, "num_slices": 90}},
-        # Step 2: Timeseries processing (processes each slice)
         {"name": "timeseries", "type": "timeseries", "config": {"index": 0, "aoi": aoi}},
-        # Step 3: Inference (runs ML model on each timeseries slice)
         {"name": "inference", "type": "inference", "config": {"index": 0, "aoi": aoi}},
-        # Step 4: Merge all inference shards into final GeoTIFFs
         {"name": "merge", "type": "merge", "config": {"args": []}},
     ]
 
@@ -328,9 +292,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                 "overlap": req.rs_overlap,
                 "index": req.index,
                 "steps": rs_steps,
-                "outdir": "mosaic_imageries",
-                "aoi": req.aoi or [aoi] if aoi else None,
-                "collection": req.collection,
+                "outdir": "merged_L30_S30",
                 "env": {"workdir": str(Path(settings.BALI_BASE_DIR))},
             },
         },
@@ -581,7 +543,7 @@ class LogEntryResponse(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 def root():
-    """Root endpoint - serve web UI if available, otherwise return API info"""
+    """Root endpoint - serve frontend if available, otherwise return API info"""
     frontend_build = _frontend_build_dir()
     index_file = frontend_build / "index.html"
     if index_file.exists():
@@ -591,9 +553,9 @@ def root():
     return """
     <!DOCTYPE html>
     <html>
-    <head><title>Rice Monitoring Microservice API</title></head>
+    <head><title>Rice Pipeline Middleware API</title></head>
     <body>
-        <h1>Rice Monitoring Microservice API</h1>
+        <h1>Rice Pipeline Middleware API</h1>
         <p>Version: 1.0.0</p>
         <ul>
             <li><a href="/docs">API Documentation (Swagger)</a></li>
@@ -601,7 +563,7 @@ def root():
             <li><a href="/api/config">Configuration API</a></li>
             <li><a href="/config">Configuration UI</a></li>
         </ul>
-        <p><em>To enable the configuration UI, run 'npm run build' in the web directory.</em></p>
+        <p><em>To enable the configuration UI, run 'npm run build' in the frontend directory.</em></p>
     </body>
     </html>
     """
@@ -609,7 +571,7 @@ def root():
 
 @app.get("/config", response_class=HTMLResponse)
 def config_page():
-    """Serve React web UI at /config route"""
+    """Serve React frontend at /config route"""
     frontend_build = _frontend_build_dir()
     index_file = frontend_build / "index.html"
     if index_file.exists():
@@ -622,7 +584,7 @@ def config_page():
     <head><title>Configuration - Rice Monitoring</title></head>
     <body>
         <h1>Configuration Manager</h1>
-        <p>Web UI not built. Please run 'npm run build' in the web directory.</p>
+        <p>Frontend not built. Please run 'npm run build' in the frontend directory.</p>
         <p><a href="/api/config">View Configuration API</a></p>
     </body>
     </html>
@@ -669,8 +631,6 @@ def create_job(
 
             if job_type == "sentinel_download":
                 orch.execute_sentinel_download(job_row, config)
-            elif job_type == "sentinel_process":
-                orch.execute_sentinel_process(job_row, config)
             elif job_type == "rs_preprocessing":
                 orch.execute_rs_preprocessing(job_row, config)
             elif job_type == "rice_training":
@@ -686,10 +646,10 @@ def create_job(
             bg_db.close()
 
     # Execute in background based on job type
-    if job.job_type not in ["sentinel_download", "sentinel_process", "rs_preprocessing", "rice_training", "rice_inference"]:
+    if job.job_type not in ["sentinel_download", "rs_preprocessing", "rice_training", "rice_inference"]:
         raise HTTPException(
             status_code=400,
-            detail=f"Unknown job type: {job.job_type}. Supported types: sentinel_download, sentinel_process, rs_preprocessing, rice_training, rice_inference"
+            detail=f"Unknown job type: {job.job_type}. Supported types: sentinel_download, rs_preprocessing, rice_training, rice_inference"
         )
 
     background_tasks.add_task(run_job_background, job_obj.id, job.job_type, job.config)
@@ -784,27 +744,15 @@ def create_pipeline(
     db: Session = Depends(get_db)
 ):
     """Create and execute a full pipeline"""
-    pipeline_obj = None
-    if pipeline.pipeline_id is not None:
-        pipeline_obj = db.query(PipelineExecution).filter(PipelineExecution.id == int(pipeline.pipeline_id)).first()
-        if not pipeline_obj:
-            raise HTTPException(status_code=404, detail="Pipeline not found")
-        existing_steps = list(pipeline_obj.steps or [])
-        pipeline_obj.steps = [*existing_steps, *(pipeline.steps or [])]
-        pipeline_obj.status = JobStatus.PENDING
-        pipeline_obj.error_message = None
-        db.commit()
-        db.refresh(pipeline_obj)
-    else:
-        # Create pipeline record (will be updated by background task)
-        pipeline_obj = PipelineExecution(
-            pipeline_name=pipeline.name,
-            status=JobStatus.PENDING,
-            steps=pipeline.steps
-        )
-        db.add(pipeline_obj)
-        db.commit()
-        db.refresh(pipeline_obj)
+    # Create pipeline record (will be updated by background task)
+    pipeline_obj = PipelineExecution(
+        pipeline_name=pipeline.name,
+        status=JobStatus.PENDING,
+        steps=pipeline.steps
+    )
+    db.add(pipeline_obj)
+    db.commit()
+    db.refresh(pipeline_obj)
 
     def run_pipeline_background(pipeline_id: int, pipeline_config: Dict[str, Any]):
         if SessionLocal is None:
@@ -831,7 +779,7 @@ def start_master_pipeline(
     """
     Start the end-to-end master pipeline:
     - Sentinel download (sentinel_toolkit)
-    - RS preprocessing (rs_mapper_lib)
+    - RS preprocessing (rs-mapper)
     - Rice ML (rice-mapper) training(optional) + inference
     """
     steps = _build_master_steps(req)
@@ -859,44 +807,29 @@ def start_master_pipeline(
     background_tasks.add_task(
         run_pipeline_background,
         pipeline_obj.id,
-        {"name": "master_pipeline", "steps": steps, "cleanup_raw": bool(req.cleanup_raw), "cleanup_after_publish": True},
+        {"name": "master_pipeline", "steps": steps},
     )
 
     return pipeline_obj
 
 
-@app.post("/api/pipelines/{pipeline_id}/cancel", status_code=200)
-def cancel_pipeline(pipeline_id: int, db: Session = Depends(get_db)):
-    pipeline = db.query(PipelineExecution).filter(PipelineExecution.id == pipeline_id).first()
-    if not pipeline:
-        raise HTTPException(status_code=404, detail="Pipeline not found")
-    if pipeline.status in [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED]:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Cannot cancel pipeline with status: {pipeline.status.value}"
-        )
-
-    pipeline.status = JobStatus.CANCELLED
-    pipeline.error_message = pipeline.error_message or "Canceled via UI"
-    pipeline.completed_at = datetime.utcnow()
-    db.commit()
-
-    return {"message": f"Pipeline {pipeline_id} cancelled", "status": JobStatus.CANCELLED.value}
-
-
 @app.get("/api/results/inference")
-def list_inference_outputs(max_items: int = 500):
+def list_inference_outputs():
     """List inference outputs (typically under $BALI_BASE_DIR/results/inference)."""
-    from app.services import config_store
+    import os
 
-    base_dir = config_store.get_str("BALI_BASE_DIR", str(settings.BALI_BASE_DIR))
-    inference_dir = Path(base_dir) / "results" / "inference"
+    base_dir = os.environ.get("BALI_BASE_DIR")
+    if base_dir:
+        inference_dir = Path(base_dir) / "results" / "inference"
+    else:
+        # Fallback: project data directory
+        inference_dir = Path(settings.BALI_BASE_DIR) / "results" / "inference"
 
     if not inference_dir.exists():
         return {"base_dir": str(inference_dir), "exists": False, "items": []}
 
     items = []
-    for p in sorted(inference_dir.iterdir()):
+    for p in sorted(inference_dir.rglob("*")):
         if p.name.startswith("."):
             continue
         try:
@@ -909,8 +842,6 @@ def list_inference_outputs(max_items: int = 500):
                     "modified_at": datetime.fromtimestamp(st.st_mtime).isoformat(),
                 }
             )
-            if len(items) >= max_items:
-                break
         except Exception:
             continue
 
@@ -920,11 +851,15 @@ def list_inference_outputs(max_items: int = 500):
 @app.delete("/api/results/inference", status_code=200)
 def delete_inference_outputs():
     """Delete all files and directories under results/inference"""
+    import os
     import shutil
-    from app.services import config_store
 
-    base_dir = config_store.get_str("BALI_BASE_DIR", str(settings.BALI_BASE_DIR))
-    inference_dir = Path(base_dir) / "results" / "inference"
+    base_dir = os.environ.get("BALI_BASE_DIR")
+    if base_dir:
+        inference_dir = Path(base_dir) / "results" / "inference"
+    else:
+        # Fallback: project data directory
+        inference_dir = Path(settings.BALI_BASE_DIR) / "results" / "inference"
 
     if not inference_dir.exists():
         return {
@@ -970,112 +905,6 @@ def delete_inference_outputs():
             status_code=500,
             detail=f"Failed to delete inference outputs: {str(e)}"
         )
-
-
-def _resolve_sentinel_downloads_base_dir() -> Path:
-    """
-    Resolve the sentinel downloads base directory.
-
-    """
-    from app.services import config_store
-
-    base_dir = config_store.get_str("BALI_BASE_DIR", str(settings.BALI_BASE_DIR))
-    workdir_sentinel = config_store.get_str("WORKDIR_SENTINEL", "") or str(settings.SENTINEL_DOWNLOADS_DIR)
-    p = Path(workdir_sentinel)
-    if not p.is_absolute():
-        p = Path(base_dir) / p
-    return p
-
-
-def _safe_sentinel_rel_path(path: Optional[str]) -> str:
-    raw = "" if path is None else str(path)
-    raw = raw.strip().lstrip("/")
-    if raw in ("", "."):
-        return ""
-    if "\x00" in raw:
-        raise HTTPException(status_code=400, detail="Invalid path")
-    parts = [p for p in raw.split("/") if p not in ("", ".")]
-    if any(p == ".." for p in parts):
-        raise HTTPException(status_code=400, detail="Invalid path")
-    return "/".join(parts)
-
-
-def _safe_join_under_base(base_dir: Path, rel_path: str) -> Path:
-    base_resolved = base_dir.resolve()
-    target = (base_resolved / rel_path).resolve()
-    if target == base_resolved:
-        return target
-    if not str(target).startswith(str(base_resolved) + "/"):
-        raise HTTPException(status_code=400, detail="Invalid path")
-    return target
-
-
-@app.get("/api/sentinel_downloads")
-def list_sentinel_downloads(path: Optional[str] = None):
-    """List folders/files under the sentinel downloads base directory (non-recursive)."""
-    rel = _safe_sentinel_rel_path(path)
-    base_dir = _resolve_sentinel_downloads_base_dir()
-    target_dir = _safe_join_under_base(base_dir, rel)
-
-    if not base_dir.exists():
-        return {"base_dir": str(base_dir), "exists": False, "path": rel, "items": []}
-    if not target_dir.exists():
-        raise HTTPException(status_code=404, detail=f"Path not found: {rel or '.'}")
-    if not target_dir.is_dir():
-        raise HTTPException(status_code=400, detail=f"Not a directory: {rel}")
-
-    items = []
-    try:
-        children = list(target_dir.iterdir())
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to list directory: {str(e)}")
-
-    def _sort_key(p: Path):
-        return (0 if p.is_dir() else 1, p.name.lower())
-
-    for p in sorted(children, key=_sort_key):
-        if p.name.startswith("."):
-            continue
-        try:
-            st = p.stat()
-            items.append(
-                {
-                    "name": p.name,
-                    "path": str(p.relative_to(base_dir).as_posix()),
-                    "is_dir": p.is_dir(),
-                    "size_bytes": None if p.is_dir() else st.st_size,
-                    "modified_at": datetime.fromtimestamp(st.st_mtime).isoformat(),
-                }
-            )
-        except Exception:
-            continue
-
-    return {"base_dir": str(base_dir), "exists": True, "path": rel, "items": items}
-
-
-@app.delete("/api/sentinel_downloads", status_code=200)
-def delete_sentinel_download_item(path: str):
-    """Delete a file or folder under the sentinel downloads base directory."""
-    import shutil
-
-    rel = _safe_sentinel_rel_path(path)
-    if not rel:
-        raise HTTPException(status_code=400, detail="Refusing to delete sentinel downloads root. Provide a non-empty path.")
-
-    base_dir = _resolve_sentinel_downloads_base_dir()
-    target = _safe_join_under_base(base_dir, rel)
-
-    if not target.exists():
-        raise HTTPException(status_code=404, detail=f"Path not found: {rel}")
-
-    try:
-        if target.is_dir():
-            shutil.rmtree(target)
-            return {"deleted": True, "path": rel, "is_dir": True, "message": f"Deleted folder: {rel}"}
-        target.unlink()
-        return {"deleted": True, "path": rel, "is_dir": False, "message": f"Deleted file: {rel}"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to delete {rel}: {str(e)}")
 
 
 @app.get("/api/pipelines/{pipeline_id}", response_model=PipelineResponse)
@@ -1152,7 +981,7 @@ class EnvVarsResponse(BaseModel):
 def get_config():
     """Get all environment variables (prefers Postgres config_vars; falls back to .env)."""
     import os
-    
+
     env_vars: Dict[str, str] = {}
 
     # 1) Prefer DB-backed config vars if available
@@ -1198,20 +1027,13 @@ def get_config():
             ]):
                 env_vars[key] = os.environ[key]
     
-    # Return a resolved view so template values reflect current AOI_SLUG etc.
-    try:
-        from app.services.config_resolver import resolve_templates
-
-        env_vars = resolve_templates(env_vars)
-    except Exception:
-        pass
-    
     return {"variables": env_vars}
 
 
 @app.post("/api/config", response_model=EnvVarsResponse)
 def update_config(updates: dict):
-    """Update environment variables (writes to Postgres config_vars; refreshes in-process caches)."""
+    """Update environment variables (writes to Postgres config_vars; also updates os.environ)."""
+    import os
 
     if SessionLocal is None:
         raise HTTPException(status_code=500, detail="Database not configured; cannot persist config vars.")
@@ -1221,7 +1043,7 @@ def update_config(updates: dict):
     try:
         for key, value in (updates or {}).items():
             if not key:
-                    continue
+                continue
             key = str(key).strip()
             if not key:
                 continue
@@ -1234,78 +1056,86 @@ def update_config(updates: dict):
                 row.value = val_str
         db.commit()
 
-        # Refresh in-process environment from DB (single source of truth: config_vars).
-        # This keeps any remaining env-readers/subprocesses consistent without manually patching keys.
-        try:
-            _load_config_vars_from_db_into_environ()
-        except Exception:
-            pass
+        # Also update in-process environment so changes take effect without restart
+        for key, value in (updates or {}).items():
+            if not key:
+                continue
+            key = str(key).strip()
+            if not key:
+                continue
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = str(value)
 
         # Return the full set
         rows = db.query(ConfigVar).all()
         merged = {r.key: ("" if r.value is None else str(r.value)) for r in rows}
-        # Refresh in-process config cache (resolved view)
-        try:
-            from app.services import config_store
-
-            config_store.refresh()
-        except Exception:
-            pass
         return {"variables": merged, "success": True, "message": "Configuration updated successfully (stored in Postgres)"}
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Failed to update configuration: {str(e)}")
     finally:
         db.close()
-
 @app.get("/api/districts")
 async def get_districts(
+    shp_path: Optional[str] = None,
     field_name: str = "district",
     db: Session = Depends(get_db)
 ):
     """
-    Fetch unique district names from the PostGIS `public.district` table.
+    Fetch unique district names from district.shp shapefile.
     
     Args:
-        field_name: Column name to extract (default: "district")
+        shp_path: Optional path to district.shp (defaults to data/boundaries/administrative/district.shp)
+        field_name: Attribute field name to extract (default: "district")
     
     Returns:
         List of unique district names
     """
     try:
-        from sqlalchemy import inspect, text
-
-        if '"' in field_name:
-            raise HTTPException(status_code=400, detail="Invalid field_name")
-
-        bind = db.get_bind()
-        inspector = inspect(bind)
-
-        if not inspector.has_table("district", schema="public"):
-            raise HTTPException(status_code=404, detail="Table not found: public.district")
-
-        available_fields = [c["name"] for c in inspector.get_columns("district", schema="public")]
-        if field_name not in set(available_fields):
+        import geopandas as gpd
+        from pathlib import Path
+        
+        # Determine shapefile path
+        if shp_path is None:
+            shp_path = Path("/app/data") / "boundaries" / "administrative" / "district.shp"
+        else:
+            shp_path = Path(shp_path)
+        
+        if not shp_path.exists():
+            raise HTTPException(
+                status_code=404,
+                detail=f"Shapefile not found: {shp_path}"
+            )
+        
+        # Read shapefile
+        gdf = gpd.read_file(shp_path)
+        
+        # Check if field exists
+        if field_name not in gdf.columns:
+            available_fields = ", ".join(gdf.columns.tolist())
             raise HTTPException(
                 status_code=400,
-                detail=f"Field '{field_name}' not found in database table public.district. Available fields: {', '.join(available_fields)}",
+                detail=f"Field '{field_name}' not found in shapefile. Available fields: {available_fields}"
             )
-
-        q = text(
-            f"""
-            SELECT DISTINCT BTRIM(CAST("{field_name}" AS TEXT)) AS name
-            FROM public.district
-            WHERE "{field_name}" IS NOT NULL
-              AND BTRIM(CAST("{field_name}" AS TEXT)) <> ''
-            ORDER BY name
-            """
-        )
-        districts = db.execute(q).scalars().all()
+        
+        # Get unique district names, sorted, excluding null/empty values
+        districts = gdf[field_name].dropna().astype(str).str.strip()
+        districts = districts[districts != ""].unique().tolist()
+        districts.sort()
+        
         return {"districts": districts, "count": len(districts)}
+    
+    except ImportError:
+        raise HTTPException(
+            status_code=500,
+            detail="geopandas is not installed. Install with: pip install geopandas"
+        )
     except Exception as e:
         raise HTTPException(
             status_code=500,
-            detail=f"Error querying database: {str(e)}"
+            detail=f"Error reading shapefile: {str(e)}"
         )
 
 
@@ -1329,13 +1159,6 @@ def get_config_schema():
         pass
 
     # Fallback to .env if DB is empty
-    # Resolve template values so schema defaults show concrete paths for the current AOI_SLUG.
-    try:
-        from app.services.config_resolver import resolve_templates
-
-        current_values = resolve_templates(current_values)
-    except Exception:
-        pass
     if not current_values:
         env_file = _env_file_path()
         if env_file.exists():
@@ -1356,7 +1179,7 @@ def get_config_schema():
         "DATABASE_URL": {
             "description": "PostgreSQL database connection URL",
             "type": "string",
-            "default": current_values.get("DATABASE_URL", "postgresql://rice_admin:rice_password@postgres:5432/rice_monitoring"),
+            "default": current_values.get("DATABASE_URL", "postgresql://rice_admin:rice_password@localhost:5432/rice_monitoring"),
             "required": False,
             "sensitive": True
         },
@@ -1393,22 +1216,10 @@ def get_config_schema():
             "default": current_values.get("BALI_BASE_DIR", "/app/data"),
             "required": False
         },
-        "GEOSERVER_DATA_ROOT": {
-            "description": "GeoServer-visible data root for file-based stores (e.g., /var/local/geoserver/data)",
-            "type": "string",
-            "default": current_values.get("GEOSERVER_DATA_ROOT", "/var/local/geoserver/data"),
-            "required": False
-        },
         "GPT_EXE": {
             "description": "ESA SNAP GPT executable path (e.g., /esa-snap/bin/gpt)",
             "type": "string",
             "default": current_values.get("GPT_EXE", "/esa-snap/bin/gpt"),
-            "required": False
-        },
-        "XGB_MODEL_PATH": {
-            "description": "XGBoost rice model path used by Step 3 inference",
-            "type": "string",
-            "default": current_values.get("XGB_MODEL_PATH", "/app/data/results/model/xgb_rice_model.joblib"),
             "required": False
         },
 
@@ -1606,3 +1417,4 @@ if __name__ == "__main__":
         port=settings.API_PORT,
         reload=settings.API_RELOAD
     )
+

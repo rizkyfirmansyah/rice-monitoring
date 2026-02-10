@@ -1,4 +1,4 @@
-# Configuration Manager Frontend
+# Configuration Manager Microservice
 
 React-based web interface for managing environment variables.
 
@@ -17,7 +17,7 @@ React-based web interface for managing environment variables.
 ### Install Dependencies
 
 ```bash
-cd frontend
+cd web
 npm install
 ```
 
@@ -53,14 +53,16 @@ This creates an optimized production build in the `build/` directory that will b
 ## Project Structure
 
 ```
-frontend/
+web/
 ├── public/
 │   └── index.html          # HTML template
 ├── src/
+│   ├── assets/
+│   │   └── fonts/
 │   ├── components/
-│   │   ├── ConfigManager.js    # Main config manager component
+│   │   ├── ConfigManager.jsx    # Main config manager component
 │   │   └── ConfigManager.css   # Styles
-│   ├── App.js              # Main app component with routing
+│   ├── App.jsx              # Main app component with routing
 │   ├── App.css             # App styles
 │   ├── index.js            # React entry point
 │   └── index.css           # Global styles

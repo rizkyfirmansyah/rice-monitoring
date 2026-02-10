@@ -1,0 +1,125 @@
+import React, { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
+import { isLoggedIn, setLoggedIn, isValidCredentials } from "../utils/auth";
+import "./LoginPage.css";
+import loginBg from "../assets/login-bg.png";
+
+const LoginPage = () => {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [rememberMe, setRememberMe] = useState(true);
+  const [error, setError] = useState("");
+  const [windAnimating, setWindAnimating] = useState(false);
+  const [fadingOut, setFadingOut] = useState(false);
+  const [showForgotModal, setShowForgotModal] = useState(false);
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (isLoggedIn()) {
+      navigate("/config", { replace: true });
+    }
+  }, [navigate]);
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setError("");
+
+    if (isValidCredentials(username, password)) {
+      setLoggedIn(username, rememberMe);
+      setFadingOut(true);
+      setTimeout(() => {
+        navigate("/config", { replace: true });
+      }, 600);
+    } else {
+      setError("Invalid username or password");
+      setWindAnimating(true);
+      setTimeout(() => setWindAnimating(false), 1200);
+    }
+  };
+
+  return (
+    <div className={`login-page ${fadingOut ? "login-page-fade" : ""} ${windAnimating ? "login-page-wind" : ""}`}>
+      <div className="login-bg">
+        <img src={loginBg} alt="Rice terraces" className="login-image" />
+      </div>
+
+      <div className={`login-card ${windAnimating ? "login-card-wind" : ""}`}>
+        <div className="login-card-inner">
+          <h1 className="login-title">Rice Monitoring</h1>
+          <p className="login-subtitle">Sign in to continue</p>
+
+          <form onSubmit={handleLogin} className="login-form">
+            <div className="form-group">
+              <label htmlFor="username">Username</label>
+              <input
+                type="text"
+                id="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="Enter your username"
+                autoComplete="username"
+                required
+                disabled={fadingOut}
+              />
+            </div>
+            <div className="form-group">
+              <label htmlFor="password">Password</label>
+              <input
+                type="password"
+                id="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter your password"
+                autoComplete="current-password"
+                required
+                disabled={fadingOut}
+              />
+            </div>
+
+            <div className="login-options">
+              <label className="remember-me">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  disabled={fadingOut}
+                />
+                <span>Remember me (30 days)</span>
+              </label>
+              <button
+                type="button"
+                className="forgot-link"
+                onClick={() => setShowForgotModal(true)}
+                disabled={fadingOut}
+              >
+                Forgot password?
+              </button>
+            </div>
+
+            {error && <p className="login-error">{error}</p>}
+
+            <button type="submit" className="login-button" disabled={fadingOut}>
+              Sign in
+            </button>
+          </form>
+        </div>
+      </div>
+
+      {showForgotModal && (
+        <div className="forgot-modal-overlay" onClick={() => setShowForgotModal(false)}>
+          <div className="forgot-modal" onClick={(e) => e.stopPropagation()}>
+            <h3>Forgot password?</h3>
+            <p>
+              To reset your password, please contact your system administrator or refer to your deployment documentation.
+            </p>
+            <button type="button" className="btn-close-modal" onClick={() => setShowForgotModal(false)}>
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default LoginPage;
