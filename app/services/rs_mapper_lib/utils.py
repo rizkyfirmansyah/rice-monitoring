@@ -156,10 +156,23 @@ def sanitize_rasterio_profile_for_write(profile: dict, *, context: str = "") -> 
     - if tiled=True, block sizes must not exceed dimensions (and should be multiples of 16)
     """
     p = dict(profile or {})
-    w = int(p.get("width") or 0)
-    h = int(p.get("height") or 0)
+    # Normalize width/height to ints (some profiles may contain numpy types)
+    try:
+        w = int(p.get("width") or 0)
+    except Exception:
+        w = 0
+    try:
+        h = int(p.get("height") or 0)
+    except Exception:
+        h = 0
     if w <= 0 or h <= 0:
-        raise ValueError(f"Invalid dataset dimensions for write: {w} x {h}" + (f" ({context})" if context else ""))
+        # Include a compact profile snapshot for easier debugging
+        bx = p.get("blockxsize")
+        by = p.get("blockysize")
+        prof_snip = f"width={p.get('width')},height={p.get('height')},blockx={bx},blocky={by}"
+        raise ValueError(
+            f"Invalid dataset dimensions for write: {w} x {h} ({prof_snip})" + (f" ({context})" if context else "")
+        )
 
     if bool(p.get("tiled")):
         bx = int(p.get("blockxsize") or 256)

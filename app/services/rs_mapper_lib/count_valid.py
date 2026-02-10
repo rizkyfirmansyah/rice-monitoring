@@ -10,7 +10,7 @@ import numpy as np
 from .utils import is_truthy, normalize_workdir
 from .utils import sanitize_rasterio_profile_for_write
 from app.services import config_store
-
+import logging
 
 @dataclass(frozen=True)
 class CountValidConfig:
@@ -46,6 +46,7 @@ class CountValidService:
         from rasterio.features import rasterize
         import geopandas as gpd
 
+        # modification over the original code: https://github.com/csiro/wri-rs-mapper/blob/main/count_valid.py#L32 with default running in CPU mode
         # Read merged rasters from canonical location:
         # <workdir>/mosaic_imageries/<frequency>day/merged_<INDEX>_<YEAR>_doy*.tif
         data_dir = Path(workdir) / "mosaic_imageries"
@@ -55,6 +56,7 @@ class CountValidService:
             in_dir = data_dir / f"{cfg.frequency}day"
         file_list = list(in_dir.glob(f"merged_{cfg.index}_{cfg.year}_doy*.tif"))
         file_list = sorted(file_list, key=lambda s: int(str(s.name).split(".")[0].split("doy")[1]))
+        logging.info(f"CPU mode enabled for count_valid; found {len(file_list)} files to process in {in_dir}")
         if not file_list:
             raise RuntimeError(f"No merged rasters found to count. dir={in_dir} year={cfg.year} index={cfg.index}")
 
@@ -146,6 +148,8 @@ class CountValidService:
         in_dir = Path(dataDir) / (f"overlap_{cfg.frequency * 2}day" if cfg.overlap else f"{cfg.frequency}day")
         fileList = list(in_dir.glob(f"merged_{cfg.index}_{cfg.year}_doy*.tif"))
         fileList = sorted(fileList, key=lambda s: int(str(s.name).split(".")[0].split("doy")[1]))
+        logging.info(f"GPU mode enabled for count_valid; found {len(fileList)} files to process in {in_dir}")
+        
         if not fileList:
             raise RuntimeError("No merged rasters found to count.")
 

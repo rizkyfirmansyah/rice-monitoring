@@ -1,3 +1,5 @@
+import atexit
+from functools import partial
 import logging
 import os
 import os.path as pth
@@ -16,6 +18,7 @@ from typing import List, Tuple
 import fsspec
 import netCDF4 as nc
 import numpy as np
+import paramiko
 import requests
 import shapely
 from fsspec.generic import GenericFileSystem
@@ -39,14 +42,37 @@ def delete_file(filename: str):
 
 
 def get_server_status(server_path: str) -> bool:
+    ## See the original code from https://github.com/csiro/sentinel_toolkit/blob/main/sentinel_toolkit/common.py#L49
     try:
-        # IMPORTANT: check the actual path (not just scheme+hostname).
-        # Some servers return non-200 for the root URL while the catalog endpoint is healthy.
-        rc = requests.get(str(server_path), allow_redirects=True, timeout=15)
+        parsed = urllib.parse.urlsplit(server_path)
+        newpath = f"{parsed.scheme}://{parsed.hostname}"
+        rc = requests.get(newpath, allow_redirects=True, timeout=15)
         return int(rc.status_code) < 400
     except Exception as e:
         return False
 
+def close_ssh_client(ssh_client: paramiko.SSHClient):
+    try:
+        ssh_client.get_transport()
+        ssh_client.close()
+    except Exception as e:
+        pass
+
+def get_ssh_client(server_path: str, **kwargs) -> paramiko.SSHClient:
+    try:
+        logging.info(f"Connecting to SSH server: {server_path}")
+        logging.info(f"Username: {kwargs.get('username')}, Key: {kwargs.get('key_filename')}")
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        client.connect(
+            server_path,
+            username=kwargs.get("username", None),
+            key_filename=kwargs.get("key_filename", None),
+        )
+        atexit.register(partial(close_ssh_client, client))
+        return client
+    except Exception as e:
+        raise RuntimeError(f"Failed to connect to SSH server: {server_path}") from e
 
 def get_landsat_prefix(collection: str) -> str:
     if collection == "ls5":
@@ -141,14 +167,13 @@ def check_intersection(bbox: List[float], y1: float, y2: float) -> bool:
 
 
 def get_tile_bounds(file_url: str) -> Geometry:
-    # Remote-only: derive OPeNDAP base from the Thredds catalog base.
-    # Example:
-    #   https://thredds.nci.org.au/thredds/catalog/  -> https://thredds.nci.org.au/thredds/dodsC/
     prefix = str(config["DATA_SOURCE"]["remote"])
-    if "/thredds/catalog" in prefix:
-        prefix = prefix.replace("/thredds/catalog", "/thredds/dodsC")
-    if not prefix.endswith("/"):
-        prefix = prefix + "/"
+    # uncomment this as the original code has been commented
+    # https://github.com/csiro/sentinel_toolkit/blob/main/sentinel_toolkit/common.py#L178
+    # if "/thredds/catalog" in prefix:
+    #     prefix = prefix.replace("/thredds/catalog", "/thredds/dodsC")
+    # if not prefix.endswith("/"):
+    #     prefix = prefix + "/"
 
     with nc.Dataset(pth.join(prefix, file_url)) as file_handle:
         geo_bounds = file_handle.getncattr("geospatial_bounds")
@@ -165,8 +190,10 @@ def get_date_time(filelist: List[str], collection: str = None) -> List[str]:
                 dt_str = pth.basename(item).split(".")[0].split("_")[5]
             elif collection in ["ls5", "ls7", "ls8"]:
                 prefix = str(config["DATA_SOURCE"]["remote"])
-                if "/thredds/catalog" in prefix:
-                    prefix = prefix.replace("/thredds/catalog", "/thredds/dodsC")
+                # uncomment this as the original code has been commented
+                # https://github.com/csiro/sentinel_toolkit/blob/main/sentinel_toolkit/common.py#L198
+                # if "/thredds/catalog" in prefix:
+                #     prefix = prefix.replace("/thredds/catalog", "/thredds/dodsC")
                 with nc.Dataset(pth.join(prefix, item)) as inpfile:
                     dt_str = nc.num2date(
                         inpfile.variables["time"][:],
@@ -200,6 +227,20 @@ def get_file_server(thredds_base: str) -> str:
     return out
 
 
+def fetch_files_ssh(
+    ssh_client: paramiko.SSHClient, remotepath: List[str], localpath: List[str]
+) -> bool:
+    try:
+        sftp = ssh_client.open_sftp()
+        for fin, fout in zip(remotepath, localpath):
+            sftp.get(fin, fout)
+        sftp.close()
+        return True
+    except Exception as e:
+        logging.debug("Unable to fetch file over sftp")
+        return False
+
+
 def fetch_file(filepath: str, filename: str, **kwargs) -> bool:
     """_summary_
 
@@ -208,6 +249,7 @@ def fetch_file(filepath: str, filename: str, **kwargs) -> bool:
         filename (str): _description_
     """
     try:
+        # create a parent directory before download
         Path(filename).parent.mkdir(parents=True, exist_ok=True)
 
         # If a pre-authenticated session is provided (e.g., s3fs), defer to it.
@@ -216,7 +258,8 @@ def fetch_file(filepath: str, filename: str, **kwargs) -> bool:
             fs.get(filepath, filename)
             return Path(filename).exists()
 
-        # Generic HTTP/HTTPS fetch via fsspec, but write atomically to avoid partial/corrupt files.
+        # modification over the original code: https://github.com/csiro/sentinel_toolkit/blob/main/sentinel_toolkit/common.py#L259
+        # Generic HTTP/HTTPS fetch via fsspec, but write atomically to avoid partial/corrupt files. Writes automically to a .part.tmp
         # This avoids relying on generic->file:// copying semantics.
         import uuid
 
@@ -226,7 +269,7 @@ def fetch_file(filepath: str, filename: str, **kwargs) -> bool:
         os.replace(tmp, filename)
         return Path(filename).exists() and Path(filename).stat().st_size > 0
     except Exception as e:
-        logging.error("Failure in downloading file", exc_info=e)
+        logging.exception("Failure in downloading file")
         # best-effort cleanup
         try:
             for p in Path(filename).parent.glob(Path(filename).name + ".part.*"):

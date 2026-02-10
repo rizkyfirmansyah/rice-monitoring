@@ -152,7 +152,12 @@ class HLSMosaicer:
                         blockxsize=256,
                         blockysize=256,
                     )
-                    profile = sanitize_rasterio_profile_for_write(profile, context=f"mosaic memfile {band} {date_doy}")
+                    try:
+                        profile = sanitize_rasterio_profile_for_write(profile, context=f"mosaic memfile {band} {date_doy}")
+                    except ValueError as e:
+                        if self.logger:
+                            self.logger.warning(f"mosaic skipping tile due to invalid profile: {band_path}: {e}")
+                        continue
 
                     mf = MemoryFile()
                     ds = mf.open(**profile)
@@ -182,7 +187,12 @@ class HLSMosaicer:
                 "count": 1,
             }
         )
-        first_profile = sanitize_rasterio_profile_for_write(first_profile, context=f"mosaic output {band} {date_doy}")
+        try:
+            first_profile = sanitize_rasterio_profile_for_write(first_profile, context=f"mosaic output {band} {date_doy}")
+        except ValueError as e:
+            if self.logger:
+                self.logger.warning(f"mosaic aborted (invalid output profile) band={band} date={date_doy}: {e}")
+            return None
 
         # Derive output name from a representative tile
         first_name = os.path.basename(str(targets[0]))
@@ -261,6 +271,21 @@ class HLSMosaicer:
                 out = self.mosaic_band_date(band=b, date_doy=dd, cfg=cfg)
                 if out:
                     written += 1
+        
+        if not date_doys:
+            if self.logger:
+                self.logger.warning(
+                    f"No date directories found for mosaic: sensor={sensor_code}, year={int(year)}, "
+                    f"input_hls_dirs={list(cfg.input_hls_dirs or [])}. "
+                    f"Check that Step 1 downloaded HLS data to the expected location."
+                )
+        elif written == 0:
+            if self.logger:
+                self.logger.warning(
+                    f"No mosaic output was written: sensor={sensor_code}, year={int(year)}, "
+                    f"date_dirs={len(date_doys)}. This may indicate invalid or incomplete HLS input files."
+                )
+        
         return {
             "sensor": sensor_code,
             "year": int(year),

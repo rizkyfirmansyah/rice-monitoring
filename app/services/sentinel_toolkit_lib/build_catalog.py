@@ -41,6 +41,7 @@ from .common import (
     get_landsat_datasets,
     get_landsat_prefix,
     get_server_status,
+    get_ssh_client,
     prune_data_sets,
     prune_landsat,
 )
@@ -315,6 +316,13 @@ def get_data_collection(
     **kwargs,
 ) -> gpd.GeoDataFrame:
     prefix = config["DATA_SOURCE"]["remote"]
+    if not get_server_status(prefix):
+        prefix = config["DATA_SOURCE"]["local"]
+        ssh_server = config["DATA_SOURCE"]["ssh_server"]
+        ssh_client = get_ssh_client(ssh_server, **kwargs)
+        sftp_client = ssh_client.open_sftp()
+        atexit.register(sftp_client.close)
+
     if bbox is None:
         logger.debug("bounding box cannot be None")
         raise ValueError("bounding box cannot be None")

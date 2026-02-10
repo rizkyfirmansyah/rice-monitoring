@@ -136,6 +136,13 @@ class MergeService:
 
         all_files = [*s30_files, *l30_files]
         if not all_files:
+            if self.logger:
+                self.logger.warning(
+                    f"No input files found for merge: "
+                    f"workdir={workdir}, year={year}, doy={doy}, index={index}. "
+                    f"Expected to find *.{index}.tif in {workdir}/S30/{year} or {workdir}/L30/{year}. "
+                    f"Check that Step 1 (download) completed successfully and Step 2 'mosaic' and 'indices' steps produced output."
+                )
             return None
 
         ref_path = Path(all_files[0])
@@ -153,7 +160,15 @@ class MergeService:
             height, width = ref.height, ref.width
             out_nodata = ref.nodata if ref.nodata is not None else -9999.0
             if int(width) <= 0 or int(height) <= 0:
-                raise RuntimeError(f"Invalid reference raster dimensions: {ref_path} -> {width}x{height}")
+                error_msg = (
+                    f"Invalid reference raster dimensions: {ref_path} -> {width}x{height}. "
+                    f"This usually means the mosaic or indices steps produced empty or corrupted output. "
+                    f"Verify: (1) Step 1 downloaded HLS data, (2) HLS files are valid, "
+                    f"(3) AOI overlaps with available HLS tiles, (4) Year {year} has data."
+                )
+                if self.logger:
+                    self.logger.error(error_msg)
+                raise RuntimeError(error_msg)
 
             if vector_file.exists() and ref_crs is not None:
                 gdf = gpd.read_file(vector_file)

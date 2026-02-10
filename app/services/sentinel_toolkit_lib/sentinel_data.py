@@ -41,7 +41,7 @@ GPT_EXE = config["GPT_EXE"]
 assert Path(GPT_EXE).is_file(), "GPT installation is not valid"
 
 try:
-    import geostack  # noqa: F401
+    import geostack
     has_geostack = True
 except ImportError:
     print("geostack is not installed")
