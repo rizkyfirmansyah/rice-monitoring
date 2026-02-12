@@ -371,6 +371,24 @@ export default function PipelinePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isImageriesExpanded]);
 
+  const imageriesStats = useMemo(() => {
+    let files = 0;
+    let bytes = 0;
+    for (const entry of imageriesTree.values()) {
+      const items = Array.isArray(entry?.items) ? entry.items : [];
+      for (const it of items) {
+        if (!it?.is_dir) {
+          files += 1;
+          bytes += Number(it?.size_bytes) || 0;
+        }
+      }
+    }
+    const gb = bytes / (1024 * 1024 * 1024);
+    const mb = bytes / (1024 * 1024);
+    const sizeStr = gb >= 1 ? `${gb.toFixed(1)}GB` : `${Math.round(mb)}MB`;
+    return { files, bytes, sizeStr };
+  }, [imageriesTree]);
+
   return (
     <div id={getGroupId('Master Pipeline')} className="config-group pipeline-group">
       {showStep2Confirm && (
@@ -699,7 +717,14 @@ export default function PipelinePanel({
       </div>
 
       <div className="pipeline-outputs">
-        <div className="pipeline-subtitle">Imageries downloads</div>
+        <div className="pipeline-subtitle" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+          <span>Imageries downloads</span>
+          {(imageriesStats.files > 0 || imageriesStats.bytes > 0) && (
+            <span style={{ fontSize: '0.85rem', color: '#666', fontWeight: 500 }}>
+              {imageriesStats.files} files — {imageriesStats.sizeStr}
+            </span>
+          )}
+        </div>
         <div
           className="pipeline-output-path"
           onClick={() => setisImageriesExpanded(!isImageriesExpanded)}
@@ -822,6 +847,12 @@ export default function PipelinePanel({
   );
 }
 
+function formatSize(bytes) {
+  const gb = bytes / (1024 * 1024 * 1024);
+  const mb = bytes / (1024 * 1024);
+  return gb >= 1 ? `${gb.toFixed(1)}GB` : `${Math.round(mb)}MB`;
+}
+
 function ImageriesTreeNode({ item, level, expandedItems, tree, onToggle, onDelete }) {
   const isDir = !!item?.is_dir;
   const relPath = item?.path || '';
@@ -830,6 +861,20 @@ function ImageriesTreeNode({ item, level, expandedItems, tree, onToggle, onDelet
   const children = entry?.items;
   const isLoading = !!entry?.loading;
   const error = entry?.error;
+
+  const childStats = useMemo(() => {
+    if (!Array.isArray(children) || children.length === 0) return null;
+    let files = 0;
+    let bytes = 0;
+    for (const it of children) {
+      if (!it?.is_dir) {
+        files += 1;
+        bytes += Number(it?.size_bytes) || 0;
+      }
+    }
+    if (files === 0 && bytes === 0) return null;
+    return { files, bytes };
+  }, [children]);
 
   const indent = level * 16;
 
@@ -856,7 +901,12 @@ function ImageriesTreeNode({ item, level, expandedItems, tree, onToggle, onDelet
         </span>
 
         <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-          {!isDir && <span className="pipeline-output-size">{Math.round((item?.size_bytes || 0) / (1024 * 1024)).toLocaleString()} MB</span>}
+          {isDir && childStats && (
+            <span style={{ fontSize: '0.85rem', color: '#666' }}>
+              {childStats.files} files — {formatSize(childStats.bytes)}
+            </span>
+          )}
+          {!isDir && <span className="pipeline-output-size">{formatSize(item?.size_bytes || 0)}</span>}
           <button
             className="btn btn-secondary btn-mini pipeline-tree-delete-btn"
             onClick={(e) => {
