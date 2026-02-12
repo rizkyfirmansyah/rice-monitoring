@@ -22,8 +22,8 @@ Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title="Rice Monitoring Microservice",
-    description="A microservice for orchestrating Sentinel & Landsat data processing and rice paddy monitoring",
-    version="1.0.0"
+    description="A microservice to orchestrate Sentinel & Landsat data processing for rice paddy monitoring",
+    version="2.0.0"
 )
 
 app.add_middleware(

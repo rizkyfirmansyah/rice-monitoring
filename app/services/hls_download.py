@@ -1,8 +1,12 @@
 """
+Unified satellite data download service for rice monitoring.
 
 This module provides:
-- HLS/ECO downloads using NASA's earthaccess (via ~/.netrc)
-- Sentinel-1/2 downloads authenticated via ~/.netrc (mounted in Docker as /root/.netrc).
+- HLS/ECO: NASA earthaccess (urs.earthdata.nasa.gov) using ~/.netrc
+- Sentinel-1/2 primary: Earthdata URS + Copernicus catalogue (catalogue.copernicus.gov.au)
+  credentials via ~/.netrc (mounted in Docker as /root/.netrc)
+- Sentinel-1/2 fallback: When primary fails, tries Copernicus Data Space Ecosystem (CEDS)
+  via CDSE_CLIENT_ID and CDSE_CLIENT_SECRET from .env / config_store
 """
 
 from __future__ import annotations
@@ -362,6 +366,13 @@ class SentinelToolkitService:
                     if not local_zip.exists():
                         ok = fetch_file(full_path, str(local_zip))
                         if not ok:
+                            # Fallback: try Copernicus Data Space Ecosystem (CEDS) when primary fails
+                            if self.logger:
+                                self.logger.info(
+                                    f"[sentinel_toolkit_lib] Primary download failed, trying CDSE fallback for {local_name}"
+                                )
+                            ok = _fetch_sentinel_from_cdse(local_name, str(local_zip), logger=self.logger)
+                        if not ok:
                             summary["errors"].append(f"download_failed:{full_path}")
                             continue
                         summary["downloaded_zips"] += 1
@@ -419,6 +430,104 @@ class SentinelToolkitService:
             downloaded_entries=downloaded_entries,
             details=summary,
         )
+
+
+def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Optional[Any] = None) -> bool:
+    """
+    Fallback: download Sentinel product from Copernicus Data Space Ecosystem (CDSE)
+    when primary (Earthdata/URS + Copernicus catalogue) fails.
+
+    Requires CDSE_CLIENT_ID and CDSE_CLIENT_SECRET in .env or config_store.
+    """
+    import urllib.parse
+
+    client_id = config_store.get_str("CDSE_CLIENT_ID", "")
+    client_secret = config_store.get_str("CDSE_CLIENT_SECRET", "")
+    if not client_id or not client_secret:
+        return False
+
+    try:
+        import requests
+    except ImportError:
+        return False
+
+    # Normalize product name for CDSE search (CDSE uses .SAFE, NCI may use .zip)
+    search_names = [product_name]
+    if product_name.endswith(".zip"):
+        search_names.append(product_name[:-4] + ".SAFE")
+    elif product_name.endswith(".SAFE"):
+        search_names.append(product_name[:-5] + ".zip")
+
+    token_url = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
+    token_data = {
+        "grant_type": "client_credentials",
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }
+    token_resp = requests.post(token_url, data=token_data, timeout=30)
+    if token_resp.status_code != 200:
+        if logger:
+            logger.warning(f"CDSE token failed: {token_resp.status_code}")
+        return False
+
+    token = token_resp.json().get("access_token")
+    if not token:
+        return False
+
+    catalogue_base = "https://catalogue.dataspace.copernicus.eu/odata/v1"
+    headers = {"Authorization": f"Bearer {token}"}
+
+    product_id = None
+    for name in search_names:
+        filter_val = urllib.parse.quote(f"Name eq '{name}'", safe="")
+        url = f"{catalogue_base}/Products?$filter={filter_val}"
+        resp = requests.get(url, headers=headers, timeout=30)
+        if resp.status_code != 200:
+            continue
+        data = resp.json()
+        values = data.get("value") or []
+        if values:
+            product_id = values[0].get("Id")
+            break
+
+    if not product_id:
+        if logger:
+            logger.warning(f"CDSE product not found: {product_name}")
+        return False
+
+    # Download via $value
+    download_url = f"{catalogue_base}/Products('{product_id}')/$value"
+    resp = requests.get(download_url, headers=headers, stream=True, timeout=120)
+    if resp.status_code not in (200, 301, 302, 303, 307):
+        if logger:
+            logger.warning(f"CDSE download failed: {resp.status_code}")
+        return False
+
+    # Follow redirects
+    while resp.status_code in (301, 302, 303, 307):
+        redirect_url = resp.headers.get("Location")
+        if not redirect_url:
+            break
+        resp = requests.get(redirect_url, headers=headers, stream=True, timeout=120)
+
+    if resp.status_code != 200:
+        return False
+
+    Path(local_path).parent.mkdir(parents=True, exist_ok=True)
+    tmp = f"{local_path}.part.{uuid.uuid4().hex}"
+    try:
+        with open(tmp, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                if chunk:
+                    f.write(chunk)
+        os.replace(tmp, local_path)
+        return Path(local_path).exists() and Path(local_path).stat().st_size > 0
+    except Exception:
+        try:
+            Path(tmp).unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False
 
 
 def _parse_bbox(bounds: Any) -> Tuple[float, float, float, float]:

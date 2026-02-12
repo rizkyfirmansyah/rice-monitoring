@@ -94,6 +94,7 @@ services:
       - GEOSERVER_PASSWORD=${GEOSERVER_PASSWORD:-geoserver}
       - GEOSERVER_WORKSPACE=${GEOSERVER_WORKSPACE:-rice_monitoring}
       - GEOSERVER_STORE_NAME=${GEOSERVER_STORE_NAME:-inference_store}
+      - GEOSERVER_DATA_ROOT=${GEOSERVER_DATA_ROOT:-}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       # ESA SNAP (GPT) executable path (inside the container)
       - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
@@ -117,6 +118,9 @@ services:
       - GDAL_DATA=/opt/conda/envs/rice-monitoring/share/gdal
       - PROJ_NETWORK=OFF
       - GTIFF_SRS_SOURCE=EPSG
+      - GEOSERVER_DATA_ROOT=${GEOSERVER_DATA_ROOT:-}
+      - CDSE_CLIENT_ID=${CDSE_CLIENT_ID:-}
+      - CDSE_CLIENT_SECRET=${CDSE_CLIENT_SECRET:-}
       # Ensure HOME is set for .netrc location
       - HOME=/root
     volumes:
