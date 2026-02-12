@@ -554,7 +554,7 @@ def root():
     <head><title>Rice Pipeline Microservice API</title></head>
     <body>
         <h1>Rice Pipeline Microservice API</h1>
-        <p>Version: 1.0.0</p>
+        <p>Version: 2.0.0</p>
         <ul>
             <li><a href="/docs">API Documentation (Swagger)</a></li>
             <li><a href="/redoc">API Documentation (ReDoc)</a></li>
