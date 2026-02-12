@@ -118,7 +118,6 @@ services:
       - GDAL_DATA=/opt/conda/envs/rice-monitoring/share/gdal
       - PROJ_NETWORK=OFF
       - GTIFF_SRS_SOURCE=EPSG
-      - GEOSERVER_DATA_ROOT=${GEOSERVER_DATA_ROOT:-}
       - CDSE_CLIENT_ID=${CDSE_CLIENT_ID:-}
       - CDSE_CLIENT_SECRET=${CDSE_CLIENT_SECRET:-}
       # Ensure HOME is set for .netrc location
