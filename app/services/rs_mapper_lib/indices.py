@@ -7,6 +7,8 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 import rasterio
+import rasterio.warp
+from rasterio.enums import Resampling
 
 from .utils import normalize_workdir
 from .utils import sanitize_rasterio_profile_for_write
@@ -105,12 +107,35 @@ class IndicesService:
         with rasterio.open(a_path) as a, rasterio.open(b_path) as b:
             if int(a.width) <= 0 or int(a.height) <= 0:
                 raise RuntimeError(f"Invalid raster dimensions: {a_path} -> {a.width}x{a.height}")
+            if int(b.width) <= 0 or int(b.height) <= 0:
+                raise RuntimeError(f"Invalid raster dimensions: {b_path} -> {b.width}x{b.height}")
+
             A = a.read(1).astype("float32")
             B = b.read(1).astype("float32")
-            if mode == "ndvi":
-                idx = _safe_div(A - B, A + B)
-            else:
-                idx = _safe_div(A - B, A + B)
+
+            # When mosaic produces different extents per band (e.g. different tiles passed QA),
+            # reproject B to A's grid so arithmetic works
+            if A.shape != B.shape or a.crs != b.crs or a.transform != b.transform:
+                if self.logger:
+                    self.logger.debug(
+                        f"indices: aligning {b_path.name} ({B.shape}) to {a_path.name} ({A.shape}) for {mode}"
+                    )
+                B_dst = np.full(A.shape, np.nan, dtype="float32")
+                src_nodata = b.nodata if b.nodata is not None else np.nan
+                rasterio.warp.reproject(
+                    source=B,
+                    destination=B_dst,
+                    src_transform=b.transform,
+                    src_crs=b.crs,
+                    dst_transform=a.transform,
+                    dst_crs=a.crs,
+                    resampling=Resampling.nearest,
+                    src_nodata=src_nodata,
+                    dst_nodata=np.nan,
+                )
+                B = B_dst
+
+            idx = _safe_div(A - B, A + B)
             profile = a.profile.copy()
             profile.update(dtype="float32", count=1, compress=compress, nodata=np.nan)
             profile = sanitize_rasterio_profile_for_write(profile, context=f"indices {mode} {out.name}")
