@@ -265,7 +265,7 @@ def fetch_file(filepath: str, filename: str, **kwargs) -> bool:
 
         tmp = f"{filename}.part.{uuid.uuid4().hex}"
         with fsspec.open(filepath, "rb") as src, open(tmp, "wb") as dst:
-            shutil.copyfileobj(src, dst, length=1024 * 1024)
+            shutil.copyfileobj(src, dst, length=8 * 1024 * 1024)  # 8 MB chunks for better throughput
         os.replace(tmp, filename)
         return Path(filename).exists() and Path(filename).stat().st_size > 0
     except Exception as e:

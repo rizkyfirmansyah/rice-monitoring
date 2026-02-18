@@ -455,14 +455,14 @@ The system executes a **sequential master pipeline** with 4 main steps:
 | Collection | Primary | Fallback | Credentials |
 |------------|---------|----------|-------------|
 | HLS/ECO (HLSS30, HLSL30, ECO_L2T_STARS) | NASA Earthdata | — | `~/.netrc` → `urs.earthdata.nasa.gov` |
-| Sentinel-1/2 | Earthdata URS + Copernicus catalogue | Copernicus Data Space Ecosystem (CEDS) | Primary: `~/.netrc` (mounted as `/root/.netrc` in Docker). Fallback: `CDSE_CLIENT_ID`, `CDSE_CLIENT_SECRET` in `.env` |
+| Sentinel-1/2 | Earthdata URS + Copernicus catalogue | Copernicus Data Space Ecosystem (CDSE) | Primary: `~/.netrc` (mounted as `/root/.netrc` in Docker). Fallback: `CDSE_USERNAME`, `CDSE_PASSWORD` in `.env` |
 
-When S1/S2 primary download (via Earthdata/catalogue.copernicus.gov.au) fails, the service automatically retries from CEDS using OAuth credentials from `.env`.
+When S1/S2 primary download (via Earthdata/catalogue.copernicus.gov.au) fails, the service automatically retries from CDSE using account credentials from `.env`.
 
 **Setup:**
 - `.netrc` format (one line per machine): `machine <host> login <user> password <pass>`
 - Required entries: `urs.earthdata.nasa.gov`, `catalogue.copernicus.gov.au`
-- CEDS fallback: Create OAuth client at https://dataspace.copernicus.eu/ (User Settings → OAuth clients), add `CDSE_CLIENT_ID` and `CDSE_CLIENT_SECRET` to `.env`
+- CDSE fallback: Create account at https://dataspace.copernicus.eu/, add `CDSE_USERNAME` and `CDSE_PASSWORD` to `.env`
 
 ### Step 2: RS Preprocessing
 - **Mosaic**: Combines HLS tiles by sensor (S30/L30)
@@ -566,7 +566,7 @@ Key categories for initial setup:
 - **API**: `API_HOST`, `API_PORT`, `API_RELOAD`
 - **Redis**: `REDIS_*`
 - **Pipeline Scheduling**: `MASTER_PIPELINE_CRON_*`
-- **Data Access**: `CDSE_CLIENT_ID`, `CDSE_CLIENT_SECRET` (S1/S2 fallback via Copernicus Data Space Ecosystem)
+- **Data Access**: `CDSE_USERNAME`, `CDSE_PASSWORD` (S1/S2 fallback via Copernicus Data Space Ecosystem)
 
 ### Runtime Configuration (config_vars database table)
 These can be edited via the web UI and take effect immediately:

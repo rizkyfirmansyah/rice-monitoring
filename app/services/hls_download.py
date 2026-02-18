@@ -5,8 +5,8 @@ This module provides:
 - HLS/ECO: NASA earthaccess (urs.earthdata.nasa.gov) using ~/.netrc
 - Sentinel-1/2 primary: Earthdata URS + Copernicus catalogue (catalogue.copernicus.gov.au)
   credentials via ~/.netrc (mounted in Docker as /root/.netrc)
-- Sentinel-1/2 fallback: When primary fails, tries Copernicus Data Space Ecosystem (CEDS)
-  via CDSE_CLIENT_ID and CDSE_CLIENT_SECRET from .env / config_store
+- Sentinel-1/2 fallback: When primary fails, tries Copernicus Data Space Ecosystem (CDSE)
+  via CDSE_USERNAME and CDSE_PASSWORD from .env / config_store (password grant, cdse-public)
 """
 
 from __future__ import annotations
@@ -315,6 +315,58 @@ class SentinelToolkitService:
                 if rc is None or len(rc) == 0:
                     continue
 
+                # S2: batch-download products in parallel before the per-row loop
+                if col == "s2" and option_norm != "metadata":
+                    download_tasks: List[Tuple[str, Path, str, str]] = []
+                    for _, row in rc.iterrows():
+                        filename = str(row.get("filename") or "")
+                        full_path = str(row.get("fullPath") or "")
+                        direction = str(row.get("direction") or "").strip()
+                        local_name = Path(filename).name if filename else Path(full_path).name
+                        if not local_name:
+                            continue
+                        local_zip = year_dir / local_name
+                        local_tif = year_dir / (Path(local_name).stem + ".tif")
+                        collection_uc = col.upper()
+                        final_name = local_zip.name
+                        final_path = local_zip
+                        existing_path = _db_get_existing(collection_uc, final_name)
+                        if existing_path and Path(existing_path).exists():
+                            continue
+                        if final_path.exists() and final_path.stat().st_size > 0:
+                            continue
+                        if local_tif.exists():
+                            continue
+                        if not local_zip.exists():
+                            download_tasks.append((full_path, local_zip, local_name, direction))
+
+                    if download_tasks:
+                        n_workers = min(
+                            len(download_tasks),
+                            max(1, config_store.get_int("S2_DOWNLOAD_WORKERS", 4)),
+                        )
+
+                        def _download_one(task: Tuple[str, Path, str, str]) -> Tuple[bool, str, Path, str, str]:
+                            fp, lz, ln, dr = task
+                            ok = fetch_file(fp, str(lz))
+                            if not ok:
+                                ok = _fetch_sentinel_from_cdse(ln, str(lz), logger=self.logger)
+                            return (ok, fp, lz, ln, dr)
+
+                        with ThreadPoolExecutor(max_workers=n_workers) as executor:
+                            results = list(executor.map(_download_one, download_tasks))
+                        for ok, full_path, local_zip, local_name, direction in results:
+                            if ok:
+                                summary["downloaded_zips"] += 1
+                                downloaded_entries.append({"path": str(local_zip), "direction": direction})
+                                downloaded_entry_paths.add(str(local_zip))
+                                if self.logger:
+                                    self.logger.info(
+                                        f"[sentinel_toolkit_lib] Downloaded {local_name}"
+                                    )
+                            else:
+                                summary["errors"].append(f"download_failed:{full_path}")
+
                 for _, row in rc.iterrows():
                     filename = str(row.get("filename") or "")
                     full_path = str(row.get("fullPath") or "")
@@ -347,7 +399,8 @@ class SentinelToolkitService:
                     # If file exists on disk but DB doesn't know, register and skip.
                     if final_path.exists() and final_path.stat().st_size > 0:
                         _db_upsert(collection_uc, final_name, final_path, extra={"source": "sentinel_toolkit_lib"})
-                        summary["skipped_existing"] += 1
+                        if str(final_path) not in downloaded_entry_paths:
+                            summary["skipped_existing"] += 1
                         produced_files.append(str(final_path))
                         continue
 
@@ -437,18 +490,36 @@ def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Option
     Fallback: download Sentinel product from Copernicus Data Space Ecosystem (CDSE)
     when primary (Earthdata/URS + Copernicus catalogue) fails.
 
-    Requires CDSE_CLIENT_ID and CDSE_CLIENT_SECRET in .env or config_store.
+    Auth: CDSE_USERNAME + CDSE_PASSWORD (password grant with cdse-public).
+    Client credentials (CDSE_CLIENT_ID/SECRET) do not work for CDSE OData download.
     """
     import urllib.parse
-
-    client_id = config_store.get_str("CDSE_CLIENT_ID", "")
-    client_secret = config_store.get_str("CDSE_CLIENT_SECRET", "")
-    if not client_id or not client_secret:
-        return False
 
     try:
         import requests
     except ImportError:
+        return False
+
+    token_url = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
+    username = config_store.get_str("CDSE_USERNAME", "")
+    password = config_store.get_str("CDSE_PASSWORD", "")
+
+    token = None
+    if username and password:
+        token_data = {
+            "client_id": "cdse-public",
+            "grant_type": "password",
+            "username": username,
+            "password": password,
+        }
+        token_resp = requests.post(token_url, data=token_data, timeout=30)
+        if token_resp.status_code == 200:
+            token = token_resp.json().get("access_token")
+        elif logger:
+            logger.warning(f"CDSE token (password grant) failed: {token_resp.status_code}")
+    if not token:
+        if logger:
+            logger.warning("CDSE: set CDSE_USERNAME and CDSE_PASSWORD for Sentinel download fallback")
         return False
 
     # Normalize product name for CDSE search (CDSE uses .SAFE, NCI may use .zip)
@@ -457,22 +528,6 @@ def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Option
         search_names.append(product_name[:-4] + ".SAFE")
     elif product_name.endswith(".SAFE"):
         search_names.append(product_name[:-5] + ".zip")
-
-    token_url = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
-    token_data = {
-        "grant_type": "client_credentials",
-        "client_id": client_id,
-        "client_secret": client_secret,
-    }
-    token_resp = requests.post(token_url, data=token_data, timeout=30)
-    if token_resp.status_code != 200:
-        if logger:
-            logger.warning(f"CDSE token failed: {token_resp.status_code}")
-        return False
-
-    token = token_resp.json().get("access_token")
-    if not token:
-        return False
 
     catalogue_base = "https://catalogue.dataspace.copernicus.eu/odata/v1"
     headers = {"Authorization": f"Bearer {token}"}
@@ -495,10 +550,20 @@ def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Option
             logger.warning(f"CDSE product not found: {product_name}")
         return False
 
-    # Download via $value
-    download_url = f"{catalogue_base}/Products('{product_id}')/$value"
-    resp = requests.get(download_url, headers=headers, stream=True, timeout=120)
-    if resp.status_code not in (200, 301, 302, 303, 307):
+    # Download via $value. Try endpoints in order (avoid zipper - returns DAT-ZIP-609).
+    download_bases = [
+        "https://download.dataspace.copernicus.eu/odata/v1",
+        "https://catalogue.dataspace.copernicus.eu/odata/v1",
+    ]
+    resp = None
+    for base in download_bases:
+        download_url = f"{base}/Products({product_id})/$value"
+        resp = requests.get(download_url, headers=headers, stream=True, timeout=120)
+        if resp.status_code in (200, 301, 302, 303, 307):
+            break
+        if logger and resp.status_code == 401:
+            logger.debug(f"CDSE {base.split('//')[1].split('/')[0]} returned 401, trying next")
+    if resp is None or resp.status_code not in (200, 301, 302, 303, 307):
         if logger:
             logger.warning(f"CDSE download failed: {resp.status_code}")
         return False
@@ -517,7 +582,7 @@ def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Option
     tmp = f"{local_path}.part.{uuid.uuid4().hex}"
     try:
         with open(tmp, "wb") as f:
-            for chunk in resp.iter_content(chunk_size=1024 * 1024):
+            for chunk in resp.iter_content(chunk_size=8 * 1024 * 1024):
                 if chunk:
                     f.write(chunk)
         os.replace(tmp, local_path)
