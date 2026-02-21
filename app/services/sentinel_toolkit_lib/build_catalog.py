@@ -32,6 +32,8 @@ from shapely.geometry import Polygon, box
 from siphon.catalog import CatalogRef, TDSCatalog
 from xsdata.formats.dataclass.parsers import XmlParser
 
+from app.services import config_store
+
 from .common import (
     check_intersection,
     delete_file,
@@ -317,6 +319,11 @@ def get_data_collection(
 ) -> gpd.GeoDataFrame:
     prefix = config["DATA_SOURCE"]["remote"]
     if not get_server_status(prefix):
+        if not config_store.get_bool("SSH_SERVER_CONN", True):
+            raise RuntimeError(
+                "Remote Thredds server is unreachable and SSH fallback is disabled (SSH_SERVER_CONN=False). "
+                "Set SSH_SERVER_CONN=True to allow SSH connection to NCI, or ensure the remote server is reachable."
+            )
         prefix = config["DATA_SOURCE"]["local"]
         ssh_server = config["DATA_SOURCE"]["ssh_server"]
         ssh_client = get_ssh_client(ssh_server, **kwargs)
