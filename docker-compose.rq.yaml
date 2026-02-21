@@ -81,6 +81,7 @@ services:
       - GTIFF_SRS_SOURCE=EPSG
       # Ensure HOME is set for .netrc location
       - HOME=/root
+      - SSH_SERVER_CONN=${SSH_SERVER_CONN:-0}
     command: ["python", "worker.py", "--queue", "default"]
     volumes:
       - ./app:/app/app
@@ -127,6 +128,7 @@ services:
       - GTIFF_SRS_SOURCE=EPSG
       # Ensure HOME is set for .netrc location
       - HOME=/root
+      - SSH_SERVER_CONN=${SSH_SERVER_CONN:-0}
     command: ["python", "worker.py", "--queue", "sentinel_download"]
     volumes:
       - ./app:/app/app

@@ -319,7 +319,9 @@ def get_data_collection(
 ) -> gpd.GeoDataFrame:
     prefix = config["DATA_SOURCE"]["remote"]
     if not get_server_status(prefix):
-        if not config_store.get_bool("SSH_SERVER_CONN", True):
+        # Env SSH_SERVER_CONN overrides config; config default is True for backward compatibility
+        default_ssh_conn = config.get("DATA_SOURCE", {}).get("ssh_server_conn", True)
+        if not config_store.get_bool("SSH_SERVER_CONN", default_ssh_conn):
             raise RuntimeError(
                 "Remote Thredds server is unreachable and SSH fallback is disabled (SSH_SERVER_CONN=False). "
                 "Set SSH_SERVER_CONN=True to allow SSH connection to NCI, or ensure the remote server is reachable."
