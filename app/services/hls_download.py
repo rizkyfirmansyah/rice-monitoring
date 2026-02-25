@@ -550,22 +550,32 @@ def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Option
             logger.warning(f"CDSE product not found: {product_name}")
         return False
 
-    # Download via $value. Try endpoints in order (avoid zipper - returns DAT-ZIP-609).
+    # Download via $value. Try endpoints in order. download.* may be unreachable (DNS) in some networks;
+    # catalogue.* is used for search so it's usually available.
     download_bases = [
         "https://download.dataspace.copernicus.eu/odata/v1",
         "https://catalogue.dataspace.copernicus.eu/odata/v1",
     ]
     resp = None
+    last_err_msg = None
     for base in download_bases:
         download_url = f"{base}/Products({product_id})/$value"
-        resp = requests.get(download_url, headers=headers, stream=True, timeout=120)
+        host = base.split("//")[1].split("/")[0]
+        try:
+            resp = requests.get(download_url, headers=headers, stream=True, timeout=120)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            last_err_msg = str(e)
+            if logger:
+                logger.debug(f"CDSE {host} unreachable ({type(e).__name__}), trying next")
+            continue
         if resp.status_code in (200, 301, 302, 303, 307):
             break
         if logger and resp.status_code == 401:
-            logger.debug(f"CDSE {base.split('//')[1].split('/')[0]} returned 401, trying next")
+            logger.debug(f"CDSE {host} returned 401, trying next")
+        last_err_msg = f"HTTP {resp.status_code}"
     if resp is None or resp.status_code not in (200, 301, 302, 303, 307):
         if logger:
-            logger.warning(f"CDSE download failed: {resp.status_code}")
+            logger.warning(f"CDSE download failed: {last_err_msg or 'no response'}")
         return False
 
     # Follow redirects
