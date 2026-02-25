@@ -319,13 +319,14 @@ def get_data_collection(
 ) -> gpd.GeoDataFrame:
     prefix = config["DATA_SOURCE"]["remote"]
     if not get_server_status(prefix):
-        # Env SSH_SERVER_CONN overrides config; config default is True for backward compatibility
-        default_ssh_conn = config.get("DATA_SOURCE", {}).get("ssh_server_conn", True)
+        # Env SSH_SERVER_CONN overrides config; default False = skip SSH fallback when Thredds unreachable
+        default_ssh_conn = config.get("DATA_SOURCE", {}).get("ssh_server_conn", False)
         if not config_store.get_bool("SSH_SERVER_CONN", default_ssh_conn):
-            raise RuntimeError(
+            logger.info(
                 "Remote Thredds server is unreachable and SSH fallback is disabled (SSH_SERVER_CONN=False). "
-                "Set SSH_SERVER_CONN=True to allow SSH connection to NCI, or ensure the remote server is reachable."
+                "Skipping this source. Set SSH_SERVER_CONN=True to allow SSH connection to NCI."
             )
+            return None
         prefix = config["DATA_SOURCE"]["local"]
         ssh_server = config["DATA_SOURCE"]["ssh_server"]
         ssh_client = get_ssh_client(ssh_server, **kwargs)
