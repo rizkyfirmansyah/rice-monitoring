@@ -5,8 +5,9 @@ This module provides:
 - HLS/ECO: NASA earthaccess (urs.earthdata.nasa.gov) using ~/.netrc
 - Sentinel-1/2 primary: Earthdata URS + Copernicus catalogue (catalogue.copernicus.gov.au)
   credentials via ~/.netrc (mounted in Docker as /root/.netrc)
-- Sentinel-1/2 fallback: When primary fails, tries Copernicus Data Space Ecosystem (CDSE)
-  via CDSE_USERNAME and CDSE_PASSWORD from .env / config_store (password grant, cdse-public)
+- Sentinel-1/2 fallback: When Thredds returns None, tries SARA (catalogue.copernicus.gov.au)
+  via ~/.netrc; downloads then use CDSE when fetch_file fails (SARA fullPath is product name).
+  CDSE_USERNAME and CDSE_PASSWORD from .env / config_store (password grant, cdse-public).
 """
 
 from __future__ import annotations
@@ -127,7 +128,7 @@ class SentinelToolkitService:
         out_base.mkdir(parents=True, exist_ok=True)
 
         # Import vendored toolkit modules (no tests, no subprocess)
-        from app.services.sentinel_toolkit_lib.build_catalog import get_data_collection
+        from app.services.sentinel_toolkit_lib.build_catalog import get_data_collection, get_SARA_collection
         from app.services.sentinel_toolkit_lib.common import convert_to_COG, fetch_file
         from app.services.sentinel_toolkit_lib.pre_processing import process_with_snap
         from app.services.sentinel_toolkit_lib.validate_cloud_optimized_geotiff import validate
@@ -302,6 +303,26 @@ class SentinelToolkitService:
                     bbox=bounds,
                     search_method=self.search_method,
                 )
+                # Fallback: SARA (catalogue.copernicus.gov.au) when Thredds returns None
+                if rc is None:
+                    try:
+                        rc = get_SARA_collection(
+                            collection=col,
+                            yyyy=int(year),
+                            mm=int(month),
+                            bbox=bounds,
+                            search_method=self.search_method,
+                            outdir=str(year_dir),
+                            fetch=False,
+                        )
+                        if rc is not None and len(rc) > 0 and self.logger:
+                            self.logger.info(
+                                f"[sentinel_toolkit_lib] {col}: using SARA catalog for {year}-{month} ({len(rc)} products)"
+                            )
+                    except Exception as e:
+                        if self.logger:
+                            self.logger.debug(f"SARA fallback skipped: {e}")
+                        rc = None
                 if rc is None:
                     continue
 

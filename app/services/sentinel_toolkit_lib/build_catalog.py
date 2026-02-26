@@ -248,15 +248,16 @@ def get_SARA_collection(
     logger.info(f"Downloading {len(gdf)} files")
 
     # get list of files that needs to be fetched
+    outdir = kwargs.get("outdir") or gettempdir()
     fileList = []
     query_controls = query_controls_builder(orders=("ContentLength",), skip=0, limit=30)
     products = source.request_products(query, query_controls)
     for product in products:
         zipFileName = product.get("Name")
-        fileList.append(os.path.join(kwargs.get("outdir"), zipFileName))
+        fileList.append(os.path.join(outdir, zipFileName))
 
+    availableCount = 0
     if kwargs.get("fetch"):
-        availableCount = 0
         count = 0
         while availableCount < len(fileList) and count < 5:
             if count > 0:
@@ -265,7 +266,7 @@ def get_SARA_collection(
             # fetch files
             # Prepare download manager
             dm = Download(
-                output_folder=kwargs.get("outdir"), verify=True, quiet=True, threads=2
+                output_folder=outdir, verify=True, quiet=True, threads=2
             )
 
             query_controls = query_controls_builder(
@@ -277,9 +278,9 @@ def get_SARA_collection(
                 tiffFileName = zipFileName.replace(".zip", ".tif")
 
                 if not os.path.exists(
-                    os.path.join(kwargs.get("outdir"), zipFileName)
+                    os.path.join(outdir, zipFileName)
                 ) and not os.path.exists(
-                    os.path.join(kwargs.get("outdir"), tiffFileName)
+                    os.path.join(outdir, tiffFileName)
                 ):
                     drb_product = source.drb_request_products(f'Id eq {product["Id"]}')[
                         0
