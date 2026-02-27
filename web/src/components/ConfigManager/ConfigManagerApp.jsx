@@ -523,7 +523,7 @@ const ConfigManagerApp = () => {
               index: pipelineRequest.index || 'NDVI',
               sensor: pipelineRequest.sensor || 'sentinel30',
               search_method: 'intersect',
-              overlap: 25.0,
+              overlap: 10.0,
               option: pipelineRequest.sentinel_option || 'fetch',
               time_bounds: pipelineRequest.time_bounds || null,
             },

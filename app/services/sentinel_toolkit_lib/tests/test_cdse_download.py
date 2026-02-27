@@ -1,13 +1,16 @@
 """
 Troubleshooting test for CDSE (Copernicus Data Space Ecosystem) Sentinel download.
 
-Run from project root with CDSE credentials (username/password required; client_credentials
-does not work for CDSE OData download):
+Two download methods:
+  1. OData (catalogue.dataspace.copernicus.eu): CDSE_USERNAME + CDSE_PASSWORD
+  2. openEO (openeo.dataspace.copernicus.eu):   CDSE_CLIENT_ID + CDSE_CLIENT_SECRET
 
+Run from project root:
   CDSE_USERNAME=... CDSE_PASSWORD=... python app/services/sentinel_toolkit_lib/tests/test_cdse_download.py
+  CDSE_CLIENT_ID=... CDSE_CLIENT_SECRET=... python app/services/sentinel_toolkit_lib/tests/test_cdse_download.py
 
   # Or via pytest:
-  CDSE_USERNAME=... CDSE_PASSWORD=... python -m pytest app/services/sentinel_toolkit_lib/tests/test_cdse_download.py -v -s
+  python -m pytest app/services/sentinel_toolkit_lib/tests/test_cdse_download.py -v -s
 
 Override product: CDSE_TEST_PRODUCT=S2A_MSIL2A_...zip
 """
@@ -27,11 +30,8 @@ DEFAULT_PRODUCT = "S2C_MSIL2A_20250203T022941_N0511_R046_T49LHL_20250203T055301.
 
 TOKEN_URL = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
 CATALOGUE_BASE = "https://catalogue.dataspace.copernicus.eu/odata/v1"
-# Download endpoints to try (in order). Avoid zipper - returns DAT-ZIP-609 "Token audience not allowed".
-# New service (Apr 2025): https://dataspace.copernicus.eu/news/2025-4-15-new-version-download-service...
 DOWNLOAD_BASES = [
-    "https://download.dataspace.copernicus.eu/odata/v1",  # New 2025 download service
-    "https://catalogue.dataspace.copernicus.eu/odata/v1",  # Catalogue OData $value
+    "https://catalogue.dataspace.copernicus.eu/odata/v1",
 ]
 
 
@@ -197,6 +197,29 @@ def test_cdse_search_and_download():
             f"CDSE may require different auth. Run diagnostics: python -m app.services.sentinel_toolkit_lib.tests.test_cdse_download"
         )
     pytest.fail(f"All CDSE download endpoints failed: {last_detail}")
+
+
+def test_openeo_connection():
+    """Pytest: openEO connection + OIDC client credentials auth."""
+    client_id = os.environ.get("CDSE_CLIENT_ID", "")
+    client_secret = os.environ.get("CDSE_CLIENT_SECRET", "")
+    if not client_id or not client_secret:
+        import pytest
+        pytest.skip("Set CDSE_CLIENT_ID and CDSE_CLIENT_SECRET for openEO test")
+    try:
+        import openeo
+    except ImportError:
+        import pytest
+        pytest.skip("openeo package not installed")
+
+    connection = openeo.connect("openeo.dataspace.copernicus.eu")
+    connection.authenticate_oidc_client_credentials(
+        client_id=client_id,
+        client_secret=client_secret,
+    )
+    collections = connection.list_collection_ids()
+    assert "SENTINEL1_GRD" in collections, f"SENTINEL1_GRD not in openEO collections: {collections[:10]}"
+    assert "SENTINEL2_L2A" in collections, f"SENTINEL2_L2A not in openEO collections"
 
 
 if __name__ == "__main__":

@@ -120,6 +120,8 @@ services:
       - GTIFF_SRS_SOURCE=EPSG
       - CDSE_USERNAME=${CDSE_USERNAME:-}
       - CDSE_PASSWORD=${CDSE_PASSWORD:-}
+      - CDSE_CLIENT_ID=${CDSE_CLIENT_ID:-}
+      - CDSE_CLIENT_SECRET=${CDSE_CLIENT_SECRET:-}
       # Ensure HOME is set for .netrc location
       - HOME=/root
       - S2_DOWNLOAD_WORKERS=${S2_DOWNLOAD_WORKERS:-4}

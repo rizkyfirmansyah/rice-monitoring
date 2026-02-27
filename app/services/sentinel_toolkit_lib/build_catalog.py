@@ -128,7 +128,7 @@ def prune_s1files_with_footprint(footprints, bounds) -> Tuple[List[int], List[fl
 def get_SARA_collection(
     collection: str = "s1",
     yyyy: int = 2025,
-    mm: int = 7,
+    mm: int = 1,
     bbox: List[Tuple[float, float]] = None,
     search_method: str = "dist",
     **kwargs,

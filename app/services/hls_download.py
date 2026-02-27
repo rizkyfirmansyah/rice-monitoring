@@ -7,7 +7,8 @@ This module provides:
   credentials via ~/.netrc (mounted in Docker as /root/.netrc)
 - Sentinel-1/2 fallback: When Thredds returns None, tries SARA (catalogue.copernicus.gov.au)
   via ~/.netrc; downloads then use CDSE when fetch_file fails (SARA fullPath is product name).
-  CDSE_USERNAME and CDSE_PASSWORD from .env / config_store (password grant, cdse-public).
+  CDSE OData: CDSE_USERNAME + CDSE_PASSWORD (password grant, cdse-public).
+  CDSE openEO: CDSE_CLIENT_ID + CDSE_CLIENT_SECRET (OIDC client credentials via openeo package).
 """
 
 from __future__ import annotations
@@ -87,7 +88,7 @@ class SentinelToolkitService:
         *,
         outdir_base: str = "/app/data/sentinel_downloads",
         search_method: str = "intersect",
-        overlap: float = 25.0,
+        overlap: float = 10.0,
         logger: Optional[Any] = None,
     ):
         self.outdir_base = str(outdir_base)
@@ -324,17 +325,32 @@ class SentinelToolkitService:
                             self.logger.debug(f"SARA fallback skipped: {e}")
                         rc = None
                 if rc is None:
+                    if self.logger:
+                        self.logger.info(
+                            f"[sentinel_toolkit_lib] {col}: no catalog for {year}-{month} "
+                            "(Thredds down/SSH disabled; SARA needs ~/.netrc for catalogue.copernicus.gov.au)"
+                        )
                     continue
 
                 # Apply overlap threshold if present
+                n_before_overlap = len(rc) if rc is not None else 0
                 try:
-                    if "overlap" in rc.columns:
+                    if "overlap" in rc.columns and rc is not None:
                         rc = rc[rc["overlap"] >= float(self.overlap)].reset_index(drop=True)
+                        if self.logger and n_before_overlap > 0 and len(rc) == 0:
+                            self.logger.info(
+                                f"[sentinel_toolkit_lib] {col}: overlap filter ({self.overlap}%) removed all {n_before_overlap} products for {year}-{month}. Try lowering OVERLAP."
+                            )
                 except Exception:
                     pass
 
                 if rc is None or len(rc) == 0:
                     continue
+
+                if self.logger:
+                    self.logger.info(
+                        f"[sentinel_toolkit_lib] {col}: {year}-{month} found {len(rc)} products"
+                    )
 
                 # S2: batch-download products in parallel before the per-row loop
                 if col == "s2" and option_norm != "metadata":
@@ -437,10 +453,9 @@ class SentinelToolkitService:
                         continue
 
                     # Download if needed
-                    if not local_zip.exists():
+                    if not local_zip.exists() and not local_tif.exists():
                         ok = fetch_file(full_path, str(local_zip))
                         if not ok:
-                            # Fallback: try Copernicus Data Space Ecosystem (CEDS) when primary fails
                             if self.logger:
                                 self.logger.info(
                                     f"[sentinel_toolkit_lib] Primary download failed, trying CDSE fallback for {local_name}"
@@ -452,7 +467,14 @@ class SentinelToolkitService:
                         summary["downloaded_zips"] += 1
                         downloaded_entries.append({"path": str(local_zip), "direction": direction})
                         downloaded_entry_paths.add(str(local_zip))
-                    # Hard guard: never call SNAP unless the zip is truly present.
+
+                    # openEO fallback produces .tif directly (already processed); skip SNAP
+                    if local_tif.exists() and local_tif.stat().st_size > 0 and not local_zip.exists():
+                        summary["processed_tifs"] += 1
+                        _db_upsert(collection_uc, local_tif.name, local_tif, extra={"source": "openeo"})
+                        produced_files.append(str(local_tif))
+                        continue
+
                     if not local_zip.exists() or local_zip.stat().st_size == 0:
                         summary["errors"].append(f"missing_zip_after_download:{local_zip}")
                         continue
@@ -464,9 +486,6 @@ class SentinelToolkitService:
                         produced_files.append(str(local_zip))
                         continue
 
-                    # S2 SAFE products are not compatible with the Sentinel-1 SNAP workflow used here.
-                    # For Step 1, we treat S2 as "download-only" artifacts (zip files) and let downstream
-                    # processing decide how to handle them.
                     if col == "s2":
                         summary["skipped_processing"] += 1
                         _db_upsert(collection_uc, local_zip.name, local_zip, extra={"source": "sentinel_toolkit_lib"})
@@ -481,7 +500,6 @@ class SentinelToolkitService:
                             continue
                         summary["processed_tifs"] += 1
 
-                        # Remove the zip after successful processing (keeps disk usage down)
                         try:
                             local_zip.unlink(missing_ok=True)
                         except Exception:
@@ -490,7 +508,6 @@ class SentinelToolkitService:
                         _db_upsert(collection_uc, local_tif.name, local_tif, extra={"source": "sentinel_toolkit_lib"})
                         produced_files.append(str(local_tif))
                     else:
-                        # Non-zip file: treat as final artifact
                         _db_upsert(collection_uc, local_zip.name, local_zip, extra={"source": "sentinel_toolkit_lib"})
                         produced_files.append(str(local_zip))
 
@@ -511,9 +528,20 @@ def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Option
     Fallback: download Sentinel product from Copernicus Data Space Ecosystem (CDSE)
     when primary (Earthdata/URS + Copernicus catalogue) fails.
 
-    Auth: CDSE_USERNAME + CDSE_PASSWORD (password grant with cdse-public).
-    Client credentials (CDSE_CLIENT_ID/SECRET) do not work for CDSE OData download.
+    Two strategies tried in order:
+    1. OData catalogue search + download via catalogue.dataspace.copernicus.eu
+       Auth: CDSE_USERNAME + CDSE_PASSWORD (password grant, cdse-public)
+    2. openEO batch download via openeo.dataspace.copernicus.eu
+       Auth: CDSE_CLIENT_ID + CDSE_CLIENT_SECRET (OIDC client credentials)
     """
+    ok = _fetch_sentinel_from_cdse_odata(product_name, local_path, logger=logger)
+    if ok:
+        return True
+    return _fetch_sentinel_from_cdse_openeo(product_name, local_path, logger=logger)
+
+
+def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: Optional[Any] = None) -> bool:
+    """Download via CDSE OData catalogue endpoint (catalogue.dataspace.copernicus.eu)."""
     import urllib.parse
 
     try:
@@ -533,17 +561,17 @@ def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Option
             "username": username,
             "password": password,
         }
-        token_resp = requests.post(token_url, data=token_data, timeout=30)
-        if token_resp.status_code == 200:
-            token = token_resp.json().get("access_token")
-        elif logger:
-            logger.warning(f"CDSE token (password grant) failed: {token_resp.status_code}")
+        try:
+            token_resp = requests.post(token_url, data=token_data, timeout=30)
+            if token_resp.status_code == 200:
+                token = token_resp.json().get("access_token")
+            elif logger:
+                logger.warning(f"CDSE OData token failed: {token_resp.status_code}")
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            pass
     if not token:
-        if logger:
-            logger.warning("CDSE: set CDSE_USERNAME and CDSE_PASSWORD for Sentinel download fallback")
         return False
 
-    # Normalize product name for CDSE search (CDSE uses .SAFE, NCI may use .zip)
     search_names = [product_name]
     if product_name.endswith(".zip"):
         search_names.append(product_name[:-4] + ".SAFE")
@@ -557,7 +585,10 @@ def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Option
     for name in search_names:
         filter_val = urllib.parse.quote(f"Name eq '{name}'", safe="")
         url = f"{catalogue_base}/Products?$filter={filter_val}"
-        resp = requests.get(url, headers=headers, timeout=30)
+        try:
+            resp = requests.get(url, headers=headers, timeout=30)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            continue
         if resp.status_code != 200:
             continue
         data = resp.json()
@@ -568,38 +599,22 @@ def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Option
 
     if not product_id:
         if logger:
-            logger.warning(f"CDSE product not found: {product_name}")
+            logger.debug(f"CDSE OData: product not found: {product_name}")
         return False
 
-    # Download via $value. Try endpoints in order. download.* may be unreachable (DNS) in some networks;
-    # catalogue.* is used for search so it's usually available.
-    download_bases = [
-        "https://download.dataspace.copernicus.eu/odata/v1",
-        "https://catalogue.dataspace.copernicus.eu/odata/v1",
-    ]
-    resp = None
-    last_err_msg = None
-    for base in download_bases:
-        download_url = f"{base}/Products({product_id})/$value"
-        host = base.split("//")[1].split("/")[0]
-        try:
-            resp = requests.get(download_url, headers=headers, stream=True, timeout=120)
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
-            last_err_msg = str(e)
-            if logger:
-                logger.debug(f"CDSE {host} unreachable ({type(e).__name__}), trying next")
-            continue
-        if resp.status_code in (200, 301, 302, 303, 307):
-            break
-        if logger and resp.status_code == 401:
-            logger.debug(f"CDSE {host} returned 401, trying next")
-        last_err_msg = f"HTTP {resp.status_code}"
-    if resp is None or resp.status_code not in (200, 301, 302, 303, 307):
+    download_url = f"{catalogue_base}/Products({product_id})/$value"
+    try:
+        resp = requests.get(download_url, headers=headers, stream=True, timeout=120)
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
         if logger:
-            logger.warning(f"CDSE download failed: {last_err_msg or 'no response'}")
+            logger.debug(f"CDSE OData download failed: {e}")
         return False
 
-    # Follow redirects
+    if resp.status_code not in (200, 301, 302, 303, 307):
+        if logger:
+            logger.debug(f"CDSE OData download HTTP {resp.status_code}")
+        return False
+
     while resp.status_code in (301, 302, 303, 307):
         redirect_url = resp.headers.get("Location")
         if not redirect_url:
@@ -624,6 +639,168 @@ def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Option
         except Exception:
             pass
         return False
+
+
+def _fetch_sentinel_from_cdse_openeo(product_name: str, local_path: str, logger: Optional[Any] = None) -> bool:
+    """
+    Download a Sentinel product via openEO (openeo.dataspace.copernicus.eu).
+
+    Parses the product name to extract date, then searches the CDSE OData catalogue
+    for the product's spatial footprint. Downloads the matching datacube as a zip/netCDF
+    via an openEO batch job.
+
+    Auth: CDSE_CLIENT_ID + CDSE_CLIENT_SECRET (OIDC client credentials).
+    Ref: https://documentation.dataspace.copernicus.eu/APIs/openEO/Python_Client/Python.html
+    Ref: https://open-eo.github.io/openeo-python-client/auth.html#authenticate-oidc-client-credentials
+    """
+    try:
+        import openeo
+    except ImportError:
+        if logger:
+            logger.debug("openEO package not installed, skipping openEO download")
+        return False
+
+    client_id = config_store.get_str("CDSE_CLIENT_ID", "")
+    client_secret = config_store.get_str("CDSE_CLIENT_SECRET", "")
+    if not client_id or not client_secret:
+        if logger:
+            logger.debug("CDSE_CLIENT_ID / CDSE_CLIENT_SECRET not set, skipping openEO download")
+        return False
+
+    # Parse product name to get collection and date
+    pname = Path(product_name).stem
+    is_s1 = pname.startswith("S1")
+    is_s2 = pname.startswith("S2")
+    if not is_s1 and not is_s2:
+        return False
+
+    import re
+    date_match = re.search(r"(\d{4})(\d{2})(\d{2})T(\d{6})", pname)
+    if not date_match:
+        if logger:
+            logger.debug(f"openEO: cannot parse date from {product_name}")
+        return False
+
+    year, month, day = date_match.group(1), date_match.group(2), date_match.group(3)
+    product_date = f"{year}-{month}-{day}"
+
+    # Get product footprint from CDSE catalogue (unauthenticated search works)
+    bbox = _openeo_get_product_bbox(product_name, logger=logger)
+    if bbox is None:
+        if logger:
+            logger.debug(f"openEO: cannot determine bbox for {product_name}")
+        return False
+
+    west, south, east, north = bbox
+
+    try:
+        connection = openeo.connect("openeo.dataspace.copernicus.eu")
+        connection.authenticate_oidc_client_credentials(
+            client_id=client_id,
+            client_secret=client_secret,
+        )
+    except Exception as e:
+        if logger:
+            logger.warning(f"openEO auth failed: {e}")
+        return False
+
+    try:
+        if is_s1:
+            collection_id = "SENTINEL1_GRD"
+            bands = ["VV", "VH"]
+        else:
+            collection_id = "SENTINEL2_L2A"
+            bands = ["B02", "B03", "B04", "B08"]
+
+        datacube = connection.load_collection(
+            collection_id,
+            spatial_extent={"west": west, "south": south, "east": east, "north": north},
+            temporal_extent=[product_date, product_date],
+            bands=bands,
+        )
+
+        Path(local_path).parent.mkdir(parents=True, exist_ok=True)
+        tmp = f"{local_path}.part.openeo.{uuid.uuid4().hex}"
+        if logger:
+            logger.info(f"[openEO] Downloading {collection_id} for {product_date} bbox=[{west},{south},{east},{north}]")
+
+        datacube.download(tmp, format="GTiff")
+
+        if Path(tmp).exists() and Path(tmp).stat().st_size > 0:
+            # openEO produces a GeoTIFF; rename to .tif if caller expects .zip
+            final_path = local_path
+            if local_path.endswith(".zip"):
+                final_path = local_path[:-4] + ".tif"
+            os.replace(tmp, final_path)
+            if logger:
+                logger.info(f"[openEO] Downloaded {Path(final_path).name}")
+            return True
+
+        Path(tmp).unlink(missing_ok=True)
+        return False
+    except Exception as e:
+        if logger:
+            logger.warning(f"openEO download failed: {e}")
+        try:
+            Path(f"{local_path}.part.openeo.*").unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False
+
+
+def _openeo_get_product_bbox(
+    product_name: str, logger: Optional[Any] = None
+) -> Optional[Tuple[float, float, float, float]]:
+    """Get product bounding box from CDSE OData catalogue (no auth needed for search)."""
+    import urllib.parse
+
+    try:
+        import requests
+    except ImportError:
+        return None
+
+    search_names = [product_name]
+    stem = Path(product_name).stem
+    if product_name.endswith(".zip"):
+        search_names.append(stem + ".SAFE")
+    elif product_name.endswith(".SAFE"):
+        search_names.append(stem + ".zip")
+
+    catalogue_base = "https://catalogue.dataspace.copernicus.eu/odata/v1"
+    for name in search_names:
+        filter_val = urllib.parse.quote(f"Name eq '{name}'", safe="")
+        url = f"{catalogue_base}/Products?$filter={filter_val}"
+        try:
+            resp = requests.get(url, timeout=30)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            continue
+        if resp.status_code != 200:
+            continue
+        data = resp.json()
+        values = data.get("value") or []
+        if not values:
+            continue
+        geo = values[0].get("GeoFootprint") or {}
+        coords = geo.get("coordinates")
+        if not coords:
+            continue
+        # Flatten all coordinate rings to get bounding box
+        try:
+            all_pts = []
+            def _flatten(c):
+                if isinstance(c, (list, tuple)) and len(c) >= 2 and isinstance(c[0], (int, float)):
+                    all_pts.append((float(c[0]), float(c[1])))
+                elif isinstance(c, (list, tuple)):
+                    for item in c:
+                        _flatten(item)
+            _flatten(coords)
+            if all_pts:
+                lons = [p[0] for p in all_pts]
+                lats = [p[1] for p in all_pts]
+                return (min(lons), min(lats), max(lons), max(lats))
+        except Exception:
+            continue
+    return None
 
 
 def _parse_bbox(bounds: Any) -> Tuple[float, float, float, float]:
@@ -864,13 +1041,13 @@ def download_collections(
     outdir_base: str = "/app/data/sentinel_downloads",
     option: str = "fetch",
     search_method: str = "intersect",
-    overlap: float = 25.0,
+    overlap: float = 10.0,
     skip_existing: bool = True,
     logger: Optional[Any] = None,
     db_session: Optional[Any] = None,
     job_id: Optional[int] = None,
     process_entries: Optional[Any] = None,
-    parallel_collections: int = 1,
+    parallel_collections: int = 2,
 ) -> CollectionDownloadResult:
     """
     - Supports HLS collections via earthaccess: HLSS30, HLSL30, ECO_L2T_STARS (+ aliases HLS/ALL).

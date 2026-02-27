@@ -171,7 +171,7 @@ class MasterPipelineRequest(BaseModel):
     months: Optional[List[int]] = None
     collection: str = "s1"
     search_method: str = "intersect"
-    overlap: float = 25.0
+    overlap: float = 10.0
     sentinel_option: str = "fetch"  # fetch | metadata
     sentinel_workdir: Optional[str] = None
 

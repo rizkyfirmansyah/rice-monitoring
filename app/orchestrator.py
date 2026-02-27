@@ -137,7 +137,7 @@ class PipelineOrchestrator:
         months = pick("MONTHS", "months")
         collection = pick("COLLECTION", "collection", "colletion")  # tolerate older typo
         search_method = pick("SEARCH_METHOD", "search_method", default="intersect")
-        overlap = pick("OVERLAP", "overlap", default=25.0)
+        overlap = pick("OVERLAP", "overlap", default=10.0)
 
         normalized = dict(config)
         normalized.update(
@@ -207,7 +207,7 @@ class PipelineOrchestrator:
                 "COLLECTION": collection,
                 "OPTION": config.get("OPTION") or config.get("option", "fetch"),
                 "SEARCH_METHOD": config.get("SEARCH_METHOD") or config.get("search_method", "intersect"),
-                "OVERLAP": float(config.get("OVERLAP") or config.get("overlap", 25.0)),
+                "OVERLAP": float(config.get("OVERLAP") or config.get("overlap", 10.0)),
             }
 
             # TIME_BOUNDS is required by the unified downloader for both HLS/ECO and S1/S2.
@@ -359,7 +359,7 @@ class PipelineOrchestrator:
                 outdir_base=dl_config["OUTDIR_BASE"],
                 option=dl_config.get("OPTION", "fetch"),
                 search_method=dl_config.get("SEARCH_METHOD", "intersect"),
-                overlap=dl_config.get("OVERLAP", 25.0),
+                overlap=dl_config.get("OVERLAP", 10.0),
                 skip_existing=bool(
                     dl_config.get("SKIP_EXISTING", dl_config.get("skip_existing", True))
                 ),
