@@ -1,0 +1,6 @@
+outs:
+- md5: c687ae4637a37a1663c411631e6666a3.dir
+  size: 1338686502
+  nfiles: 20
+  hash: md5
+  path: dem
