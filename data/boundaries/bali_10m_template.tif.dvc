@@ -1,0 +1,5 @@
+outs:
+- md5: 8ec9106b8e88c4cba3fc181ff7714c1e
+  size: 180704
+  hash: md5
+  path: bali_10m_template.tif
