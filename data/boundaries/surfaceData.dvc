@@ -1,0 +1,6 @@
+outs:
+- md5: b8e8ae96bda5bae47c276053a50bd804.dir
+  size: 9956667
+  nfiles: 2
+  hash: md5
+  path: surfaceData
