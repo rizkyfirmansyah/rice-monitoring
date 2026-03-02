@@ -1,4 +1,5 @@
 import atexit
+import time
 from functools import partial
 import logging
 import os
@@ -242,15 +243,19 @@ def fetch_files_ssh(
 
 
 def fetch_file(filepath: str, filename: str, **kwargs) -> bool:
-    """_summary_
-
-    Args:
-        filepath (str): _description_
-        filename (str): _description_
+    """Download file from filepath to filename. Idempotent: skips if target already
+    exists with size > 0. Uses a per-file lock so only one process downloads a given
+    file at a time (avoids duplicate .part downloads when same product is queued twice
+    or two jobs run concurrently).
     """
     try:
+        # Idempotent: if target already exists and is non-empty, skip (e.g. another worker finished first)
+        p = Path(filename)
+        if p.exists() and p.stat().st_size > 0:
+            return True
+
         # create a parent directory before download
-        Path(filename).parent.mkdir(parents=True, exist_ok=True)
+        p.parent.mkdir(parents=True, exist_ok=True)
 
         # If a pre-authenticated session is provided (e.g., s3fs), defer to it.
         if kwargs and "session" in kwargs and kwargs["session"] is not None:
@@ -258,22 +263,47 @@ def fetch_file(filepath: str, filename: str, **kwargs) -> bool:
             fs.get(filepath, filename)
             return Path(filename).exists()
 
-        # modification over the original code: https://github.com/csiro/sentinel_toolkit/blob/main/sentinel_toolkit/common.py#L259
-        # Generic HTTP/HTTPS fetch via fsspec, but write atomically to avoid partial/corrupt files. Writes automically to a .part.tmp
-        # This avoids relying on generic->file:// copying semantics.
-        import uuid
+        # Per-file lock: avoid two processes/workers downloading the same file in parallel (duplicate .part files)
+        lock_path = f"{filename}.download_lock"
+        lock_acquired = False
+        for attempt in range(60):  # wait up to ~60s for another download to finish
+            try:
+                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+                os.close(fd)
+                lock_acquired = True
+                break
+            except FileExistsError:
+                time.sleep(1)
+                if p.exists() and p.stat().st_size > 0:
+                    return True
+            except Exception:
+                break
+        if not lock_acquired:
+            if p.exists() and p.stat().st_size > 0:
+                return True
+            # proceed without lock to avoid deadlock if a previous run left a stale lock
 
-        tmp = f"{filename}.part.{uuid.uuid4().hex}"
-        with fsspec.open(filepath, "rb") as src, open(tmp, "wb") as dst:
-            shutil.copyfileobj(src, dst, length=8 * 1024 * 1024)  # 8 MB chunks for better throughput
-        os.replace(tmp, filename)
-        return Path(filename).exists() and Path(filename).stat().st_size > 0
+        try:
+            # Generic HTTP/HTTPS fetch via fsspec; write atomically to a .part.<uuid> then replace
+            tmp = f"{filename}.part.{uuid.uuid4().hex}"
+            with fsspec.open(filepath, "rb") as src, open(tmp, "wb") as dst:
+                shutil.copyfileobj(src, dst, length=8 * 1024 * 1024)  # 8 MB chunks
+            os.replace(tmp, filename)
+            return Path(filename).exists() and Path(filename).stat().st_size > 0
+        finally:
+            try:
+                Path(lock_path).unlink(missing_ok=True)
+            except Exception:
+                pass
     except Exception as e:
         logging.exception("Failure in downloading file")
-        # best-effort cleanup
         try:
-            for p in Path(filename).parent.glob(Path(filename).name + ".part.*"):
-                p.unlink(missing_ok=True)
+            Path(f"{filename}.download_lock").unlink(missing_ok=True)
+        except Exception:
+            pass
+        try:
+            for part in Path(filename).parent.glob(Path(filename).name + ".part.*"):
+                part.unlink(missing_ok=True)
         except Exception:
             pass
         return False

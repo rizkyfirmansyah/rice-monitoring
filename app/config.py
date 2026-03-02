@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     STEP1_DOWNLOAD_WORKERS: int = 1
     # Number of parallel workers for S2 product downloads (within a month batch).
     S2_DOWNLOAD_WORKERS: int = 4
+    # Number of parallel workers for S1 product downloads (within a month batch).
+    S1_DOWNLOAD_WORKERS: int = 4
     
     # API Configuration
     API_HOST: str = "0.0.0.0"

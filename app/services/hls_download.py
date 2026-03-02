@@ -352,9 +352,10 @@ class SentinelToolkitService:
                         f"[sentinel_toolkit_lib] {col}: {year}-{month} found {len(rc)} products"
                     )
 
-                # S2: batch-download products in parallel before the per-row loop
-                if col == "s2" and option_norm != "metadata":
+                # S1/S2: batch-download products in parallel (one task per unique local path; no duplicates)
+                if col in ("s1", "s2") and option_norm != "metadata":
                     download_tasks: List[Tuple[str, Path, str, str]] = []
+                    seen_local_zip: set = set()  # avoid same product queued twice (e.g. catalog duplicate rows)
                     for _, row in rc.iterrows():
                         filename = str(row.get("filename") or "")
                         full_path = str(row.get("fullPath") or "")
@@ -363,10 +364,12 @@ class SentinelToolkitService:
                         if not local_name:
                             continue
                         local_zip = year_dir / local_name
+                        if local_zip in seen_local_zip:
+                            continue
                         local_tif = year_dir / (Path(local_name).stem + ".tif")
                         collection_uc = col.upper()
-                        final_name = local_zip.name
-                        final_path = local_zip
+                        final_name = local_zip.name if col == "s2" else local_tif.name
+                        final_path = local_zip if col == "s2" else local_tif
                         existing_path = _db_get_existing(collection_uc, final_name)
                         if existing_path and Path(existing_path).exists():
                             continue
@@ -375,12 +378,14 @@ class SentinelToolkitService:
                         if local_tif.exists():
                             continue
                         if not local_zip.exists():
+                            seen_local_zip.add(local_zip)
                             download_tasks.append((full_path, local_zip, local_name, direction))
 
                     if download_tasks:
+                        workers_key = "S2_DOWNLOAD_WORKERS" if col == "s2" else "S1_DOWNLOAD_WORKERS"
                         n_workers = min(
                             len(download_tasks),
-                            max(1, config_store.get_int("S2_DOWNLOAD_WORKERS", 4)),
+                            max(1, config_store.get_int(workers_key, 4)),
                         )
 
                         def _download_one(task: Tuple[str, Path, str, str]) -> Tuple[bool, str, Path, str, str]:

@@ -125,6 +125,7 @@ services:
       # Ensure HOME is set for .netrc location
       - HOME=/root
       - S2_DOWNLOAD_WORKERS=${S2_DOWNLOAD_WORKERS:-4}
+      - S1_DOWNLOAD_WORKERS=${S1_DOWNLOAD_WORKERS:-4}
     volumes:
       - ./app:/app/app
       - microservice:${BALI_BASE_DIR:-/app/data}
