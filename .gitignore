@@ -92,4 +92,4 @@ geoserver_data/
 *.tif.aux.xml
 .gitignore
 
-*package-lock.json
+*package-lock.jsondata/boundaries/dem/
