@@ -31,18 +31,31 @@ class MergeService:
         workdir = normalize_workdir(cfg.workdir)
         s30_files = self._get_files(doy=doy, workdir=workdir, year=cfg.year, frequency=cfg.frequency, overlap=cfg.overlap, index=cfg.index, sensor="S30")
         l30_files = self._get_files(doy=doy, workdir=workdir, year=cfg.year, frequency=cfg.frequency, overlap=cfg.overlap, index=cfg.index, sensor="L30")
-        out = self._cpu_merge(
-            s30_files=s30_files,
-            l30_files=l30_files,
-            workdir=workdir,
-            year=int(cfg.year),
-            frequency=int(cfg.frequency),
-            overlap=bool(cfg.overlap),
-            outdir=str(cfg.outdir),
-            index=str(cfg.index),
-            doy=int(doy),
-        )
-        return str(out) if out is not None else None
+        try:
+            out = self._cpu_merge(
+                s30_files=s30_files,
+                l30_files=l30_files,
+                workdir=workdir,
+                year=int(cfg.year),
+                frequency=int(cfg.frequency),
+                overlap=bool(cfg.overlap),
+                outdir=str(cfg.outdir),
+                index=str(cfg.index),
+                doy=int(doy),
+            )
+            return str(out) if out is not None else None
+        except Exception as e:
+            msg = str(e)
+            if "Invalid dataset dimensions" in msg or "dimension" in msg.lower():
+                if self.logger:
+                    self.logger.warning(
+                        f"merge skipping doy={doy} year={cfg.year} index={cfg.index}: {msg}. "
+                        f"This usually means the mosaic/indices step produced empty or degenerate output "
+                        f"(e.g. wrong year, no tiles overlap the AOI, or no HLS data for this period). "
+                        f"S30 files: {len(s30_files)}, L30 files: {len(l30_files)}"
+                    )
+                return None
+            raise
 
     def merge_year(self, *, cfg: MergeConfig) -> Dict[str, Any]:
         workdir = normalize_workdir(cfg.workdir)
