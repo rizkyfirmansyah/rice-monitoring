@@ -23,8 +23,6 @@ dependencies:
   - joblib==1.4.0
   - xgboost==2.0.3
   - scikit-image==0.25.2
-  # GeoStack
-  - geostack==0.4.8
   - pocl-cpu>=6.0
   # Configuration and utilities
   - python-dotenv>=1.2.0
@@ -64,3 +62,5 @@ dependencies:
   - pip:
     - drb-driver-http==1.3.*
     - pygssearch~=1.2.3
+    # GeoStack
+    - geostack
