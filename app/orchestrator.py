@@ -892,15 +892,35 @@ class PipelineOrchestrator:
             step1_job_id = config.get("step1_job_id") or config.get("STEP1_JOB_ID")
             sentinel_base = None
             results_by_collection = None
+            step1_config: Dict[str, Any] = {}
             if step1_job_id:
                 try:
                     step1_job = self.db_session.query(Job).filter(Job.id == int(step1_job_id)).first()
-                    if step1_job and step1_job.job_metadata:
-                        sentinel_base = step1_job.job_metadata.get("outdir_base")
-                        results_by_collection = step1_job.job_metadata.get("results_by_collection")
+                    if step1_job:
+                        step1_config = step1_job.config or {}
+                        if step1_job.job_metadata:
+                            sentinel_base = step1_job.job_metadata.get("outdir_base")
+                            results_by_collection = step1_job.job_metadata.get("results_by_collection")
                 except Exception:
                     sentinel_base = None
                     results_by_collection = None
+
+            # Derive year from Step-1 DB records: use the years that Step-1
+            # actually downloaded rather than the pipeline input (which may
+            # default to the current year if omitted).
+            if step1_config:
+                step1_years = step1_config.get("YEARS") or step1_config.get("years")
+                if isinstance(step1_years, (list, tuple)) and step1_years:
+                    derived_year = int(step1_years[0])
+                    if int(year) != derived_year:
+                        loguru_logger.info(
+                            f"Overriding year={year} with year={derived_year} from Step-1 job {step1_job_id}"
+                        )
+                        year = derived_year
+                # Also pull collections from Step-1 if not explicitly configured
+                step1_cols = step1_config.get("COLLECTION") or step1_config.get("collection")
+                if step1_cols and not config.get("collection") and not config.get("collections"):
+                    config["collections"] = step1_cols
 
             if not sentinel_base:
                 sentinel_base = str(Path(settings.SENTINEL_DOWNLOADS_DIR))
@@ -1414,6 +1434,20 @@ class PipelineOrchestrator:
                     results[step_name] = {"job_id": job.id, "status": job.status.value, "error": None}
                     pipeline.results = results
                     self.db_session.commit()
+
+                # ----------------------------------------------------------
+                # Propagate Step-1 outputs into Step-2 config so that
+                # rs_preprocessing uses the actual year/months/paths
+                # from the sentinel_download that ran, not the pipeline
+                # input (which may have a stale or wrong year).
+                # ----------------------------------------------------------
+                if step_type == "rs_preprocessing":
+                    step1_result = (
+                        results.get("sentinel_download") or results.get("sentinel_process") or {}
+                    )
+                    step1_jid = step1_result.get("job_id")
+                    if step1_jid and not step_config.get("step1_job_id"):
+                        step_config["step1_job_id"] = step1_jid
 
                 if step_type == "sentinel_download":
                     self.execute_sentinel_download(job, step_config)  # type: ignore[arg-type]
