@@ -1,0 +1,4 @@
+[core]
+    remote = storage
+['remote "storage"']
+    url = https://s3-console.wri-indonesia.id/browser/earth-observation/rice
