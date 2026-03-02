@@ -1,3 +1,0 @@
-# DEM data directory
-# Large .parquet and .tif files are excluded via .gitignore
-
