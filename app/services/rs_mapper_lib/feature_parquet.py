@@ -16,6 +16,25 @@ from app.services.rice_mapper_lib.models import RiceMapperPaths, slugify_aoi
 from .utils import normalize_workdir
 
 
+def _validate_template_tif(path: Path, *, context: str = "", logger: Optional[Any] = None) -> None:
+    """Validate that a template GeoTIFF can actually be opened by GDAL/rasterio."""
+    try:
+        with rasterio.open(str(path)) as src:
+            if src.width <= 0 or src.height <= 0:
+                raise RuntimeError(
+                    f"Template raster has invalid dimensions: {path} -> {src.width}x{src.height}"
+                )
+    except RuntimeError:
+        raise
+    except Exception as e:
+        size = path.stat().st_size if path.exists() else -1
+        raise RuntimeError(
+            f"Template raster is not a valid GeoTIFF ({context}): {path} "
+            f"(size={size} bytes, error={e}). "
+            f"Re-create the template or provide a valid one via template_tif config."
+        ) from e
+
+
 def _extract_doy(name: str) -> int:
     m = re.search(r"doy(\d{3})", str(name))
     if not m:
@@ -151,6 +170,7 @@ class FeatureParquetGenerator:
         mosaic_root = Path(cfg.mosaic_dir) if cfg.mosaic_dir else (base / "mosaic_imageries")
         if not template_path.exists():
             raise RuntimeError(f"Feature parquet generation requires template raster: {template_path}")
+        _validate_template_tif(template_path, context="feature_parquet", logger=self.logger)
 
         aoi_names = _normalize_aoi_list(cfg.aoi_names)
         masks = _build_aoi_masks(

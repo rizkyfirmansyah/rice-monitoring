@@ -17,6 +17,25 @@ from app.services.rice_mapper_lib.models import RiceMapperPaths, slugify_aoi
 from .utils import normalize_workdir
 
 
+def _validate_template_tif(path: Path, *, context: str = "", logger: Optional[Any] = None) -> None:
+    """Validate that a template GeoTIFF can actually be opened by GDAL/rasterio."""
+    try:
+        with rasterio.open(str(path)) as src:
+            if src.width <= 0 or src.height <= 0:
+                raise RuntimeError(
+                    f"Template raster has invalid dimensions: {path} -> {src.width}x{src.height}"
+                )
+    except RuntimeError:
+        raise
+    except Exception as e:
+        size = path.stat().st_size if path.exists() else -1
+        raise RuntimeError(
+            f"Template raster is not a valid GeoTIFF ({context}): {path} "
+            f"(size={size} bytes, error={e}). "
+            f"Re-create the template or provide a valid one via template_tif config."
+        ) from e
+
+
 def _parse_date_from_name(name: str) -> Optional[str]:
     """
     Try to extract YYYY-MM-DD from a Sentinel-1 filename.
@@ -163,6 +182,7 @@ class S1PixelExtractor:
 
         if not template_path.exists():
             raise RuntimeError(f"S1 extraction requires template raster: {template_path}")
+        _validate_template_tif(template_path, context="s1_extraction", logger=self.logger)
 
         aoi_names = _normalize_aoi_list(cfg.aoi_names)
         masks = _build_aoi_masks(

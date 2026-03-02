@@ -162,6 +162,19 @@ class MergeService:
         if not ref_path.exists():
             raise RuntimeError(f"Reference raster not found: {ref_path}")
 
+        # Validate that the reference raster is readable
+        try:
+            ref_size = ref_path.stat().st_size
+        except Exception:
+            ref_size = -1
+        if ref_size <= 0:
+            if self.logger:
+                self.logger.warning(
+                    f"merge: reference raster is empty/missing: {ref_path} ({ref_size} bytes), "
+                    f"skipping doy={doy} year={year} index={index}"
+                )
+            return None
+
         vector_file = Path(workdir) / "boundaries" / "administrative" / "district.shp"
         if not vector_file.exists():
             fallback = Path("/app/data/boundaries/administrative/district.shp")
@@ -172,6 +185,11 @@ class MergeService:
             ref_transform = ref.transform
             height, width = ref.height, ref.width
             out_nodata = ref.nodata if ref.nodata is not None else -9999.0
+            if self.logger:
+                self.logger.debug(
+                    f"merge ref: {ref_path.name} width={width} height={height} crs={ref_crs} "
+                    f"transform={ref_transform} dtype={ref.dtypes}"
+                )
             if int(width) <= 0 or int(height) <= 0:
                 error_msg = (
                     f"Invalid reference raster dimensions: {ref_path} -> {width}x{height}. "
@@ -220,6 +238,14 @@ class MergeService:
                     profile.update(tiled=False)
                 profile.update(count=1, nodata=float(out_nodata), compress="lzw")
                 profile = sanitize_rasterio_profile_for_write(profile, context=f"merge {index} {year} doy{doy:03d}")
+
+                if self.logger:
+                    self.logger.debug(
+                        f"merge write profile: doy={doy} index={index} "
+                        f"w={profile.get('width')} h={profile.get('height')} "
+                        f"tiled={profile.get('tiled')} bx={profile.get('blockxsize')} by={profile.get('blockysize')} "
+                        f"crs={profile.get('crs')} driver={profile.get('driver')}"
+                    )
 
                 if tmpfile.exists():
                     try:

@@ -117,27 +117,32 @@ class RSPreprocessor:
                 result["outputs"]["merge"] = out_merge
 
         if "count_valid" in steps:
-            if len(index_list) == 1:
-                ccfg = CountValidConfig(
-                    workdir=workdir,
-                    year=int(cfg.year),
-                    frequency=int(cfg.frequency),
-                    overlap=bool(cfg.overlap),
-                    index=str(index_list[0]),
-                )
-                result["outputs"]["count_valid"] = self.counter.run(cfg=ccfg)
-            else:
-                out_cv: Dict[str, Any] = {}
-                for idx in index_list:
+            try:
+                if len(index_list) == 1:
                     ccfg = CountValidConfig(
                         workdir=workdir,
                         year=int(cfg.year),
                         frequency=int(cfg.frequency),
                         overlap=bool(cfg.overlap),
-                        index=str(idx),
+                        index=str(index_list[0]),
                     )
-                    out_cv[str(idx)] = self.counter.run(cfg=ccfg)
-                result["outputs"]["count_valid"] = out_cv
+                    result["outputs"]["count_valid"] = self.counter.run(cfg=ccfg)
+                else:
+                    out_cv: Dict[str, Any] = {}
+                    for idx in index_list:
+                        ccfg = CountValidConfig(
+                            workdir=workdir,
+                            year=int(cfg.year),
+                            frequency=int(cfg.frequency),
+                            overlap=bool(cfg.overlap),
+                            index=str(idx),
+                        )
+                        out_cv[str(idx)] = self.counter.run(cfg=ccfg)
+                    result["outputs"]["count_valid"] = out_cv
+            except RuntimeError as e:
+                if self.logger:
+                    self.logger.warning(f"count_valid skipped: {e}")
+                result["outputs"]["count_valid"] = {"ok": False, "reason": str(e)}
 
         if "s1_extraction" in steps or "s1_pixels" in steps:
             from .s1_pixels import S1PixelExtractionConfig
@@ -150,9 +155,14 @@ class RSPreprocessor:
                 template_tif=cfg.template_tif,
                 district_shp=cfg.district_shp,
                 district_field=str(cfg.district_field or "district"),
-                require_input=True,
+                require_input=False,
             )
-            result["outputs"]["s1_extraction"] = self.s1_extractor.run(cfg=s1_cfg)
+            try:
+                result["outputs"]["s1_extraction"] = self.s1_extractor.run(cfg=s1_cfg)
+            except RuntimeError as e:
+                if self.logger:
+                    self.logger.warning(f"s1_extraction skipped: {e}")
+                result["outputs"]["s1_extraction"] = {"ok": False, "reason": str(e)}
 
         if "feature_parquet" in steps:
             from .feature_parquet import FeatureParquetConfig
@@ -165,9 +175,14 @@ class RSPreprocessor:
                 district_shp=cfg.district_shp,
                 district_field=str(cfg.district_field or "district"),
                 frequency=int(cfg.frequency),
-                require_inputs=True,
+                require_inputs=False,
             )
-            result["outputs"]["feature_parquet"] = self.feature_gen.run(cfg=fp_cfg)
+            try:
+                result["outputs"]["feature_parquet"] = self.feature_gen.run(cfg=fp_cfg)
+            except RuntimeError as e:
+                if self.logger:
+                    self.logger.warning(f"feature_parquet skipped: {e}")
+                result["outputs"]["feature_parquet"] = {"ok": False, "reason": str(e)}
 
         return result
 
