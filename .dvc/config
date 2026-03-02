@@ -1,4 +1,7 @@
 [core]
     remote = storage
 ['remote "storage"']
-    url = https://s3-console.wri-indonesia.id/browser/earth-observation/rice
+    url = s3://earth-observation/rice
+    endpointurl = https://s3.wri-indonesia.id
+    access_key_id = penguasa
+    secret_access_key = SodaGembira789$
