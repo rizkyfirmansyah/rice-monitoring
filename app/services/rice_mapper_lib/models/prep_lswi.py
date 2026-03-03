@@ -1,0 +1,303 @@
+"""
+LSWI stack regrid for inference (equivalent to main_lswi.py --inference).
+
+- Reproject multi-band LSWI to Bali 10 m template.
+- Write lswi/bali_lswi_utm32750_on_template.tif.
+- Mask by AOI and write lswi/{AOI_SLUG}_lswi.parquet (row, col, pixel_id, lswi_b01, ...).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import rasterio
+from rasterio.features import rasterize
+from loguru import logger as _loguru_logger
+
+from .paths import RiceMapperPaths
+from .prep_common import (
+    read_template_profile,
+    reproject_multiband_to_template,
+    write_multiband_tif,
+)
+from app.services import config_store
+
+
+LSWI_TIF_KEY = "BALI_LSWI_TIF"
+DATA_YEAR_KEY = "DATA_YEAR"
+SUBPROV_SHP_KEY = "BALI_SUBPROV_SHP"
+SUBPROV_FIELD_KEY = "BALI_SUBPROV_FIELD"
+AOI_NAMES_KEY = "BALI_AOI_NAMES"
+LSWI_TRAIN_PARQUET_KEY = "BALI_LSWI_TRAIN_PARQUET"
+
+
+def reproject_lswi_stack_to_template(
+    src_path: Path,
+    template_path: Path,
+    *,
+    logger: Optional[Any] = None,
+    dtype: str = "float32",
+) -> tuple:
+    """
+    Reproject multi-band LSWI raster to match the Bali 10 m template grid.
+    Returns:
+        lswi_stack: (bands, H, W) array on template grid
+        out_profile: profile for writing
+    """
+    log = logger or _loguru_logger
+    stack, out_profile = reproject_multiband_to_template(src_path, template_path, dtype=dtype)
+    nbands = int(stack.shape[0])
+    for b in range(1, nbands + 1):
+        log.info(f"[rice_mapper_lib] prep_lswi: reprojected LSWI band {b}/{nbands}")
+    return stack, out_profile
+
+
+def ensure_same_grid(srcA: rasterio.DatasetReader, srcB: rasterio.DatasetReader) -> None:
+    assert srcA.crs == srcB.crs, "CRS mismatch"
+    assert srcA.transform == srcB.transform, "Transform mismatch"
+    assert srcA.width == srcB.width and srcA.height == srcB.height, "Size mismatch"
+
+
+def encode_pixel_uid(src_id_arr: np.ndarray, rows_arr: np.ndarray, cols_arr: np.ndarray) -> np.ndarray:
+    return (
+        (src_id_arr.astype("int64") << 42)
+        | (rows_arr.astype("int64") << 21)
+        | (cols_arr.astype("int64"))
+    )
+
+
+def build_training_data(
+    lswi_stack: np.ndarray,
+    nbands: int,
+    *,
+    paths: RiceMapperPaths,
+    tpl_path: Path,
+    train_parquet: Optional[str] = None,
+    aoi_files: Optional[List[Dict[str, Any]]] = None,
+    logger: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    TRAINING parquet: sample LSWI at labeled AOI pixels.
+
+    Mirrors reference main_lswi.py build_training_data.
+    """
+    log = logger or _loguru_logger
+    train_parquet_path = (
+        Path(train_parquet)
+        if train_parquet
+        else Path(config_store.get_str(LSWI_TRAIN_PARQUET_KEY, str(paths.lswi_dir / "training_lswi.parquet")))
+    )
+    files = aoi_files or [
+        {"path": str(paths.data_dir / "1st_season_10m.tif"), "class_band": 1, "name": "1st"},
+        {"path": str(paths.data_dir / "2nd_season_10m.tif"), "class_band": 1, "name": "2nd"},
+    ]
+
+    all_frames: List[pd.DataFrame] = []
+    for src_id, aoi in enumerate(files, start=1):
+        aoi_path = Path(str(aoi["path"]))
+        class_band = int(aoi.get("class_band", 1))
+        if not aoi_path.exists():
+            log.warning(f"[rice_mapper_lib] prep_lswi: missing training AOI file, skipping: {aoi_path}")
+            continue
+
+        with rasterio.open(aoi_path) as aoi_src, rasterio.open(tpl_path) as tmpl_src:
+            ensure_same_grid(aoi_src, tmpl_src)
+
+            cls = aoi_src.read(class_band, masked=True)
+            labeled = (~cls.mask) & np.isin(cls.filled(np.nan), [0, 1])
+            rows, cols = np.where(labeled)
+            if rows.size == 0:
+                log.warning(f"[rice_mapper_lib] prep_lswi: no labeled pixels in {aoi_path.name}; skipping")
+                continue
+
+            W_aoi = aoi_src.width
+            pixel_id = rows.astype("int64") * W_aoi + cols.astype("int64")
+            samples = lswi_stack[:, rows, cols].T
+
+            df = pd.DataFrame({
+                "src_id": np.int16(src_id),
+                "aoi_name": aoi_path.name,
+                "row": rows.astype("int32"),
+                "col": cols.astype("int32"),
+                "pixel_id": pixel_id,
+                "pixel_uid": encode_pixel_uid(np.int16(src_id), rows.astype("int32"), cols.astype("int32")),
+                "class": cls.data[rows, cols].astype("int8"),
+            })
+            for b in range(nbands):
+                df[f"lswi_b{b + 1:02d}"] = samples[:, b].astype("float32")
+
+            all_frames.append(df)
+            log.info(f"[rice_mapper_lib] prep_lswi: AOI {aoi.get('name', aoi_path.name)} added {len(df)} samples")
+
+    if not all_frames:
+        raise ValueError("No AOI samples found for LSWI training.")
+
+    train_df = pd.concat(all_frames, ignore_index=True)
+    train_parquet_path.parent.mkdir(parents=True, exist_ok=True)
+    train_df.to_parquet(train_parquet_path, index=False)
+    log.info(f"[rice_mapper_lib] prep_lswi: wrote training parquet {train_parquet_path} rows={len(train_df)}")
+    return {"train_parquet": str(train_parquet_path), "rows": len(train_df)}
+
+
+def build_inference_data(
+    lswi_stack: np.ndarray,
+    nbands: int,
+    tmpl_profile: Dict[str, Any],
+    *,
+    paths: RiceMapperPaths,
+    tpl_path: Path,
+    shp_path: Path,
+    subprov_field: str,
+    aoi_names: List[str],
+    write_inference_tif: bool = True,
+    logger: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    INFERENCE export: LSWI bands for chosen sub-provinces (mirrors reference build_inference_data).
+    """
+    log = logger or _loguru_logger
+
+    with rasterio.open(tpl_path) as tmpl:
+        tpl_crs = tmpl.crs
+        H_t, W_t = tmpl.height, tmpl.width
+        transform = tmpl.transform
+
+    subprov = gpd.read_file(shp_path)
+    subprov_sel = subprov[subprov[subprov_field].isin(aoi_names)]
+    if subprov_sel.empty:
+        raise ValueError(f"No sub-province in {aoi_names} found in {shp_path}.")
+    subprov_sel = subprov_sel.to_crs(tpl_crs)
+
+    unique_names = list(dict.fromkeys(subprov_sel[subprov_field].tolist()))
+    name_to_id = {n: i + 1 for i, n in enumerate(unique_names)}
+    id_to_name = {v: k for k, v in name_to_id.items()}
+    shapes = [(g, name_to_id[n]) for g, n in zip(subprov_sel.geometry, subprov_sel[subprov_field])]
+    subprov_id = rasterize(
+        shapes,
+        out_shape=(H_t, W_t),
+        transform=transform,
+        dtype="uint16",
+        fill=0,
+    )
+    valid = subprov_id > 0
+
+    lswi_inf = lswi_stack.copy()
+    for b in range(nbands):
+        band = lswi_inf[b]
+        band[~valid] = np.nan
+        lswi_inf[b] = band
+
+    infer_tif = paths.lswi_dir / f"{paths.aoi_slug}_lswi.tif"
+    if write_inference_tif:
+        write_multiband_tif(infer_tif, lswi_inf, tmpl_profile, band_prefix="LSWI_", start_idx=1)
+        log.info(f"[rice_mapper_lib] prep_lswi: wrote inference LSWI GeoTIFF: {infer_tif}")
+
+    infer_parquet = paths.lswi_inference_parquet
+    r, c = np.where(valid)
+    ids = subprov_id[r, c]
+    names_arr = np.vectorize(id_to_name.get)(ids)
+    pixel_id = r.astype("int64") * W_t + c.astype("int64")
+    vals = lswi_inf[:, r, c].T
+
+    inf_df = pd.DataFrame({
+        "row": r.astype("int32"),
+        "col": c.astype("int32"),
+        "pixel_id": pixel_id,
+        "subprov_id": ids.astype("uint16"),
+        "subprov": names_arr,
+    })
+    for b in range(nbands):
+        inf_df[f"lswi_b{b + 1:02d}"] = vals[:, b].astype("float32")
+
+    infer_parquet.parent.mkdir(parents=True, exist_ok=True)
+    inf_df.to_parquet(infer_parquet, index=False)
+    log.info(f"[rice_mapper_lib] prep_lswi: wrote inference parquet: {infer_parquet} rows: {len(inf_df)}")
+    return {
+        "lswi_parquet": str(infer_parquet),
+        "lswi_tif": str(infer_tif) if write_inference_tif else None,
+        "nrows": len(inf_df),
+    }
+
+
+def run_lswi_prep_inference(
+    *,
+    paths: RiceMapperPaths,
+    lswi_tif: Optional[str] = None,
+    template_tif: Optional[str] = None,
+    subprov_shp: Optional[str] = None,
+    subprov_field: Optional[str] = None,
+    aoi_names: Optional[List[str]] = None,
+    data_year: Optional[int] = None,
+    write_inference_tif: bool = True,
+    logger: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Run LSWI stack regrid for inference (equivalent to main_lswi.py --inference).
+
+    Returns:
+        Dict with keys: lswi_template_tif, lswi_parquet, lswi_tif (if written), aoi_slug, nbands.
+    """
+    log = logger or _loguru_logger
+    paths.ensure_dirs()
+    year = data_year or config_store.get_int(DATA_YEAR_KEY, 2024)
+
+    lswi_path = Path(lswi_tif) if lswi_tif else Path(
+        config_store.get_str(LSWI_TIF_KEY, str(paths.lswi_dir / f"valid_values_LSWI_{year}_COG.tif"))
+    )
+    tpl_path = Path(template_tif) if template_tif else paths.template_tif
+    shp_path = Path(subprov_shp) if subprov_shp else Path(
+        config_store.get_str(SUBPROV_SHP_KEY, str(paths.boundaries_dir / "vectorData" / "sub_province.shp"))
+    )
+    field = subprov_field or config_store.get_str(SUBPROV_FIELD_KEY, "admin2Name")
+    names = aoi_names or [x.strip() for x in config_store.get_str(AOI_NAMES_KEY, paths.aoi_slug).split(",") if x.strip()]
+    if not names:
+        names = [paths.aoi_slug]
+
+    if not lswi_path.exists():
+        raise FileNotFoundError(f"LSWI raster not found: {lswi_path}")
+    if not tpl_path.exists():
+        raise FileNotFoundError(f"Template raster not found: {tpl_path}")
+    if not shp_path.exists():
+        raise FileNotFoundError(f"Sub-province shapefile not found: {shp_path}")
+
+    log.info(f"[rice_mapper_lib] prep_lswi: AOI={names}, template={tpl_path}")
+
+    stack, tmpl_profile = reproject_lswi_stack_to_template(
+        lswi_path,
+        tpl_path,
+        logger=log,
+        dtype="float32",
+    )
+    nbands, H, W = stack.shape
+    log.info(f"[rice_mapper_lib] prep_lswi: stack shape {stack.shape}")
+
+    template_tif_path = paths.lswi_template_tif
+    write_multiband_tif(template_tif_path, stack, tmpl_profile, band_prefix="LSWI_", start_idx=1)
+    log.info(f"[rice_mapper_lib] prep_lswi: wrote {template_tif_path}")
+    infer_result = build_inference_data(
+        stack,
+        nbands,
+        tmpl_profile,
+        paths=paths,
+        tpl_path=tpl_path,
+        shp_path=shp_path,
+        subprov_field=field,
+        aoi_names=names,
+        write_inference_tif=write_inference_tif,
+        logger=log,
+    )
+
+    infer_parquet = paths.lswi_inference_parquet
+    infer_tif = paths.lswi_dir / f"{paths.aoi_slug}_lswi.tif"
+
+    return {
+        "lswi_template_tif": str(template_tif_path),
+        "lswi_parquet": str(infer_parquet),
+        "lswi_tif": str(infer_tif) if write_inference_tif else None,
+        "aoi_slug": paths.aoi_slug,
+        "nbands": nbands,
+    }

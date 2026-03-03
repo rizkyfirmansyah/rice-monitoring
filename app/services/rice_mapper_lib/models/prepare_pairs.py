@@ -1,0 +1,119 @@
+"""
+prepare_pairs.py logic for rice_mapper_lib.
+
+Builds results/pairs_index.csv by matching VV/VH GeoTIFFs into date pairs.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import pandas as pd
+from loguru import logger as _loguru_logger
+
+from .paths import RiceMapperPaths
+from app.services import config_store
+
+
+_PAIR_KEY_RE = re.compile(r"^(?P<stem>.*?)(?:_VV|_VH)?\.tif$", re.IGNORECASE)
+_DATE_RE_1 = re.compile(r"(20\d{2}-\d{2}-\d{2})")
+_DATE_RE_2 = re.compile(r"(20\d{2})(\d{2})(\d{2})")
+
+
+def _pair_key_from_name(name: str) -> str:
+    base = Path(name).name
+    m = _PAIR_KEY_RE.match(base)
+    return m.group("stem") if m else Path(base).stem
+
+
+def _extract_date_from_text(text: str) -> Optional[pd.Timestamp]:
+    m1 = _DATE_RE_1.search(text)
+    if m1:
+        try:
+            return pd.to_datetime(m1.group(1), format="%Y-%m-%d")
+        except Exception:
+            pass
+    m2 = _DATE_RE_2.search(text)
+    if m2:
+        try:
+            return pd.to_datetime(f"{m2.group(1)}-{m2.group(2)}-{m2.group(3)}", format="%Y-%m-%d")
+        except Exception:
+            pass
+    return None
+
+
+@dataclass(frozen=True)
+class PreparePairsConfig:
+    paths: RiceMapperPaths
+    s1_dir: Optional[str] = None
+    vv_dir: Optional[str] = None
+    vh_dir: Optional[str] = None
+    out_pairs_csv: Optional[str] = None
+
+
+def prepare_pairs(*, cfg: PreparePairsConfig, logger: Optional[Any] = None) -> Dict[str, Any]:
+    """
+    Match VV and VH into pair rows and write pairs_index.csv.
+
+    Output columns:
+      index,pair_key,date,vv_path,vh_path
+    """
+    log = logger or _loguru_logger
+    paths = cfg.paths
+    paths.ensure_dirs()
+
+    s1_dir = (
+        Path(cfg.s1_dir)
+        if cfg.s1_dir
+        else Path(config_store.get_str("BALI_S1_DIR", str(paths.base / "S1A" / "2024_utm_grid_template")))
+    )
+    vv_dir = Path(cfg.vv_dir) if cfg.vv_dir else Path(config_store.get_str("BALI_VV_DIR", str(s1_dir / "VV")))
+    vh_dir = Path(cfg.vh_dir) if cfg.vh_dir else Path(config_store.get_str("BALI_VH_DIR", str(s1_dir / "VH")))
+    out_csv = (
+        Path(cfg.out_pairs_csv)
+        if cfg.out_pairs_csv
+        else Path(config_store.get_str("BALI_PAIRS_CSV", str(paths.results_dir / "pairs_index.csv")))
+    )
+
+    if not vv_dir.exists():
+        raise FileNotFoundError(f"VV directory not found: {vv_dir}")
+    if not vh_dir.exists():
+        raise FileNotFoundError(f"VH directory not found: {vh_dir}")
+
+    vv_files = sorted(vv_dir.glob("*.tif"))
+    vh_files = sorted(vh_dir.glob("*.tif"))
+    if not vv_files or not vh_files:
+        raise FileNotFoundError(f"No tif files found in VV/VH directories: {vv_dir}, {vh_dir}")
+
+    vh_by_key = {_pair_key_from_name(p.name): p for p in vh_files}
+    rows: List[Dict[str, Any]] = []
+    for vv in vv_files:
+        key = _pair_key_from_name(vv.name)
+        vh = vh_by_key.get(key)
+        if vh is None:
+            continue
+        dt = _extract_date_from_text(key) or _extract_date_from_text(vv.name) or _extract_date_from_text(vh.name)
+        rows.append(
+            {
+                "pair_key": key,
+                "date": dt.strftime("%Y-%m-%d") if dt is not None else "",
+                "vv_path": str(vv),
+                "vh_path": str(vh),
+            }
+        )
+
+    if not rows:
+        raise RuntimeError("No VV/VH matched pairs found.")
+
+    df = pd.DataFrame(rows).sort_values(by=["date", "pair_key"]).reset_index(drop=True)
+    df.insert(0, "index", df.index.astype(int))
+
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out_csv, index=False)
+
+    log.info(f"[rice_mapper_lib] prepare_pairs: wrote {out_csv} rows={len(df)} from VV={len(vv_files)} VH={len(vh_files)}")
+    return {"pairs_csv": str(out_csv), "rows": int(len(df)), "vv_files": len(vv_files), "vh_files": len(vh_files)}
+

@@ -1,0 +1,318 @@
+"""
+NDVI stack regrid for inference (equivalent to main_ndvi.py --inference).
+
+- Reproject multi-band NDVI to Bali 10 m template.
+- Write ndvi/bali_ndvi_utm32750_on_template.tif.
+- Mask by AOI and write ndvi/{AOI_SLUG}_ndvi.parquet (row, col, pixel_id, ndvi_b01, ...).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import rasterio
+from rasterio.features import rasterize
+from loguru import logger as _loguru_logger
+
+from .paths import RiceMapperPaths
+from .prep_common import (
+    read_template_profile,
+    reproject_multiband_to_template,
+    write_multiband_tif,
+)
+from app.services import config_store
+
+
+NDVI_TIF_KEY = "BALI_NDVI_TIF"
+DATA_YEAR_KEY = "DATA_YEAR"
+SUBPROV_SHP_KEY = "BALI_SUBPROV_SHP"
+SUBPROV_FIELD_KEY = "BALI_SUBPROV_FIELD"
+AOI_NAMES_KEY = "BALI_AOI_NAMES"
+NDVI_TRAIN_PARQUET_KEY = "BALI_NDVI_TRAIN_PARQUET"
+
+
+def reproject_ndvi_stack_to_template(
+    src_path: Path,
+    template_path: Path,
+    *,
+    logger: Optional[Any] = None,
+    dtype: str = "float32",
+) -> tuple:
+    """
+    Reproject multi-band NDVI raster to match the Bali 10 m template grid.
+    Returns:
+        ndvi_stack: (bands, H, W) array on template grid
+        out_profile: profile for writing
+    """
+    log = logger or _loguru_logger
+    stack, out_profile = reproject_multiband_to_template(src_path, template_path, dtype=dtype)
+    nbands = int(stack.shape[0])
+    for b in range(1, nbands + 1):
+        log.info(f"[rice_mapper_lib] prep_ndvi: reprojected NDVI band {b}/{nbands}")
+    return stack, out_profile
+
+
+def ensure_same_grid(srcA: rasterio.DatasetReader, srcB: rasterio.DatasetReader) -> None:
+    assert srcA.crs == srcB.crs, "CRS mismatch"
+    assert srcA.transform == srcB.transform, "Transform mismatch"
+    assert srcA.width == srcB.width and srcA.height == srcB.height, "Size mismatch"
+
+
+def encode_pixel_uid(src_id_arr: np.ndarray, rows_arr: np.ndarray, cols_arr: np.ndarray) -> np.ndarray:
+    """Pack (src_id,row,col) into int64."""
+    return (
+        (src_id_arr.astype("int64") << 42)
+        | (rows_arr.astype("int64") << 21)
+        | (cols_arr.astype("int64"))
+    )
+
+
+def build_training_data(
+    ndvi_stack: np.ndarray,
+    nbands: int,
+    *,
+    paths: RiceMapperPaths,
+    tpl_path: Path,
+    train_parquet: Optional[str] = None,
+    aoi_files: Optional[List[Dict[str, Any]]] = None,
+    logger: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    TRAINING parquet: sample NDVI at labeled AOI pixels.
+
+    Mirrors reference main_ndvi.py build_training_data.
+    """
+    log = logger or _loguru_logger
+    train_parquet_path = (
+        Path(train_parquet)
+        if train_parquet
+        else Path(config_store.get_str(NDVI_TRAIN_PARQUET_KEY, str(paths.ndvi_dir / "training_ndvi.parquet")))
+    )
+    files = aoi_files or [
+        {"path": str(paths.data_dir / "1st_season_10m.tif"), "class_band": 1, "name": "1st"},
+        {"path": str(paths.data_dir / "2nd_season_10m.tif"), "class_band": 1, "name": "2nd"},
+    ]
+
+    all_frames: List[pd.DataFrame] = []
+    for src_id, aoi in enumerate(files, start=1):
+        aoi_path = Path(str(aoi["path"]))
+        class_band = int(aoi.get("class_band", 1))
+        if not aoi_path.exists():
+            log.warning(f"[rice_mapper_lib] prep_ndvi: missing training AOI file, skipping: {aoi_path}")
+            continue
+
+        with rasterio.open(aoi_path) as aoi_src, rasterio.open(tpl_path) as tmpl_src:
+            ensure_same_grid(aoi_src, tmpl_src)
+
+            cls = aoi_src.read(class_band, masked=True)
+            labeled = (~cls.mask) & np.isin(cls.filled(np.nan), [0, 1])
+            rows, cols = np.where(labeled)
+            if rows.size == 0:
+                log.warning(f"[rice_mapper_lib] prep_ndvi: no labeled pixels in {aoi_path.name}; skipping")
+                continue
+
+            W_aoi = aoi_src.width
+            pixel_id = rows.astype("int64") * W_aoi + cols.astype("int64")
+            ndvi_samples = ndvi_stack[:, rows, cols].T
+
+            df = pd.DataFrame({
+                "src_id": np.int16(src_id),
+                "aoi_name": aoi_path.name,
+                "row": rows.astype("int32"),
+                "col": cols.astype("int32"),
+                "pixel_id": pixel_id,
+                "pixel_uid": encode_pixel_uid(np.int16(src_id), rows.astype("int32"), cols.astype("int32")),
+                "class": cls.data[rows, cols].astype("int8"),
+            })
+            for b in range(nbands):
+                df[f"ndvi_b{b + 1:02d}"] = ndvi_samples[:, b].astype("float32")
+
+            all_frames.append(df)
+            log.info(f"[rice_mapper_lib] prep_ndvi: AOI {aoi.get('name', aoi_path.name)} added {len(df)} samples")
+
+    if not all_frames:
+        raise ValueError("No AOI samples found for NDVI training.")
+
+    train_df = pd.concat(all_frames, ignore_index=True)
+    train_parquet_path.parent.mkdir(parents=True, exist_ok=True)
+    train_df.to_parquet(train_parquet_path, index=False)
+    log.info(f"[rice_mapper_lib] prep_ndvi: wrote training parquet {train_parquet_path} rows={len(train_df)}")
+    return {"train_parquet": str(train_parquet_path), "rows": len(train_df)}
+
+
+def build_inference_data(
+    ndvi_stack: np.ndarray,
+    nbands: int,
+    tmpl_profile: Dict[str, Any],
+    *,
+    paths: RiceMapperPaths,
+    tpl_path: Path,
+    shp_path: Path,
+    subprov_field: str,
+    aoi_names: List[str],
+    write_inference_tif: bool = True,
+    logger: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    INFERENCE export: NDVI bands for chosen sub-provinces (mirrors reference build_inference_data).
+
+    Masks ndvi_stack by AOI polygons, writes inference GeoTIFF and parquet with
+    row, col, pixel_id, subprov_id, subprov, ndvi_b01, ndvi_b02, ...
+
+    Returns:
+        Dict with keys: ndvi_parquet, ndvi_tif (if written), nrows.
+    """
+    log = logger or _loguru_logger
+
+    with rasterio.open(tpl_path) as tmpl:
+        tpl_crs = tmpl.crs
+        H_t, W_t = tmpl.height, tmpl.width
+        transform = tmpl.transform
+
+    subprov = gpd.read_file(shp_path)
+    subprov_sel = subprov[subprov[subprov_field].isin(aoi_names)]
+    if subprov_sel.empty:
+        raise ValueError(f"No sub-province in {aoi_names} found in {shp_path}.")
+    subprov_sel = subprov_sel.to_crs(tpl_crs)
+
+    unique_names = list(dict.fromkeys(subprov_sel[subprov_field].tolist()))
+    name_to_id = {n: i + 1 for i, n in enumerate(unique_names)}
+    id_to_name = {v: k for k, v in name_to_id.items()}
+
+    shapes = [
+        (geom, name_to_id[name])
+        for geom, name in zip(subprov_sel.geometry, subprov_sel[subprov_field])
+    ]
+    subprov_id = rasterize(
+        shapes,
+        out_shape=(H_t, W_t),
+        transform=transform,
+        fill=0,
+        dtype="uint16",
+        all_touched=False,
+    )
+    valid = subprov_id > 0
+
+    ndvi_inf = ndvi_stack.copy()
+    for b in range(nbands):
+        band = ndvi_inf[b]
+        band[~valid] = np.nan
+        ndvi_inf[b] = band
+
+    infer_tif = paths.ndvi_dir / f"{paths.aoi_slug}_ndvi.tif"
+    if write_inference_tif:
+        write_multiband_tif(infer_tif, ndvi_inf, tmpl_profile, band_prefix="NDVI_", start_idx=1)
+        log.info(f"[rice_mapper_lib] prep_ndvi: wrote inference NDVI GeoTIFF: {infer_tif}")
+
+    infer_parquet = paths.ndvi_inference_parquet
+    r, c = np.where(valid)
+    ids = subprov_id[r, c]
+    names_arr = np.vectorize(id_to_name.get)(ids)
+    pixel_id = r.astype("int64") * W_t + c.astype("int64")
+    ndvi_vals = ndvi_inf[:, r, c].T
+
+    inf_df = pd.DataFrame({
+        "row": r.astype("int32"),
+        "col": c.astype("int32"),
+        "pixel_id": pixel_id,
+        "subprov_id": ids.astype("uint16"),
+        "subprov": names_arr,
+    })
+    for b in range(nbands):
+        inf_df[f"ndvi_b{b + 1:02d}"] = ndvi_vals[:, b].astype("float32")
+
+    infer_parquet.parent.mkdir(parents=True, exist_ok=True)
+    inf_df.to_parquet(infer_parquet, index=False)
+    log.info(f"[rice_mapper_lib] prep_ndvi: wrote inference parquet: {infer_parquet} rows: {len(inf_df)}")
+
+    return {
+        "ndvi_parquet": str(infer_parquet),
+        "ndvi_tif": str(infer_tif) if write_inference_tif else None,
+        "nrows": len(inf_df),
+    }
+
+
+def run_ndvi_prep_inference(
+    *,
+    paths: RiceMapperPaths,
+    ndvi_tif: Optional[str] = None,
+    template_tif: Optional[str] = None,
+    subprov_shp: Optional[str] = None,
+    subprov_field: Optional[str] = None,
+    aoi_names: Optional[List[str]] = None,
+    data_year: Optional[int] = None,
+    write_inference_tif: bool = True,
+    logger: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Run NDVI stack regrid for inference (equivalent to main_ndvi.py --inference).
+
+    Returns:
+        Dict with keys: ndvi_template_tif, ndvi_parquet, ndvi_tif (if written), aoi_slug, nbands.
+    """
+    log = logger or _loguru_logger
+    paths.ensure_dirs()
+    year = data_year or config_store.get_int(DATA_YEAR_KEY, 2024)
+
+    ndvi_path = Path(ndvi_tif) if ndvi_tif else Path(
+        config_store.get_str(NDVI_TIF_KEY, str(paths.ndvi_dir / f"valid_values_NDVI_{year}_COG.tif"))
+    )
+    tpl_path = Path(template_tif) if template_tif else paths.template_tif
+    shp_path = Path(subprov_shp) if subprov_shp else Path(
+        config_store.get_str(SUBPROV_SHP_KEY, str(paths.boundaries_dir / "vectorData" / "sub_province.shp"))
+    )
+    field = subprov_field or config_store.get_str(SUBPROV_FIELD_KEY, "admin2Name")
+    names = aoi_names or [x.strip() for x in config_store.get_str(AOI_NAMES_KEY, paths.aoi_slug).split(",") if x.strip()]
+    if not names:
+        names = [paths.aoi_slug]
+
+    if not ndvi_path.exists():
+        raise FileNotFoundError(f"NDVI raster not found: {ndvi_path}")
+    if not tpl_path.exists():
+        raise FileNotFoundError(f"Template raster not found: {tpl_path}")
+    if not shp_path.exists():
+        raise FileNotFoundError(f"Sub-province shapefile not found: {shp_path}")
+
+    log.info(f"[rice_mapper_lib] prep_ndvi: AOI={names}, template={tpl_path}")
+
+    stack, tmpl_profile = reproject_ndvi_stack_to_template(
+        ndvi_path,
+        tpl_path,
+        logger=log,
+        dtype="float32",
+    )
+    nbands, H, W = stack.shape
+    log.info(f"[rice_mapper_lib] prep_ndvi: stack shape {stack.shape}")
+
+    template_tif_path = paths.ndvi_template_tif
+    write_multiband_tif(template_tif_path, stack, tmpl_profile, band_prefix="NDVI_", start_idx=1)
+    log.info(f"[rice_mapper_lib] prep_ndvi: wrote {template_tif_path}")
+
+    # 4) INFERENCE export: NDVI bands for chosen sub-provinces (same as reference build_inference_data)
+    infer_result = build_inference_data(
+        stack,
+        nbands,
+        tmpl_profile,
+        paths=paths,
+        tpl_path=tpl_path,
+        shp_path=shp_path,
+        subprov_field=field,
+        aoi_names=names,
+        write_inference_tif=write_inference_tif,
+        logger=log,
+    )
+
+    infer_parquet = paths.ndvi_inference_parquet
+    infer_tif = paths.ndvi_dir / f"{paths.aoi_slug}_ndvi.tif"
+
+    return {
+        "ndvi_template_tif": str(template_tif_path),
+        "ndvi_parquet": str(infer_parquet),
+        "ndvi_tif": str(infer_tif) if write_inference_tif else None,
+        "aoi_slug": paths.aoi_slug,
+        "nbands": nbands,
+    }

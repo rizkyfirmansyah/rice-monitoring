@@ -2,14 +2,21 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+import geopandas as gpd
 import joblib
 import numpy as np
 import pandas as pd
 import pyarrow.dataset as ds
+import rasterio
+import rasterio.mask as rio_mask
 from loguru import logger as _loguru_logger
+from scipy.signal import savgol_filter
+from sklearn.metrics import classification_report, confusion_matrix, f1_score
+from sklearn.model_selection import train_test_split
 from xgboost import XGBClassifier
 
 from .paths import RiceMapperPaths
@@ -18,13 +25,8 @@ from app.services import config_store
 
 def _clean_cat(s: str) -> str:
     s = str(s).strip()
-    out = []
-    for ch in s:
-        if ch.isalnum():
-            out.append(ch)
-        else:
-            out.append("_")
-    return "".join(out).strip("_")
+    s = "".join(ch if ch.isalnum() else "_" for ch in s)
+    return s.strip("_")
 
 
 def _load_parquet(path: Path) -> pd.DataFrame:
@@ -77,6 +79,120 @@ def _coerce_label(series: pd.Series) -> pd.Series:
     return out.fillna(0).astype("int64")
 
 
+def _q(series: pd.Series, p: float) -> float:
+    return float(np.nanpercentile(series, p)) if series.notna().any() else np.nan
+
+
+def _one_hot_fixed(series, prefix: str, categories: List[str]) -> pd.DataFrame:
+    if categories is None or len(categories) == 0:
+        return pd.DataFrame(index=series.index)
+    s = pd.Categorical(series, categories=categories)
+    d = pd.get_dummies(s, prefix=prefix).astype("uint8")
+    wanted = [f"{prefix}_{c}" for c in categories]
+    return d.reindex(columns=wanted, fill_value=0)
+
+
+def _compute_min_max_range(vals: np.ndarray) -> Tuple[float, float, float]:
+    vals = vals.astype("float32")
+    if not np.isfinite(vals).any():
+        return (np.nan, np.nan, np.nan)
+    vmin = float(np.nanmin(vals))
+    vmax = float(np.nanmax(vals))
+    return (vmin, vmax, vmax - vmin)
+
+
+def _best_sg_window(n_points: int, polyorder: int = 2, target: int = 9, min_w: int = 5) -> int:
+    if n_points < (polyorder + 2):
+        return 0
+    candidates = [w for w in range(min_w, min(n_points, target * 2) + 1) if w % 2 == 1 and w > polyorder]
+    return min(candidates, key=lambda w: abs(w - target)) if candidates else 0
+
+
+def _sg_smooth_series(x: pd.Series, polyorder: int = 2, target_window: int = 9) -> pd.Series:
+    vals = x.values.astype(float)
+    n = len(vals)
+    w = _best_sg_window(n, polyorder=polyorder, target=target_window)
+    if w == 0 or n < w or np.isnan(vals).sum() > n - 3:
+        return x
+    sm = savgol_filter(vals, window_length=w, polyorder=polyorder, mode="interp")
+    return pd.Series(sm, index=x.index)
+
+
+def _resample_12d_median_anchor(g: pd.DataFrame, num_cols: List[str]) -> pd.DataFrame:
+    g = g.sort_values("date").set_index("date")
+    keep = [c for c in num_cols if c in g.columns]
+    if not keep or g.empty:
+        return pd.DataFrame()
+    start = g.index.min()
+    g12 = g[keep].resample("12D", origin=start).median()
+    g12 = g12.rename(columns={c: f"{c}_12d" for c in keep})
+    g12["date"] = g12.index
+    return g12.reset_index(drop=True)
+
+
+def _interpolate_with_max_gap(series: pd.Series, max_gap: pd.Timedelta) -> pd.Series:
+    s = series.sort_index()
+    out = s.copy()
+    valid = s.dropna()
+    if valid.empty:
+        return out
+
+    idx = valid.index.to_list()
+    for i in range(len(idx) - 1):
+        t0, t1 = idx[i], idx[i + 1]
+        if (t1 - t0) > max_gap:
+            continue
+        rng = s.loc[t0:t1].index
+        if len(rng) <= 2:
+            continue
+        total = (t1 - t0).total_seconds()
+        if total <= 0:
+            continue
+        secs = (rng - t0).total_seconds()
+        y0, y1 = valid.at[t0], valid.at[t1]
+        y = y0 + (y1 - y0) * (secs / total)
+        for ts, val in zip(rng[1:-1], y[1:-1]):
+            out.at[ts] = val
+    return out
+
+
+def _compute_district_rice_fraction_from_rasters(
+    district_gdf: gpd.GeoDataFrame,
+    label_rasters: List[Dict[str, Any]],
+    *,
+    district_field: str,
+    class_rice: int = 1,
+    class_nonrice: int = 0,
+    logger: Optional[Any] = None,
+) -> Dict[str, float]:
+    log = logger or _loguru_logger
+    frac_dict: Dict[str, float] = {}
+    for _, row in district_gdf.iterrows():
+        geom = [row.geometry]
+        dist_name_clean = _clean_cat(row[district_field])
+        rice_count = 0
+        nonrice_count = 0
+        for info in label_rasters:
+            path = Path(str(info["path"]))
+            band_index = int(info.get("class_band", 1))
+            if not path.exists():
+                log.warning(f"[rice_mapper_lib] train_xgb: label raster not found: {path}")
+                continue
+            with rasterio.open(path) as src:
+                out_data, _ = rio_mask.mask(src, geom, crop=True, filled=True)
+                band = out_data[band_index - 1]
+                nodata = src.nodata
+                valid = band != nodata if nodata is not None else np.ones_like(band, dtype=bool)
+                if not np.any(valid):
+                    continue
+                vals = band[valid]
+                rice_count += int(np.sum(vals == class_rice))
+                nonrice_count += int(np.sum(vals == class_nonrice))
+        denom = rice_count + nonrice_count
+        frac_dict[dist_name_clean] = (rice_count / float(denom)) if denom > 0 else 0.0
+    return frac_dict
+
+
 @dataclass(frozen=True)
 class TrainXGBConfig:
     paths: RiceMapperPaths
@@ -88,7 +204,8 @@ class TrainXGBConfig:
     model_out: Optional[str] = None
     max_rows: Optional[int] = None
     xgb_params: Optional[Dict[str, Any]] = None
-    
+
+
 def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -> Dict[str, Any]:
     log = logger or _loguru_logger
     paths = cfg.paths
@@ -99,56 +216,385 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
             return Path(raw)
         return default
 
-    s1_path = _resolve_path(cfg.s1_pixels_parquet, paths.results_dir / "s1_pixels_by_gridid.parquet")
-    ndvi_path = _resolve_path(cfg.ndvi_parquet, paths.results_dir / "training_ndvi.parquet")
-    lswi_path = _resolve_path(cfg.lswi_parquet, paths.results_dir / "training_lswi.parquet")
-    dem_path = _resolve_path(cfg.dem_parquet, paths.results_dir / "training_elev_slope.parquet")
-    model_out = _resolve_path(cfg.model_out, paths.results_dir / "model" / "xgb_rice_model.joblib")
+    # Reference-aligned default paths
+    s1_path = _resolve_path(cfg.s1_pixels_parquet, paths.data_dir / "s1_pixels_by_gridid.parquet")
+    ndvi_path = _resolve_path(cfg.ndvi_parquet, paths.ndvi_dir / "training_ndvi.parquet")
+    lswi_path = _resolve_path(cfg.lswi_parquet, paths.lswi_dir / "training_lswi.parquet")
+    dem_path = _resolve_path(cfg.dem_parquet, paths.dem_dir / "training_elev_slope.parquet")
+    model_out = _resolve_path(cfg.model_out, paths.results_dir / "models_v4" / f"xgb_rice_model_{paths.aoi_slug}.joblib")
+    template_tif = Path(config_store.get_str("BALI_TEMPLATE_TIF", str(paths.template_tif)))
+    subprov_shp = Path(config_store.get_str("BALI_SUBPROV_SHP", str(paths.boundaries_dir / "vectorData" / "sub_province.shp")))
+    subprov_field = config_store.get_str("BALI_SUBPROV_FIELD", "admin2Name")
+    district_shp = Path(config_store.get_str("BALI_DISTRICT_SHP", str(paths.boundaries_dir / "gadm41_IDN_shp" / "gadm41_IDN_4.shp")))
+    district_field = config_store.get_str("BALI_DISTRICT_FIELD", "NAME_4")
+    district_shp_ind3 = Path(config_store.get_str("BALI_DISTRICT_SHP_IND3", str(paths.boundaries_dir / "gadm41_IDN_shp" / "gadm41_IDN_3.shp")))
+    district_field_ind3 = config_store.get_str("BALI_DISTRICT_FIELD_IND3", "NAME_3")
+    dist_frac_json = Path(config_store.get_str("BALI_OUT_DISTRICT_FRAC_JSON", str(paths.results_dir / "district_rice_frac_IND_4.json")))
+    dist_frac_json_ind3 = Path(config_store.get_str("BALI_OUT_DISTRICT_FRAC_JSON_IND3", str(paths.results_dir / "district_rice_frac_IND_3.json")))
+    data_year = int(config_store.get_int("DATA_YEAR", 2024))
+    core_regencies = [
+        _clean_cat(s).lower().replace("_", "")
+        for s in str(config_store.get_str("CORE_REGENCIES", "Tabanan,Gianyar")).split(",")
+        if str(s).strip()
+    ]
+
     model_out.parent.mkdir(parents=True, exist_ok=True)
+    dist_frac_json.parent.mkdir(parents=True, exist_ok=True)
+    dist_frac_json_ind3.parent.mkdir(parents=True, exist_ok=True)
 
-    df = _load_parquet(s1_path)
-    _normalize_id(df)
+    # =====================================================
+    # LOAD & PREPARE SENTINEL-1
+    # =====================================================
+    df_raw = _load_parquet(s1_path)
+    _normalize_id(df_raw)
+    if "direction" in df_raw.columns:
+        df_raw = df_raw[df_raw["direction"].astype(str).str.lower().eq("descending")].copy()
+    if "date" not in df_raw.columns:
+        raise KeyError(f"S1 parquet missing required 'date' column: {s1_path}")
+    df_raw["date"] = pd.to_datetime(df_raw["date"], utc=True).dt.tz_convert(None)
+    if {"VV", "VH"}.issubset(df_raw.columns):
+        df_raw["VVVH_linear"] = 10.0 ** ((df_raw["VV"] - df_raw["VH"]) / 10.0)
+    num_cols = [c for c in ["VV", "VH", "VVVH_linear"] if c in df_raw.columns]
 
-    for extra_path in (ndvi_path, lswi_path, dem_path):
-        if extra_path.exists():
-            extra = _load_parquet(extra_path)
-            _normalize_id(extra)
-            df = df.merge(extra, on="pixel_id", how="left")
+    # =====================================================
+    # STEP 1/2/3: 12D median, interpolation, SG smoothing
+    # =====================================================
+    gb_keys = ["pixel_id"] + (["direction"] if "direction" in df_raw.columns else [])
 
-    label_col = _resolve_label(df, cfg.label_col)
-    df[label_col] = _coerce_label(df[label_col])
+    df_12d = (
+        df_raw.groupby(gb_keys, group_keys=True)
+        .apply(lambda g: _resample_12d_median_anchor(g, num_cols))
+        .reset_index()
+        .drop(columns=["level_2"], errors="ignore")
+    )
+    meta_cols = [c for c in ["plot_uid", "grid_id_code", "class", "season", "row", "col"] if c in df_raw.columns]
+    if meta_cols:
+        meta = df_raw.groupby(gb_keys, as_index=False)[meta_cols].first()
+        df_12d = df_12d.merge(meta, on=gb_keys, how="left")
 
+    max_interp_gap = pd.Timedelta("48D")
+    num_cols_12d = [c for c in df_12d.columns if c.endswith("_12d") and pd.api.types.is_numeric_dtype(df_12d[c])]
+    interp_frames: List[pd.DataFrame] = []
+    for _, block in df_12d.groupby(gb_keys, dropna=False):
+        b = block.sort_values("date").set_index("date")
+        for c in num_cols_12d:
+            b[c] = _interpolate_with_max_gap(b[c], max_interp_gap)
+        interp_frames.append(b.reset_index())
+    df_12d_interp = pd.concat(interp_frames, ignore_index=True) if interp_frames else df_12d.copy()
+
+    smooth_frames: List[pd.DataFrame] = []
+    for _, block in df_12d_interp.groupby(gb_keys, dropna=False):
+        b = block.sort_values("date").copy()
+        for base in num_cols:
+            c = f"{base}_12d"
+            if c in b.columns:
+                b[c.replace("_12d", "_sg")] = _sg_smooth_series(b.set_index("date")[c]).values
+        smooth_frames.append(b)
+    df_sg = pd.concat(smooth_frames, ignore_index=True) if smooth_frames else df_12d_interp.copy()
+
+    # =====================================================
+    # DEM merge + topo categories
+    # =====================================================
+    dem = _load_parquet(dem_path).drop_duplicates("pixel_id")
+    _normalize_id(dem)
+    if "slope_pct" in dem.columns:
+        if "slope_deg" not in dem.columns or pd.to_numeric(dem["slope_deg"], errors="coerce").max() <= 1.0:
+            dem["slope_deg"] = pd.to_numeric(dem["slope_pct"], errors="coerce") * 100.0
+    if "elevation" in dem.columns:
+        e = pd.to_numeric(dem["elevation"], errors="coerce").astype("float64")
+        dem["elev_cat"] = np.select([(e <= 500), (e <= 1000)], [1, 2], default=3).astype("float32")
+    if "slope_deg" in dem.columns:
+        sp = pd.to_numeric(dem["slope_deg"], errors="coerce").astype("float64")
+        dem["slope_cat"] = np.select([(sp <= 5), (sp <= 15)], [1, 2], default=3).astype("float32")
+
+    keep_dem_cols = [c for c in ["pixel_id", "elev_cat", "slope_cat", "row", "col", "elevation", "slope_deg"] if c in dem.columns]
+    df_sg = df_sg.merge(dem[keep_dem_cols], on="pixel_id", how="left")
+
+    # =====================================================
+    # FEATURE ENGINEERING (seasonal aggregation)
+    # =====================================================
+    df_feat = df_sg.copy()
+    df_feat["date"] = pd.to_datetime(df_feat["date"])
+    df_feat["month"] = df_feat["date"].dt.month
+
+    if "season" in df_feat.columns:
+        def _in_season_window(season, month):
+            return (season == 1 and 1 <= month <= 7) or (season == 2 and 6 <= month <= 12)
+        df_feat = df_feat[df_feat.apply(lambda r: _in_season_window(r["season"], r["month"]), axis=1)].copy()
+    else:
+        df_feat["season"] = 1
+
+    grp_keys = ["pixel_id", "season"]
+    agg_frames: List[pd.DataFrame] = []
+    for (pid, season), g in df_feat.groupby(grp_keys, dropna=False):
+        row: Dict[str, Any] = {"pixel_id": pid, "season": season}
+        for col in ["VH_sg", "VV_sg", "VVVH_linear_sg"]:
+            if col in g.columns:
+                vals = pd.to_numeric(g[col], errors="coerce").to_numpy(dtype=float)
+                row[f"{col}_max"] = np.nanmax(vals) if np.isfinite(vals).any() else np.nan
+                row[f"{col}_min"] = np.nanmin(vals) if np.isfinite(vals).any() else np.nan
+                row[f"{col}_std"] = np.nanstd(vals) if np.isfinite(vals).any() else np.nan
+        for meta_col in ["plot_uid", "class"]:
+            if meta_col in g.columns:
+                row[meta_col] = g[meta_col].iloc[0]
+        agg_frames.append(pd.DataFrame([row]))
+    agg = pd.concat(agg_frames, ignore_index=True) if agg_frames else pd.DataFrame(columns=["pixel_id", "season"])
+
+    # =====================================================
+    # ADD NDVI + LSWI MIN/MAX/RANGE
+    # =====================================================
+    ndvi = _load_parquet(ndvi_path).drop_duplicates("pixel_id")
+    _normalize_id(ndvi)
+    ndvi_cols = [c for c in ndvi.columns if c.startswith("ndvi_b")]
+    if ndvi_cols:
+        ndvi_vals = ndvi[ndvi_cols].to_numpy(dtype="float32")
+        ndvi_feat = np.array([_compute_min_max_range(v) for v in ndvi_vals], dtype="float32")
+        ndvi_stats = pd.DataFrame(
+            ndvi_feat,
+            columns=[f"ndvi_{data_year}_min", f"ndvi_{data_year}_max", f"ndvi_{data_year}_range"],
+        )
+        ndvi_stats["pixel_id"] = ndvi["pixel_id"].values
+        agg = agg.merge(ndvi_stats, on="pixel_id", how="left")
+
+    lswi = _load_parquet(lswi_path).drop_duplicates("pixel_id")
+    _normalize_id(lswi)
+    lswi_cols = [c for c in lswi.columns if c.startswith("lswi_b")]
+    if lswi_cols:
+        lswi_vals = lswi[lswi_cols].to_numpy(dtype="float32")
+        lswi_feat = np.array([_compute_min_max_range(v) for v in lswi_vals], dtype="float32")
+        lswi_stats = pd.DataFrame(
+            lswi_feat,
+            columns=[f"lswi_{data_year}_min", f"lswi_{data_year}_max", f"lswi_{data_year}_range"],
+        )
+        lswi_stats["pixel_id"] = lswi["pixel_id"].values
+        agg = agg.merge(lswi_stats, on="pixel_id", how="left")
+
+    # =====================================================
+    # SUBPROVINCE + DISTRICT LOOKUP
+    # =====================================================
+    if not template_tif.exists():
+        raise FileNotFoundError(f"Template tif not found: {template_tif}")
+    with rasterio.open(template_tif) as src:
+        template_crs = src.crs
+        template_transform = src.transform
+
+    pix_coords = dem[[c for c in ["pixel_id", "row", "col"] if c in dem.columns]].drop_duplicates("pixel_id").copy()
+    if "row" not in pix_coords.columns or "col" not in pix_coords.columns:
+        if {"pixel_id", "row", "col"}.issubset(df_raw.columns):
+            pix_coords = df_raw[["pixel_id", "row", "col"]].drop_duplicates("pixel_id").copy()
+        else:
+            raise RuntimeError("Could not derive row/col coordinates for pixel spatial joins.")
+
+    rows = pix_coords["row"].to_numpy()
+    cols = pix_coords["col"].to_numpy()
+    xs, ys = rasterio.transform.xy(template_transform, rows, cols, offset="center")
+    pix_coords["x"] = xs
+    pix_coords["y"] = ys
+
+    gdf_pix = gpd.GeoDataFrame(
+        pix_coords,
+        geometry=gpd.points_from_xy(pix_coords["x"], pix_coords["y"]),
+        crs=template_crs,
+    )
+
+    subprov = gpd.read_file(subprov_shp)
+    if subprov.crs is None:
+        raise RuntimeError("SUBPROV_SHP has no CRS defined.")
+    subprov = subprov.to_crs(template_crs)
+
+    gdf_join = gpd.sjoin(
+        gdf_pix[["pixel_id", "geometry"]],
+        subprov[[subprov_field, "geometry"]],
+        how="left",
+        predicate="within",
+    )
+    subprov_df = (
+        gdf_join[["pixel_id", subprov_field]]
+        .rename(columns={subprov_field: "subprov_name"})
+        .drop_duplicates("pixel_id")
+    )
+    subprov_df["subprov_name"] = subprov_df["subprov_name"].astype("string").map(_clean_cat)
+    subprov_cats = sorted(subprov[subprov_field].dropna().astype(str).map(_clean_cat).unique())
+
+    district_gdf = gpd.read_file(district_shp)
+    if district_gdf.crs is None:
+        raise RuntimeError("DISTRICT_SHP has no CRS defined.")
+    if "NAME_1" in district_gdf.columns:
+        district_gdf = district_gdf[district_gdf["NAME_1"] == "Bali"].copy()
+    district_gdf = district_gdf.to_crs(template_crs)
+
+    dist_join = gpd.sjoin(
+        gdf_pix[["pixel_id", "geometry"]],
+        district_gdf[[district_field, "geometry"]],
+        how="left",
+        predicate="within",
+    )
+    district_df = (
+        dist_join[["pixel_id", district_field]]
+        .rename(columns={district_field: "district_name"})
+        .drop_duplicates("pixel_id")
+    )
+    district_df["district_name"] = district_df["district_name"].astype("string").map(_clean_cat)
+
+    district_df_ind3 = pd.DataFrame(columns=["pixel_id", "district_name_3"])
+    district_gdf_ind3 = None
+    if district_shp_ind3.exists():
+        try:
+            district_gdf_ind3 = gpd.read_file(district_shp_ind3)
+            if district_gdf_ind3.crs is None:
+                raise RuntimeError("DISTRICT_SHP_IND3 has no CRS defined.")
+            if "NAME_1" in district_gdf_ind3.columns:
+                district_gdf_ind3 = district_gdf_ind3[district_gdf_ind3["NAME_1"] == "Bali"].copy()
+            district_gdf_ind3 = district_gdf_ind3.to_crs(template_crs)
+            dist_join_ind3 = gpd.sjoin(
+                gdf_pix[["pixel_id", "geometry"]],
+                district_gdf_ind3[[district_field_ind3, "geometry"]],
+                how="left",
+                predicate="within",
+            )
+            district_df_ind3 = (
+                dist_join_ind3[["pixel_id", district_field_ind3]]
+                .rename(columns={district_field_ind3: "district_name_3"})
+                .drop_duplicates("pixel_id")
+            )
+            district_df_ind3["district_name_3"] = district_df_ind3["district_name_3"].astype("string").map(_clean_cat)
+        except Exception as e:
+            log.warning(f"[rice_mapper_lib] train_xgb: could not build level-3 district join: {e}")
+
+    topo = dem.groupby("pixel_id", as_index=False)[[c for c in ["elev_cat", "slope_cat"] if c in dem.columns]].first()
+    topo = topo.merge(subprov_df, on="pixel_id", how="left")
+    topo = topo.merge(district_df, on="pixel_id", how="left")
+    if not district_df_ind3.empty:
+        topo = topo.merge(district_df_ind3, on="pixel_id", how="left")
+
+    elev_cats = [1, 2, 3]
+    slope_cats = [1, 2, 3]
+    elev_dum = _one_hot_fixed(topo.get("elev_cat", np.nan), "elevcat", elev_cats)
+    slope_dum = _one_hot_fixed(topo.get("slope_cat", np.nan), "slopecat", slope_cats)
+    subprov_dum = _one_hot_fixed(topo.get("subprov_name", pd.Series([], dtype="string")), "subprov", subprov_cats)
+    topo_cols = [c for c in ["pixel_id", "subprov_name", "district_name", "district_name_3"] if c in topo.columns]
+    topo = pd.concat([topo[topo_cols], elev_dum, slope_dum, subprov_dum], axis=1)
+    agg = agg.merge(topo, on="pixel_id", how="left")
+
+    # =====================================================
+    # LABEL + TRAIN/TEST SPLIT
+    # =====================================================
+    label_col = _resolve_label(agg, cfg.label_col)
+    agg[label_col] = _coerce_label(agg[label_col])
+    agg = agg.dropna(subset=[label_col]).copy()
     if cfg.max_rows:
-        df = df.sample(n=min(int(cfg.max_rows), len(df)), random_state=42)
+        agg = agg.sample(n=min(int(cfg.max_rows), len(agg)), random_state=42)
 
-    subprov_col = None
-    for col in ("subprov_name", "regency_name", "district_name"):
-        if col in df.columns:
-            subprov_col = col
-            break
+    unique_plots = agg["plot_uid"].dropna().unique() if "plot_uid" in agg.columns else np.array([])
+    if len(unique_plots) > 1:
+        train_plots, test_plots = train_test_split(unique_plots, test_size=0.2, random_state=42)
+        train_df = agg[agg["plot_uid"].isin(train_plots)].reset_index(drop=True)
+        test_df = agg[agg["plot_uid"].isin(test_plots)].reset_index(drop=True)
+    else:
+        train_df, test_df = train_test_split(
+            agg.reset_index(drop=True),
+            test_size=0.2 if len(agg) > 5 else 0.5,
+            random_state=42,
+            stratify=agg[label_col] if agg[label_col].nunique() > 1 else None,
+        )
 
-    subprov_categories = []
-    if subprov_col:
-        cleaned = df[subprov_col].astype(str).map(_clean_cat)
-        subprov_categories = sorted({c for c in cleaned if c})
-        if subprov_categories:
-            dummies = pd.get_dummies(cleaned, prefix="subprov").astype("uint8")
-            df = pd.concat([df, dummies], axis=1)
+    # =====================================================
+    # FEATURE LIST (reference-style)
+    # =====================================================
+    feature_cols = [
+        "VV_sg_max", "VV_sg_min", "VV_sg_std",
+        "VH_sg_max", "VH_sg_min", "VH_sg_std",
+        "VVVH_linear_sg_max", "VVVH_linear_sg_min", "VVVH_linear_sg_std",
+        f"ndvi_{data_year}_min", f"ndvi_{data_year}_max", f"ndvi_{data_year}_range",
+        f"lswi_{data_year}_min", f"lswi_{data_year}_max", f"lswi_{data_year}_range",
+    ] + [f"elevcat_{c}" for c in elev_cats] + [f"slopecat_{c}" for c in slope_cats] + [f"subprov_{c}" for c in subprov_cats]
 
-    feature_cols = []
-    for col in df.columns:
-        if col in ("pixel_id", label_col):
-            continue
-        if pd.api.types.is_numeric_dtype(df[col]):
-            feature_cols.append(col)
+    for c in feature_cols:
+        if c not in train_df.columns:
+            train_df[c] = np.nan
+        if c not in test_df.columns:
+            test_df[c] = np.nan
 
-    if not feature_cols:
-        raise RuntimeError("No numeric feature columns found for training.")
+    X_train = train_df[feature_cols].replace([np.inf, -np.inf], np.nan)
+    X_test = test_df[feature_cols].replace([np.inf, -np.inf], np.nan)
+    medians = X_train.median(numeric_only=True)
+    X_train = X_train.fillna(medians)
+    X_test = X_test.fillna(medians)
+    y_train = train_df[label_col].astype(int)
+    y_test = test_df[label_col].astype(int)
 
-    X = df[feature_cols].replace([np.inf, -np.inf], np.nan)
-    medians = X.median(numeric_only=True)
-    X = X.fillna(medians.to_dict())
-    y = df[label_col].astype("int64")
+    # =====================================================
+    # SAMPLE WEIGHTS (regency + district priors)
+    # =====================================================
+    if "subprov_name" not in train_df.columns:
+        train_df["subprov_name"] = ""
+    if "district_name" not in train_df.columns:
+        train_df["district_name"] = ""
+    if "district_name_3" not in train_df.columns:
+        train_df["district_name_3"] = ""
+
+    reg_norm = (
+        train_df["subprov_name"]
+        .astype(str)
+        .str.replace(r"[\s_]+", "", regex=True)
+        .str.lower()
+    )
+    is_tabanan = reg_norm.str.contains("tabanan", na=False)
+    is_gianyar = reg_norm.str.contains("gianyar", na=False)
+    is_buleleng = reg_norm.str.contains("buleleng", na=False)
+    is_badung = reg_norm.str.contains("badung", na=False)
+    is_jembrana = reg_norm.str.contains("jembrana", na=False)
+    is_bangli = reg_norm.str.contains("bangli", na=False)
+    is_klungkung = reg_norm.str.contains("klungkung", na=False)
+    is_karang = reg_norm.str.contains("karangasem", na=False)
+    is_denpasar = reg_norm.str.contains("denpasar", na=False)
+    is_rice = (y_train == 1)
+    is_nonrice = (y_train == 0)
+
+    sample_weight = np.ones(len(train_df), dtype="float32")
+    sample_weight[is_rice & (is_tabanan | is_gianyar)] *= 3.0
+    sample_weight[is_rice & (is_buleleng | is_badung)] *= 2.5
+    sample_weight[is_rice & (is_bangli | is_klungkung | is_jembrana)] *= 1.5
+    sample_weight[is_rice & (is_denpasar | is_karang)] *= 1.0
+    sample_weight[is_nonrice & (is_tabanan | is_gianyar)] *= 1.0
+    sample_weight[is_nonrice & (is_buleleng | is_badung)] *= 1.2
+    sample_weight[is_nonrice & (is_bangli | is_klungkung | is_jembrana)] *= 1.5
+    sample_weight[is_nonrice & is_karang] *= 2.5
+    sample_weight[is_nonrice & is_denpasar] *= 3.0
+
+    label_rasters = [
+        {"path": str(paths.data_dir / "1st_season_10m.tif"), "class_band": 1},
+        {"path": str(paths.data_dir / "2nd_season_10m.tif"), "class_band": 1},
+    ]
+    dist_frac_dict_4 = _compute_district_rice_fraction_from_rasters(
+        district_gdf,
+        label_rasters,
+        district_field=district_field,
+        logger=log,
+    )
+    with open(dist_frac_json, "w") as f:
+        json.dump({k: float(v) for k, v in dist_frac_dict_4.items()}, f)
+
+    dist_frac_dict_3: Dict[str, float] = {}
+    if district_gdf_ind3 is not None:
+        dist_frac_dict_3 = _compute_district_rice_fraction_from_rasters(
+            district_gdf_ind3,
+            label_rasters,
+            district_field=district_field_ind3,
+            logger=log,
+        )
+        with open(dist_frac_json_ind3, "w") as f:
+            json.dump({k: float(v) for k, v in dist_frac_dict_3.items()}, f)
+
+    dist_frac_train = train_df["district_name"].astype(str).map(dist_frac_dict_4)
+    use_ind3 = is_buleleng | is_badung | is_bangli | is_jembrana | is_klungkung
+    if dist_frac_dict_3:
+        dist_frac_ind3 = train_df["district_name_3"].astype(str).map(dist_frac_dict_3)
+        dist_frac_train = dist_frac_train.where(~use_ind3, dist_frac_ind3)
+    dist_frac_train = dist_frac_train.fillna(0.0)
+    no_rice_zone = (dist_frac_train == 0.0) & (~(is_tabanan | is_gianyar))
+    sample_weight[no_rice_zone & is_nonrice] *= 5.0
+    sample_weight[no_rice_zone & is_rice] *= 0.5
 
     # default params defined as https://github.com/WRI-Indonesia/wri-rice-mapper/blob/main/main_ML.py within xgb_model variable
     params = {
@@ -165,16 +611,72 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         params.update(cfg.xgb_params)
 
     model = XGBClassifier(**params)
-    model.fit(X, y)
+    model.fit(X_train.astype("float32"), y_train, sample_weight=sample_weight)
 
-    from datetime import datetime
+    y_pred = model.predict(X_test.astype("float32"))
+    y_proba = model.predict_proba(X_test.astype("float32"))[:, 1]
+    log.info("[rice_mapper_lib] train_xgb: classification report")
+    try:
+        log.info(classification_report(y_test, y_pred, digits=3, zero_division=0))
+        log.info(f"[rice_mapper_lib] train_xgb: confusion matrix\n{confusion_matrix(y_test, y_pred)}")
+        log.info(f"[rice_mapper_lib] train_xgb: f1={f1_score(y_test, y_pred):.4f}")
+    except Exception:
+        pass
+
+    # Suggested thresholds (saved for inference diagnostics)
+    ndvi_thresholds: Dict[str, Any] = {}
+    lswi_thresholds: Dict[str, Any] = {}
+    ndvi_rng_col = f"ndvi_{data_year}_range"
+    ndvi_max_col = f"ndvi_{data_year}_max"
+    ndvi_min_col = f"ndvi_{data_year}_min"
+    lswi_rng_col = f"lswi_{data_year}_range"
+    lswi_max_col = f"lswi_{data_year}_max"
+    lswi_min_col = f"lswi_{data_year}_min"
+
+    ndvi_thresh_df = (
+        agg.dropna(subset=[c for c in [ndvi_min_col, ndvi_max_col, ndvi_rng_col] if c in agg.columns])
+        .groupby("pixel_id", as_index=False)[[label_col, ndvi_min_col, ndvi_max_col, ndvi_rng_col]]
+        .first()
+        if all(c in agg.columns for c in [ndvi_min_col, ndvi_max_col, ndvi_rng_col])
+        else pd.DataFrame()
+    )
+    if not ndvi_thresh_df.empty:
+        rice_ndvi = ndvi_thresh_df[ndvi_thresh_df[label_col] == 1]
+        ndvi_thresholds = {
+            "ndvi_range_min": _q(rice_ndvi[ndvi_rng_col], 10) if not rice_ndvi.empty else np.nan,
+            "peak_min": _q(rice_ndvi[ndvi_max_col], 10) if not rice_ndvi.empty else np.nan,
+            "valley_max": _q(rice_ndvi[ndvi_min_col], 90) if not rice_ndvi.empty else np.nan,
+            "ndvi_range_thresh_p10": _q(rice_ndvi[ndvi_rng_col], 10) if not rice_ndvi.empty else np.nan,
+        }
+
+    lswi_thresh_df = (
+        agg.dropna(subset=[c for c in [lswi_min_col, lswi_max_col, lswi_rng_col] if c in agg.columns])
+        .groupby("pixel_id", as_index=False)[[label_col, lswi_min_col, lswi_max_col, lswi_rng_col]]
+        .first()
+        if all(c in agg.columns for c in [lswi_min_col, lswi_max_col, lswi_rng_col])
+        else pd.DataFrame()
+    )
+    if not lswi_thresh_df.empty:
+        rice_lswi = lswi_thresh_df[lswi_thresh_df[label_col] == 1]
+        lswi_thresholds = {
+            "lswi_range_min": _q(rice_lswi[lswi_rng_col], 10) if not rice_lswi.empty else np.nan,
+            "peak_min": _q(rice_lswi[lswi_max_col], 10) if not rice_lswi.empty else np.nan,
+            "valley_max": _q(rice_lswi[lswi_min_col], 90) if not rice_lswi.empty else np.nan,
+            "lswi_min_noncore": _q(rice_lswi[lswi_min_col], 10) if not rice_lswi.empty else np.nan,
+        }
+
     artifact = {
         "model": model,
         "feature_cols": feature_cols,
         "feature_medians": medians,
         "trained_at": datetime.utcnow().isoformat() + "Z",
         "model_type": "XGBoost",
-        "subprov_categories": subprov_categories,
+        "model_params": model.get_params(),
+        "subprov_categories": subprov_cats,
+        "aoi_names": paths.aoi_names or [paths.aoi_slug],
+        "ndvi_thresholds": ndvi_thresholds,
+        "lswi_thresholds": lswi_thresholds,
+        "core_regencies": core_regencies,
     }
     joblib.dump(artifact, model_out)
 
@@ -182,14 +684,22 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
 
     return {
         "model_path": str(model_out),
-        "rows": int(len(df)),
+        "rows": int(len(agg)),
+        "train_rows": int(len(train_df)),
+        "test_rows": int(len(test_df)),
         "features": len(feature_cols),
         "label_col": label_col,
-        "subprov_categories": subprov_categories,
+        "subprov_categories": subprov_cats,
+        "district_frac_json": str(dist_frac_json),
+        "district_frac_json_ind3": str(dist_frac_json_ind3),
+        "f1": float(f1_score(y_test, y_pred)) if len(test_df) else None,
         "inputs": {
             "s1_pixels": str(s1_path),
             "ndvi": str(ndvi_path),
             "lswi": str(lswi_path),
             "dem": str(dem_path),
+            "template": str(template_tif),
+            "subprov_shp": str(subprov_shp),
+            "district_shp": str(district_shp),
         },
     }

@@ -15,12 +15,13 @@ class RiceMapperPaths:
     """
     Centralized path construction for the rice ML pipeline.
 
-    This removes hardcoded paths by anchoring everything to a single `base_dir`
-    and a well-defined AOI slug.
+    Aligns with wri-rice-mapper layout:
+    - boundaries/bali_10m_template.tif, boundaries/dem/, boundaries/vectorData/
+    - ndvi/, lswi/, S1A/, results/s1_pixels_*_ds/, results/id_slices_*, etc.
     """
 
     base_dir: str = "/app/data"
-    aoi_names: Optional[List[str]] = None  # e.g. ["Tabanan", "Gianyar"]
+    aoi_names: Optional[List[str]] = None  # e.g. ["Tabanan"] or ["Karang Asem"]
 
     @property
     def base(self) -> Path:
@@ -39,6 +40,21 @@ class RiceMapperPaths:
         return self.base / "boundaries"
 
     @property
+    def dem_dir(self) -> Path:
+        """DEM and slope outputs: bali_elev_slope_utm32750_on_template.tif, {aoi}_elev_slope.parquet."""
+        return self.boundaries_dir / "dem"
+
+    @property
+    def data_dir(self) -> Path:
+        """Training data (e.g. 1st_season_10m.tif, 2nd_season_10m.tif) and s1_pixels_by_gridid.parquet."""
+        return self.base / "data"
+
+    @property
+    def template_tif(self) -> Path:
+        """Bali 10-m grid template (from submit_reproject_to_Bali_grid.sh)."""
+        return self.boundaries_dir / "bali_10m_template.tif"
+
+    @property
     def results_dir(self) -> Path:
         return self.base / "results"
 
@@ -54,8 +70,73 @@ class RiceMapperPaths:
     def imagery_dir(self) -> Path:
         return self.base / "imageries"
 
+    # ---------- Inference prep outputs (WRI layout) ----------
+    @property
+    def elev_slope_template_tif(self) -> Path:
+        """Full Bali DEM+slope on template (training and inference)."""
+        return self.dem_dir / "bali_elev_slope_utm32750_on_template.tif"
+
+    @property
+    def elev_slope_inference_parquet(self) -> Path:
+        """Per-AOI elevation/slope parquet for inference (main_DEM.py --inference)."""
+        return self.dem_dir / f"{self.aoi_slug}_elev_slope.parquet"
+
+    @property
+    def ndvi_inference_parquet(self) -> Path:
+        """NDVI parquet for inference. WRI uses ndvi/_ndvi.parquet or per-AOI."""
+        return self.ndvi_dir / f"{self.aoi_slug}_ndvi.parquet"
+
+    @property
+    def ndvi_template_tif(self) -> Path:
+        """Full Bali NDVI stack on template (main_ndvi.py output)."""
+        return self.ndvi_dir / "bali_ndvi_utm32750_on_template.tif"
+
+    @property
+    def lswi_template_tif(self) -> Path:
+        """Full Bali LSWI stack on template (main_lswi.py output)."""
+        return self.lswi_dir / "bali_lswi_utm32750_on_template.tif"
+
+    @property
+    def lswi_inference_parquet(self) -> Path:
+        """LSWI parquet for inference. WRI uses lswi/_lswi.parquet or per-AOI."""
+        return self.lswi_dir / f"{self.aoi_slug}_lswi.parquet"
+
+    @property
+    def s1_pixels_dataset_dir(self) -> Path:
+        """Per-pixel VV/VH dataset for AOI (run_one_pairs.py output)."""
+        return self.results_dir / f"s1_pixels_{self.aoi_slug}_ds"
+
+    @property
+    def id_slices_dir(self) -> Path:
+        """build_id_slices.py output directory."""
+        return self.results_dir / f"id_slices_{self.aoi_slug}"
+
+    @property
+    def ts_shards_dir(self) -> Path:
+        """run_timeseries_slices.py output directory."""
+        return self.results_dir / f"{self.aoi_slug}_ts_12d_sg_shards"
+
+    @property
+    def infer_shards_dir(self) -> Path:
+        """run_inference_slice output directory."""
+        return self.results_dir / f"{self.aoi_slug}_infer_shards"
+
+    @property
+    def inference_out_dir(self) -> Path:
+        """merge_inference_to_tif output directory (final GeoTIFFs)."""
+        return self.results_dir / "inference"
+
     def ensure_dirs(self) -> None:
-        for p in (self.logs_dir, self.results_dir, self.ndvi_dir, self.lswi_dir):
+        for p in (
+            self.logs_dir,
+            self.results_dir,
+            self.ndvi_dir,
+            self.lswi_dir,
+            self.boundaries_dir,
+            self.dem_dir,
+            self.data_dir,
+            self.inference_out_dir,
+        ):
             p.mkdir(parents=True, exist_ok=True)
 
 

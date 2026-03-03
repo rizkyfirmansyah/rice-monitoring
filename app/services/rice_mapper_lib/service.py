@@ -5,8 +5,20 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+import re
 
-from .models import RiceMapperPaths, merge_inference_shards_to_tifs, run_inference_slice, run_timeseries_slice, build_id_slices
+from .models import (
+    RiceMapperPaths,
+    merge_inference_shards_to_tifs,
+    merge_inference_to_tif,
+    run_inference_slice,
+    run_timeseries_slice,
+    build_id_slices,
+    run_prep_inference,
+    run_pairs_from_index_csv,
+    prepare_pairs,
+    PreparePairsConfig,
+)
 from app.services import config_store
 
 
@@ -79,17 +91,28 @@ class RiceTrainingService:
 
 class RiceInferenceService:
     """
+    Rice mapper inference pipeline (aligned with wri-rice-mapper workflow).
 
-    The current pipeline:
-      - build_id_slices.py (creates slice_XXXX.parquet files - PREREQUISITE)
-      - run_timeseries_slices.py (processes each slice)
-      - run_inference_slice.py (runs ML model on each timeseries slice)
-      - merge_inference_to_tif.py (merges all inference shards into final GeoTIFFs)
-      - (optional) main_ndvi.py / main_lswi.py / main_DEM.py
-    
+    Full pipeline order (equivalent to workflow.sh + prepInference.sh):
+
+    1. Prep inference (this step):
+       - DEM: regrid DEM+slope to template, mask by AOI → boundaries/dem/{AOI}_elev_slope.parquet
+       - NDVI/LSWI: optional, via main_ndvi.py / main_lswi.py when scripts exist
+    2. prepare_pairs: match VV/VH files into results/pairs_index.csv
+    3. run_pairs: iterate rows in results/pairs_index.csv and extract per-pixel VV/VH
+       for AOI → results/s1_pixels_{AOI}_ds/
+    4. build_id_slices: build pixel ID slices → results/id_slices_{AOI}/
+    5. timeseries: 12-day interpolated + smoothed time series → results/{AOI}_ts_12d_sg_shards/
+    6. run_inference_slice / run_inference_array: XGBoost inference per shard
+       → results/{AOI}_infer_shards/
+    7. merge_inference_to_tif: merge shards to GeoTIFFs
+       → results/inference/{AOI}_class_xgb.tif, _prob_xgb.tif
+
     Prerequisites:
-      - S1 pixels dataset must exist at: <base_dir>/results/s1_pixels_<AOI>_ds/
-        This is typically created by Step 2 (RS Preprocessing) or a pairs extraction step.
+      - S1 pixels dataset at results/s1_pixels_{AOI}_ds/ (from pairs extraction step).
+      - Template boundaries/bali_10m_template.tif.
+      - For prep_inference DEM: boundaries/surfaceData/dem_to_s1.tif (or BALI_DEM_TIF),
+        boundaries/vectorData/sub_province.shp (or BALI_SUBPROV_SHP).
     """
 
     def __init__(self, *, logger: Optional[Any] = None):
@@ -110,7 +133,69 @@ class RiceInferenceService:
             step_type = str(step.get("type") or step.get("name") or "").strip()
             step_cfg = step.get("config") or {}
 
-            if step_type == "build_id_slices":
+            if step_type == "prep_inference":
+                # Prep inference: DEM, NDVI, LSWI (in-process and/or external scripts) for chosen AOI
+                aoi2 = str(step_cfg.get("aoi") or aoi)
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                run_dem = step_cfg.get("run_dem", True)
+                run_ndvi = step_cfg.get("run_ndvi", False)
+                run_lswi = step_cfg.get("run_lswi", False)
+                run_ndvi_script = step_cfg.get("run_ndvi_script", False)
+                run_lswi_script = step_cfg.get("run_lswi_script", False)
+                script_base = step_cfg.get("script_base_dir") or base
+                data_year = step_cfg.get("data_year") or config_store.get_int("DATA_YEAR", 2024)
+                result = run_prep_inference(
+                    paths=p2,
+                    run_dem=run_dem,
+                    run_ndvi=run_ndvi,
+                    run_lswi=run_lswi,
+                    run_ndvi_script=run_ndvi_script,
+                    run_lswi_script=run_lswi_script,
+                    script_base_dir=script_base,
+                    data_year=data_year,
+                    logger=self.logger,
+                )
+                executed.append({"type": step_type, "ok": True, "result": result})
+                continue
+            elif step_type == "prepare_pairs":
+                # Equivalent to submit_index.sh -> prepare_pairs.py
+                aoi2 = str(step_cfg.get("aoi") or aoi)
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                result = prepare_pairs(
+                    cfg=PreparePairsConfig(
+                        paths=p2,
+                        s1_dir=step_cfg.get("s1_dir"),
+                        vv_dir=step_cfg.get("vv_dir"),
+                        vh_dir=step_cfg.get("vh_dir"),
+                        out_pairs_csv=step_cfg.get("pairs_csv"),
+                    ),
+                    logger=self.logger,
+                )
+                res_ok = bool(int(result.get("rows", 0)) > 0)
+                executed.append({"type": step_type, "ok": res_ok, "result": result})
+                if not res_ok:
+                    raise RuntimeError(f"Rice inference step failed: {step_type}")
+                continue
+            elif step_type == "run_pairs":
+                # Equivalent to scripts/run_pairs.sh: run all pairs from pairs_index.csv
+                aoi2 = str(step_cfg.get("aoi") or aoi)
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                aoi_names = step_cfg.get("aoi_names")
+                if not aoi_names:
+                    aoi_names = [x.strip() for x in str(aoi2).split(",") if x.strip()]
+                pairs_csv = step_cfg.get("pairs_csv")
+                result = run_pairs_from_index_csv(
+                    paths=p2,
+                    aoi_names=aoi_names,
+                    pairs_csv=pairs_csv,
+                    logger=self.logger,
+                )
+                res_ok = bool(int(result.get("processed", 0)) >= 0)
+                executed.append({"type": step_type, "ok": res_ok, "result": result})
+                if not res_ok:
+                    raise RuntimeError(f"Rice inference step failed: {step_type}")
+                continue
+            elif step_type == "build_id_slices":
                 # Build ID slices: prerequisite step that creates slice_XXXX.parquet files
                 aoi2 = str(step_cfg.get("aoi") or aoi)
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
@@ -131,18 +216,104 @@ class RiceInferenceService:
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
                 outp = run_timeseries_slice(paths=p2, slice_idx=idx, logger=self.logger)
                 res_ok = True if outp else True
-            elif step_type == "inference":
-                idx = int(step_cfg.get("index", 0))
+            elif step_type in ("run_inference_slice", "inference"):
+                # Explicit reference-style naming: run_inference_slice.py --index <slice>
+                idx = int(step_cfg.get("index", step_cfg.get("slice_id", 0)))
                 aoi2 = str(step_cfg.get("aoi") or aoi)
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
                 model_path = step_cfg.get("xgb_model_path") or config_store.get_str("XGB_MODEL_PATH", "")
                 model_path = model_path if str(model_path).strip() else None
-                outp = run_inference_slice(paths=p2, slice_id=idx, xgb_model_path=model_path, logger=self.logger)
+                outp = run_inference_slice(
+                    paths=p2,
+                    slice_id=idx,
+                    template_tif=step_cfg.get("template_tif"),
+                    ts_shards_dir=step_cfg.get("ts_shards_dir"),
+                    out_dir=step_cfg.get("out_dir"),
+                    xgb_model_path=model_path,
+                    dem_parquet=step_cfg.get("dem_parquet"),
+                    ndvi_parquet=step_cfg.get("ndvi_parquet"),
+                    lswi_parquet=step_cfg.get("lswi_parquet"),
+                    regency_shp=step_cfg.get("regency_shp"),
+                    regency_field=str(step_cfg.get("regency_field", "district")),
+                    district_shp=step_cfg.get("district_shp"),
+                    district_field=str(step_cfg.get("district_field", "village")),
+                    district_rice_json=step_cfg.get("district_rice_json"),
+                    district_shp_ind3=step_cfg.get("district_shp_ind3"),
+                    district_field_ind3=str(step_cfg.get("district_field_ind3", "subdist")),
+                    district_rice_json_ind3=step_cfg.get("district_rice_json_ind3"),
+                    keep_only_direction=step_cfg.get("keep_only_direction"),
+                    data_year=int(step_cfg.get("data_year", config_store.get_int("DATA_YEAR", 2025))),
+                    logger=self.logger,
+                )
                 res_ok = True if outp else False
-            elif step_type == "merge":
+            elif step_type == "run_inference_array":
+                # Reference-style "run_inference_array.sh": run many run_inference_slice tasks.
                 aoi2 = str(step_cfg.get("aoi") or aoi)
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
-                outs = merge_inference_shards_to_tifs(paths=p2, logger=self.logger)
+
+                # Determine indices to run (priority: explicit -> num_slices -> detect ts shards)
+                idx_list = step_cfg.get("indices")
+                if idx_list and isinstance(idx_list, list):
+                    indices = [int(x) for x in idx_list]
+                else:
+                    num_slices = int(step_cfg.get("num_slices", 0))
+                    if num_slices > 0:
+                        indices = list(range(num_slices))
+                    else:
+                        ts_dir = Path(step_cfg.get("ts_shards_dir") or (p2.results_dir / f"{p2.aoi_slug}_ts_12d_sg_shards"))
+                        if ts_dir.exists():
+                            indices = []
+                            for p in sorted(ts_dir.glob("ts_slice_*.parquet")):
+                                m = re.search(r"ts_slice_(\d{4})\.parquet$", p.name)
+                                if m:
+                                    indices.append(int(m.group(1)))
+                        else:
+                            indices = []
+
+                model_path = step_cfg.get("xgb_model_path") or config_store.get_str("XGB_MODEL_PATH", "")
+                model_path = model_path if str(model_path).strip() else None
+                outputs: List[str] = []
+                for idx in indices:
+                    outp = run_inference_slice(
+                        paths=p2,
+                        slice_id=int(idx),
+                        template_tif=step_cfg.get("template_tif"),
+                        ts_shards_dir=step_cfg.get("ts_shards_dir"),
+                        out_dir=step_cfg.get("out_dir"),
+                        xgb_model_path=model_path,
+                        dem_parquet=step_cfg.get("dem_parquet"),
+                        ndvi_parquet=step_cfg.get("ndvi_parquet"),
+                        lswi_parquet=step_cfg.get("lswi_parquet"),
+                        regency_shp=step_cfg.get("regency_shp"),
+                        regency_field=str(step_cfg.get("regency_field", "district")),
+                        district_shp=step_cfg.get("district_shp"),
+                        district_field=str(step_cfg.get("district_field", "village")),
+                        district_rice_json=step_cfg.get("district_rice_json"),
+                        district_shp_ind3=step_cfg.get("district_shp_ind3"),
+                        district_field_ind3=str(step_cfg.get("district_field_ind3", "subdist")),
+                        district_rice_json_ind3=step_cfg.get("district_rice_json_ind3"),
+                        keep_only_direction=step_cfg.get("keep_only_direction"),
+                        data_year=int(step_cfg.get("data_year", config_store.get_int("DATA_YEAR", 2025))),
+                        logger=self.logger,
+                    )
+                    if outp:
+                        outputs.append(str(outp))
+                res_ok = len(outputs) >= 0
+                executed.append({"type": step_type, "ok": res_ok, "result": {"indices": indices, "outputs": outputs}})
+                if not res_ok:
+                    raise RuntimeError(f"Rice inference step failed: {step_type}")
+                continue
+            elif step_type in ("merge_inference_to_tif", "merge"):
+                aoi2 = str(step_cfg.get("aoi") or aoi)
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                outs = merge_inference_to_tif(
+                    paths=p2,
+                    variant_tag=str(step_cfg.get("variant_tag", "xgb")),
+                    infer_dir=step_cfg.get("infer_dir"),
+                    template_tif=step_cfg.get("template_tif"),
+                    out_dir=step_cfg.get("out_dir"),
+                    logger=self.logger,
+                )
                 res_ok = True if outs else False
             else:
                 # Unknown steps are skipped (keeps backward compatibility)
@@ -166,29 +337,63 @@ def generate_inference_steps_for_all_slices(
     *,
     aoi: str,
     num_slices: int = 90,
+    include_prep_inference: bool = False,
+    include_prepare_pairs: bool = False,
+    include_run_pairs: bool = False,
     include_build_id_slices: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Helper function to generate inference steps for all slices.
-    
+
     This is useful when you want to process all slices (0 to num_slices-1)
     instead of just slice 0.
-    
+
     Args:
         aoi: AOI name (e.g., "Tabanan", "Gianyar")
         num_slices: Number of slices to process (default: 90)
+        include_prep_inference: If True, prepend prep_inference (DEM + optional NDVI/LSWI)
+        include_prepare_pairs: Whether to include prepare_pairs step after prep (default: False)
+        include_run_pairs: Whether to include run_pairs step after prepare_pairs (default: False)
         include_build_id_slices: Whether to include build_id_slices step (default: True)
-    
+
     Returns:
         List of step dictionaries ready to pass to RiceInferenceService.run()
-    
+
     Example:
-        steps = generate_inference_steps_for_all_slices(aoi="Tabanan", num_slices=90)
+        steps = generate_inference_steps_for_all_slices(aoi="Tabanan", num_slices=90, include_prep_inference=True)
         svc = RiceInferenceService(logger=logger)
         svc.run(cfg=cfg, steps=steps)
     """
     steps: List[Dict[str, Any]] = []
-    
+
+    if include_prep_inference:
+        steps.append({
+            "name": "prep_inference",
+            "type": "prep_inference",
+            "config": {
+                "aoi": aoi,
+                "run_dem": True,
+                "run_ndvi": False,
+                "run_lswi": False,
+                "run_ndvi_script": False,
+                "run_lswi_script": False,
+            },
+        })
+
+    if include_prepare_pairs:
+        steps.append({
+            "name": "prepare_pairs",
+            "type": "prepare_pairs",
+            "config": {"aoi": aoi},
+        })
+
+    if include_run_pairs:
+        steps.append({
+            "name": "run_pairs",
+            "type": "run_pairs",
+            "config": {"aoi": aoi},
+        })
+
     if include_build_id_slices:
         steps.append({
             "name": "build_id_slices",
@@ -204,19 +409,19 @@ def generate_inference_steps_for_all_slices(
             "config": {"index": i, "aoi": aoi}
         })
     
-    # Generate inference steps for all slices
+    # Generate run_inference_slice steps for all slices
     for i in range(num_slices):
         steps.append({
-            "name": f"inference_{i:04d}",
-            "type": "inference",
+            "name": f"run_inference_slice_{i:04d}",
+            "type": "run_inference_slice",
             "config": {"index": i, "aoi": aoi}
         })
     
     # Merge step (runs once at the end)
     steps.append({
-        "name": "merge",
-        "type": "merge",
-        "config": {}
+        "name": "merge_inference_to_tif",
+        "type": "merge_inference_to_tif",
+        "config": {"variant_tag": "xgb"}
     })
     
     return steps

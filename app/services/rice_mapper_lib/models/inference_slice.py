@@ -147,8 +147,13 @@ def run_inference_slice(
 
     model_p = Path(xgb_model_path) if xgb_model_path else (paths.results_dir / "model" / "xgb_rice_model.joblib")
     dem_p = Path(dem_parquet) if dem_parquet else (paths.boundaries_dir / "dem" / f"{aoi_name}_elev_slope.parquet")
-    ndvi_p = Path(ndvi_parquet) if ndvi_parquet else (paths.ndvi_dir / f"{aoi_name}_ndvi.parquet")
-    lswi_p = Path(lswi_parquet) if lswi_parquet else (paths.lswi_dir / f"{aoi_name}_lswi.parquet")
+    ndvi_p = Path(ndvi_parquet) if ndvi_parquet else paths.ndvi_inference_parquet
+    lswi_p = Path(lswi_parquet) if lswi_parquet else paths.lswi_inference_parquet
+    # WRI layout: single ndvi/_ndvi.parquet, lswi/_lswi.parquet for inference
+    if not ndvi_p.exists() and (paths.ndvi_dir / "_ndvi.parquet").exists():
+        ndvi_p = paths.ndvi_dir / "_ndvi.parquet"
+    if not lswi_p.exists() and (paths.lswi_dir / "_lswi.parquet").exists():
+        lswi_p = paths.lswi_dir / "_lswi.parquet"
 
     reg_shp = Path(regency_shp) if regency_shp else (paths.boundaries_dir / "administrative" / "district.shp")
     dist_shp = Path(district_shp) if district_shp else (paths.boundaries_dir / "administrative" / "village.shp")

@@ -120,6 +120,31 @@ def merge_inference_shards_to_tifs(
     return {"class_tif": str(out_class), "prob_tif": str(out_prob)}
 
 
+def merge_inference_to_tif(
+    *,
+    paths: RiceMapperPaths,
+    variant_tag: str = "xgb",
+    infer_dir: Optional[str] = None,
+    template_tif: Optional[str] = None,
+    out_dir: Optional[str] = None,
+    logger: Optional[Any] = None,
+) -> Dict[str, str]:
+    """
+    Reference-style alias for merge_inference_to_tif.py behavior.
+
+    Keeps naming aligned with the legacy script step:
+      submit_merge_inference_to_tif.sh -> merge_inference_to_tif.py
+    """
+    return merge_inference_shards_to_tifs(
+        paths=paths,
+        variant_tag=variant_tag,
+        infer_dir=infer_dir,
+        template_tif=template_tif,
+        out_dir=out_dir,
+        logger=logger,
+    )
+
+
 
 
 
