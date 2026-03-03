@@ -10,7 +10,7 @@ import runpy
 import json
 import hashlib
 
-from app.database import Job, JobStatus, PipelineExecution, ConfigVar
+from app.database import Job, JobStatus, PipelineExecution
 from app.logging_handler import setup_logging
 from app.config import settings
 from app.services import config_store
@@ -33,6 +33,203 @@ class PipelineOrchestrator:
         self.db_session.commit()
         self.db_session.refresh(job)
         return job
+
+    @staticmethod
+    def _is_missing(v: Any) -> bool:
+        return v is None or v == "" or v == [] or v == {}
+
+    @classmethod
+    def _deep_merge(cls, base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Recursive dict merge where `override` has priority.
+        """
+        out: Dict[str, Any] = dict(base or {})
+        for k, v in (override or {}).items():
+            if k in out and isinstance(out[k], dict) and isinstance(v, dict):
+                out[k] = cls._deep_merge(out[k], v)
+            else:
+                out[k] = v
+        return out
+
+    def _find_resume_source_job(self, *, job: Job, step_type: str, config: Dict[str, Any]) -> Optional[Job]:
+        """
+        Resolve a source COMPLETED job for config resume.
+        Priority:
+          1) explicit resume_from_job_id
+          2) explicit resume_from_pipeline_id (latest same step_type)
+          3) current pipeline_id (latest same step_type)
+          4) latest global same step_type if config is sparse or reuse_previous=True
+        """
+        resume_job_id = config.get("resume_from_job_id")
+        resume_pipeline_id = config.get("resume_from_pipeline_id")
+        reuse_previous = bool(config.get("reuse_previous", True))
+
+        try:
+            if resume_job_id is not None:
+                src = self.db_session.query(Job).filter(Job.id == int(resume_job_id)).first()
+                if src and src.status == JobStatus.COMPLETED:
+                    return src
+        except Exception:
+            pass
+
+        try:
+            if resume_pipeline_id is not None:
+                src = (
+                    self.db_session.query(Job)
+                    .filter(
+                        Job.pipeline_id == int(resume_pipeline_id),
+                        Job.job_type == str(step_type),
+                        Job.status == JobStatus.COMPLETED,
+                    )
+                    .order_by(Job.completed_at.desc())
+                    .first()
+                )
+                if src:
+                    return src
+        except Exception:
+            pass
+
+        try:
+            if job.pipeline_id is not None:
+                src = (
+                    self.db_session.query(Job)
+                    .filter(
+                        Job.pipeline_id == int(job.pipeline_id),
+                        Job.job_type == str(step_type),
+                        Job.status == JobStatus.COMPLETED,
+                        Job.id != int(job.id),
+                    )
+                    .order_by(Job.completed_at.desc())
+                    .first()
+                )
+                if src:
+                    return src
+        except Exception:
+            pass
+
+        if reuse_previous:
+            control_keys = {"resume_from_job_id", "resume_from_pipeline_id", "reuse_previous"}
+            non_control = {k: v for k, v in (config or {}).items() if k not in control_keys}
+            sparse = len(non_control) == 0 or all(self._is_missing(v) for v in non_control.values())
+            if sparse:
+                try:
+                    src = (
+                        self.db_session.query(Job)
+                        .filter(
+                            Job.job_type == str(step_type),
+                            Job.status == JobStatus.COMPLETED,
+                            Job.id != int(job.id),
+                        )
+                        .order_by(Job.completed_at.desc())
+                        .first()
+                    )
+                    if src:
+                        return src
+                except Exception:
+                    pass
+        return None
+
+    def _apply_config_var_defaults(self, *, step_type: str, config: Dict[str, Any], env_map: Dict[str, str]) -> Dict[str, Any]:
+        """
+        Fill missing step config fields from config_vars/env (best-effort).
+        Current input still has highest priority.
+        """
+        out = dict(config or {})
+
+        # Per-step default mapping: config_key -> config_var key
+        default_maps: Dict[str, Dict[str, str]] = {
+            "sentinel_download": {
+                "WORKDIR": "WORKDIR_SENTINEL",
+                "workdir": "WORKDIR_SENTINEL",
+                "COLLECTION": "COLLECTION",
+                "collection": "COLLECTION",
+                "SEARCH_METHOD": "SEARCH_METHOD",
+                "search_method": "SEARCH_METHOD",
+                "OVERLAP": "OVERLAP",
+                "overlap": "OVERLAP",
+            },
+            "rs_preprocessing": {
+                "workdir": "BALI_BASE_DIR",
+                "year": "DATA_YEAR",
+                "frequency": "FREQUENCY",
+                "sensor": "SENSOR",
+                "index": "INDEX",
+            },
+            "rice_inference": {
+                "aoi": "BALI_AOI_NAMES",
+            },
+            "geoserver_publish": {
+                "input_dir": "OUT_INFER_TIF_DIR",
+                "output_dir": "GEOSERVER_OUT_DIR",
+            },
+        }
+
+        m = default_maps.get(str(step_type), {})
+        for cfg_key, env_key in m.items():
+            if self._is_missing(out.get(cfg_key)):
+                val = env_map.get(env_key)
+                if val is not None and str(val).strip() != "":
+                    if cfg_key in ("year", "frequency"):
+                        try:
+                            out[cfg_key] = int(str(val))
+                        except Exception:
+                            out[cfg_key] = val
+                    elif cfg_key in ("OVERLAP", "overlap"):
+                        try:
+                            out[cfg_key] = float(str(val))
+                        except Exception:
+                            out[cfg_key] = val
+                    else:
+                        out[cfg_key] = val
+
+        # YEARS / years fallback from DATA_YEAR (single-item list)
+        if str(step_type) == "sentinel_download":
+            year_val = env_map.get("DATA_YEAR")
+            if year_val is not None and str(year_val).strip():
+                try:
+                    y = int(str(year_val))
+                    if self._is_missing(out.get("YEARS")):
+                        out["YEARS"] = [y]
+                    if self._is_missing(out.get("years")):
+                        out["years"] = [y]
+                except Exception:
+                    pass
+
+        return out
+
+    def _resolve_step_config(self, *, job: Job, step_type: str, config: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Resolve step config with precedence:
+          current input > previous successful job config > config_vars defaults
+        """
+        current = dict(config or {})
+        source_job = self._find_resume_source_job(job=job, step_type=step_type, config=current)
+        prev_cfg = dict(source_job.config or {}) if source_job and isinstance(source_job.config, dict) else {}
+        merged = self._deep_merge(prev_cfg, current)
+
+        # pull DB-backed config vars (also keeps os.environ in sync)
+        try:
+            env_map = config_store.refresh(db_session=self.db_session)
+        except Exception:
+            env_map = {}
+        merged = self._apply_config_var_defaults(step_type=step_type, config=merged, env_map=env_map or {})
+
+        # Preserve resolver control keys for observability, but do not pass downstream as functional params
+        merged["resume_from_job_id"] = current.get("resume_from_job_id")
+        merged["resume_from_pipeline_id"] = current.get("resume_from_pipeline_id")
+        merged["reuse_previous"] = current.get("reuse_previous", True)
+        merged["_resolved_from_job_id"] = int(source_job.id) if source_job else None
+        return merged
+
+    @staticmethod
+    def _with_resolution_metadata(meta: Dict[str, Any], resolved_config: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(meta or {})
+        out["resolved_from_job_id"] = resolved_config.get("_resolved_from_job_id")
+        out["resolved_resume_from_job_id"] = resolved_config.get("resume_from_job_id")
+        out["resolved_resume_from_pipeline_id"] = resolved_config.get("resume_from_pipeline_id")
+        out["resolved_reuse_previous"] = resolved_config.get("reuse_previous", True)
+        out["resolved_config"] = dict(resolved_config or {})
+        return out
 
     def _record_artifacts(
         self,
@@ -166,6 +363,8 @@ class PipelineOrchestrator:
         self._refresh_env()
         job.status = JobStatus.RUNNING
         job.started_at = datetime.utcnow()
+        config = self._resolve_step_config(job=job, step_type="sentinel_download", config=config or {})
+        job.config = dict(config)
         self.db_session.commit()
         
         std_logger = None
@@ -335,7 +534,7 @@ class PipelineOrchestrator:
                 )
                 job.status = JobStatus.COMPLETED
                 job.completed_at = datetime.utcnow()
-                job.job_metadata = {
+                job.job_metadata = self._with_resolution_metadata({
                     "collection": collection,
                     "collections": list(prev_md.get("collections") or []),
                     "type": "unified_cache",
@@ -348,7 +547,7 @@ class PipelineOrchestrator:
                     "files_downloaded": prev_md.get("files_downloaded", len(prev_files)),
                     "downloaded_files": prev_files,
                     "downloaded_filenames": [Path(str(p)).name for p in prev_files],
-                }
+                }, config)
                 self.db_session.commit()
                 return
 
@@ -372,7 +571,7 @@ class PipelineOrchestrator:
             loguru_logger.info(f"Completed unified download job {job.id}")
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
-            job.job_metadata = {
+            job.job_metadata = self._with_resolution_metadata({
                 "collection": collection,
                 "collections": list(result.collections),
                 "type": "unified",
@@ -384,7 +583,7 @@ class PipelineOrchestrator:
                 "files_downloaded": result.files_downloaded,
                 "downloaded_files": result.downloaded_files,
                 "downloaded_filenames": [Path(str(p)).name for p in (result.downloaded_files or [])],
-            }
+            }, config)
 
             # Best-effort: record downloaded files as pipeline artifacts (pipeline_id may be unknown here).
             try:
@@ -712,6 +911,8 @@ class PipelineOrchestrator:
         self._refresh_env()
         job.status = JobStatus.RUNNING
         job.started_at = datetime.utcnow()
+        config = self._resolve_step_config(job=job, step_type="rice_inference", config=config or {})
+        job.config = dict(config)
         self.db_session.commit()
         
         std_logger = None
@@ -743,7 +944,10 @@ class PipelineOrchestrator:
 
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
-            job.job_metadata = {"steps_executed": [s.get("name") for s in (steps or [])], "outputs": out}
+            job.job_metadata = self._with_resolution_metadata(
+                {"steps_executed": [s.get("name") for s in (steps or [])], "outputs": out},
+                config,
+            )
             loguru_logger.info(f"Completed rice inference job {job.id}")
                 
             # Record final inference GeoTIFF outputs as artifacts
@@ -776,6 +980,8 @@ class PipelineOrchestrator:
         self._refresh_env()
         job.status = JobStatus.RUNNING
         job.started_at = datetime.utcnow()
+        config = self._resolve_step_config(job=job, step_type="rs_preprocessing", config=config or {})
+        job.config = dict(config)
         self.db_session.commit()
         
         std_logger = None
@@ -1034,7 +1240,7 @@ class PipelineOrchestrator:
 
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
-            job.job_metadata = {
+            job.job_metadata = self._with_resolution_metadata({
                 "steps_executed": steps,
                 "year": year,
                 "sensor": sensor,
@@ -1049,7 +1255,7 @@ class PipelineOrchestrator:
                     "hls_collections": hls_selected,
                     "non_hls_collections": non_hls_selected,
                 },
-            }
+            }, config)
             loguru_logger.info(f"Completed RS preprocessing job {job.id}")
                 
             # Record Step 2 outputs under canonical mosaic_imageries folder
@@ -1091,6 +1297,8 @@ class PipelineOrchestrator:
         self._refresh_env()
         job.status = JobStatus.RUNNING
         job.started_at = datetime.utcnow()
+        config = self._resolve_step_config(job=job, step_type="geoserver_publish", config=config or {})
+        job.config = dict(config)
         self.db_session.commit()
         
         std_logger = None
@@ -1165,12 +1373,12 @@ class PipelineOrchestrator:
             
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
-            job.job_metadata = {
+            job.job_metadata = self._with_resolution_metadata({
                 "total": results["total"],
                 "processed": len(results["processed"]),
                 "failed": len(results["failed"]),
                 "output_format": output_format
-            }
+            }, config)
             loguru_logger.info(f"Completed GeoServer publish job {job.id}")
 
             # Optional: sanity cleanup after publish (for sequential steps UI)

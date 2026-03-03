@@ -5,7 +5,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from datetime import datetime
 from pathlib import Path
 from datetime import timedelta
@@ -155,7 +155,11 @@ def _startup_load_config_vars():
 # Pydantic models for request/response
 class JobCreate(BaseModel):
     job_type: str
-    config: dict
+    config: dict = Field(default_factory=dict)
+    pipeline_id: Optional[int] = None
+    resume_from_job_id: Optional[int] = None
+    resume_from_pipeline_id: Optional[int] = None
+    reuse_previous: Optional[bool] = True
 
 
 class PipelineCreate(BaseModel):
@@ -710,7 +714,15 @@ def create_job(
 ):
     """Create and execute a new job"""
     orchestrator = PipelineOrchestrator(db)
-    job_obj = orchestrator.create_job(job.job_type, job.config)
+    cfg = dict(job.config or {})
+    if job.resume_from_job_id is not None and "resume_from_job_id" not in cfg:
+        cfg["resume_from_job_id"] = int(job.resume_from_job_id)
+    if job.resume_from_pipeline_id is not None and "resume_from_pipeline_id" not in cfg:
+        cfg["resume_from_pipeline_id"] = int(job.resume_from_pipeline_id)
+    if "reuse_previous" not in cfg:
+        cfg["reuse_previous"] = bool(job.reuse_previous if job.reuse_previous is not None else True)
+
+    job_obj = orchestrator.create_job(job.job_type, cfg, pipeline_id=job.pipeline_id)
     
     def run_job_background(job_id: int, job_type: str, config: Dict[str, Any]):
         """Run job in background with a fresh DB session (request session may be closed)."""
@@ -731,6 +743,8 @@ def create_job(
                 orch.execute_rice_training(job_row, config)
             elif job_type == "rice_inference":
                 orch.execute_rice_inference(job_row, config)
+            elif job_type == "geoserver_publish":
+                orch.execute_geoserver_publish(job_row, config)
             else:
                 job_row.status = JobStatus.FAILED
                 job_row.error_message = f"Unknown job type: {job_type}"
@@ -740,13 +754,13 @@ def create_job(
             bg_db.close()
 
     # Execute in background based on job type
-    if job.job_type not in ["sentinel_download", "rs_preprocessing", "rice_training", "rice_inference"]:
+    if job.job_type not in ["sentinel_download", "rs_preprocessing", "rice_training", "rice_inference", "geoserver_publish"]:
         raise HTTPException(
             status_code=400,
-            detail=f"Unknown job type: {job.job_type}. Supported types: sentinel_download, rs_preprocessing, rice_training, rice_inference"
+            detail=f"Unknown job type: {job.job_type}. Supported types: sentinel_download, rs_preprocessing, rice_training, rice_inference, geoserver_publish"
         )
 
-    background_tasks.add_task(run_job_background, job_obj.id, job.job_type, job.config)
+    background_tasks.add_task(run_job_background, job_obj.id, job.job_type, cfg)
     
     return job_obj
 
