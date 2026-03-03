@@ -145,7 +145,19 @@ def run_inference_slice(
     out_dir_p = Path(out_dir) if out_dir else (paths.results_dir / f"{aoi_name}_infer_shards")
     out_dir_p.mkdir(parents=True, exist_ok=True)
 
-    model_p = Path(xgb_model_path) if xgb_model_path else (paths.results_dir / "model" / "xgb_rice_model.joblib")
+    # Model path resolution aligned with main_ML.py defaults + backward compatibility.
+    model_candidates = []
+    if xgb_model_path and str(xgb_model_path).strip():
+        model_candidates.append(Path(str(xgb_model_path)))
+    env_model_1 = config_store.get_str("XGB_MODEL_PATH", "")
+    env_model_2 = config_store.get_str("BALI_OUT_XGB_MODEL", "")
+    if env_model_1 and str(env_model_1).strip():
+        model_candidates.append(Path(str(env_model_1)))
+    if env_model_2 and str(env_model_2).strip():
+        model_candidates.append(Path(str(env_model_2)))
+    model_candidates.append(paths.results_dir / "models_v4" / f"xgb_rice_model_{aoi_name}.joblib")
+    model_candidates.append(paths.results_dir / "model" / "xgb_rice_model.joblib")  # legacy fallback
+    model_p = next((p for p in model_candidates if p.exists()), model_candidates[0])
     dem_p = Path(dem_parquet) if dem_parquet else (paths.boundaries_dir / "dem" / f"{aoi_name}_elev_slope.parquet")
     ndvi_p = Path(ndvi_parquet) if ndvi_parquet else paths.ndvi_inference_parquet
     lswi_p = Path(lswi_parquet) if lswi_parquet else paths.lswi_inference_parquet
@@ -265,6 +277,12 @@ def run_inference_slice(
     agg = _add_minmaxrange(agg, str(lswi_p), "lswi", data_year)
 
     # model
+    if not model_p.exists():
+        cand_str = ", ".join(str(p) for p in model_candidates)
+        raise FileNotFoundError(
+            f"XGBoost model not found. Checked: {cand_str}. "
+            "Provide xgb_model_path or set XGB_MODEL_PATH / BALI_OUT_XGB_MODEL."
+        )
     art = joblib.load(str(model_p))
     model = art["model"]
     features = art["feature_cols"]

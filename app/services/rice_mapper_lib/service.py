@@ -58,10 +58,13 @@ class RiceTrainingService:
         ndvi = config_store.get_str("TRAIN_NDVI_PARQUET", "")
         lswi = config_store.get_str("TRAIN_LSWI_PARQUET", "")
         dem = config_store.get_str("TRAIN_DEM_PARQUET", "")
-        model_out = config_store.get_str("XGB_MODEL_PATH", "")
+        model_out = config_store.get_str("XGB_MODEL_PATH", "") or config_store.get_str("BALI_OUT_XGB_MODEL", "")
         # If a model already exists, skip retraining and reuse it directly.
-        existing_model = Path(model_out) if model_out else (paths.results_dir / "model" / "xgb_rice_model.joblib")
-        if existing_model.exists():
+        default_model = paths.results_dir / "models_v4" / f"xgb_rice_model_{paths.aoi_slug}.joblib"
+        legacy_model = paths.results_dir / "model" / "xgb_rice_model.joblib"
+        existing_candidates = [Path(model_out)] if model_out else [default_model, legacy_model]
+        existing_model = next((p for p in existing_candidates if p.exists()), None)
+        if existing_model is not None:
             if self.logger:
                 self.logger.info(f"[rice_mapper_lib] training: reuse existing model {existing_model}")
             return {"model_path": str(existing_model), "skipped_training": True}
@@ -221,8 +224,24 @@ class RiceInferenceService:
                 idx = int(step_cfg.get("index", step_cfg.get("slice_id", 0)))
                 aoi2 = str(step_cfg.get("aoi") or aoi)
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
-                model_path = step_cfg.get("xgb_model_path") or config_store.get_str("XGB_MODEL_PATH", "")
-                model_path = model_path if str(model_path).strip() else None
+                model_candidates = [
+                    step_cfg.get("xgb_model_path"),
+                    config_store.get_str("XGB_MODEL_PATH", ""),
+                    config_store.get_str("BALI_OUT_XGB_MODEL", ""),
+                    str(p2.results_dir / "models_v4" / f"xgb_rice_model_{p2.aoi_slug}.joblib"),
+                    str(p2.results_dir / "model" / "xgb_rice_model.joblib"),  # legacy fallback
+                ]
+                model_path = None
+                for cand in model_candidates:
+                    if not cand or not str(cand).strip():
+                        continue
+                    cp = Path(str(cand))
+                    if cp.exists():
+                        model_path = str(cp)
+                        break
+                if model_path is None:
+                    # Let downstream function raise clear not-found path if absolutely nothing exists.
+                    model_path = str(p2.results_dir / "models_v4" / f"xgb_rice_model_{p2.aoi_slug}.joblib")
                 outp = run_inference_slice(
                     paths=p2,
                     slice_id=idx,
@@ -270,8 +289,23 @@ class RiceInferenceService:
                         else:
                             indices = []
 
-                model_path = step_cfg.get("xgb_model_path") or config_store.get_str("XGB_MODEL_PATH", "")
-                model_path = model_path if str(model_path).strip() else None
+                model_candidates = [
+                    step_cfg.get("xgb_model_path"),
+                    config_store.get_str("XGB_MODEL_PATH", ""),
+                    config_store.get_str("BALI_OUT_XGB_MODEL", ""),
+                    str(p2.results_dir / "models_v4" / f"xgb_rice_model_{p2.aoi_slug}.joblib"),
+                    str(p2.results_dir / "model" / "xgb_rice_model.joblib"),  # legacy fallback
+                ]
+                model_path = None
+                for cand in model_candidates:
+                    if not cand or not str(cand).strip():
+                        continue
+                    cp = Path(str(cand))
+                    if cp.exists():
+                        model_path = str(cp)
+                        break
+                if model_path is None:
+                    model_path = str(p2.results_dir / "models_v4" / f"xgb_rice_model_{p2.aoi_slug}.joblib")
                 outputs: List[str] = []
                 for idx in indices:
                     outp = run_inference_slice(
