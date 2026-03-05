@@ -256,9 +256,12 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     # ML defaults
     aoi = req.aoi or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
     inference_steps = req.inference_steps or [
-        {"name": "timeseries", "type": "timeseries", "config": {"index": 0, "aoi": aoi}},
-        {"name": "inference", "type": "inference", "config": {"index": 0, "aoi": aoi, "auto_train_if_missing": True}},
-        {"name": "merge", "type": "merge", "config": {"args": []}},
+        {"name": "prepare_pairs", "type": "prepare_pairs", "config": {"aoi": aoi}},
+        {"name": "run_pairs", "type": "run_pairs", "config": {"aoi": aoi}},
+        {"name": "build_id_slices", "type": "build_id_slices", "config": {"aoi": aoi, "num_slices": 90}},
+        {"name": "run_timeseries_array", "type": "run_timeseries_array", "config": {"aoi": aoi, "num_slices": 90}},
+        {"name": "run_inference_array", "type": "run_inference_array", "config": {"aoi": aoi, "num_slices": 90, "auto_train_if_missing": True}},
+        {"name": "merge_inference_to_tif", "type": "merge_inference_to_tif", "config": {"aoi": aoi, "variant_tag": "xgb"}},
     ]
 
     steps: List[dict] = [

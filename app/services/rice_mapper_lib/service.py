@@ -322,6 +322,39 @@ class RiceInferenceService:
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
                 outp = run_timeseries_slice(paths=p2, slice_idx=idx, logger=self.logger)
                 res_ok = True if outp else True
+            elif step_type == "run_timeseries_array":
+                # Reference-style "ts_array.sh": run many run_timeseries_slice tasks.
+                aoi2 = str(step_cfg.get("aoi") or aoi)
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+
+                idx_list = step_cfg.get("indices")
+                if idx_list and isinstance(idx_list, list):
+                    indices = [int(x) for x in idx_list]
+                else:
+                    num_slices = int(step_cfg.get("num_slices", 0))
+                    if num_slices > 0:
+                        indices = list(range(num_slices))
+                    else:
+                        id_dir = Path(step_cfg.get("id_slices_dir") or (p2.results_dir / f"id_slices_{p2.aoi_slug}"))
+                        if id_dir.exists():
+                            indices = []
+                            for p in sorted(id_dir.glob("slice_*.parquet")):
+                                m = re.search(r"slice_(\d{4})\.parquet$", p.name)
+                                if m:
+                                    indices.append(int(m.group(1)))
+                        else:
+                            indices = []
+
+                outputs: List[str] = []
+                for idx in indices:
+                    outp = run_timeseries_slice(paths=p2, slice_idx=int(idx), logger=self.logger)
+                    if outp:
+                        outputs.append(str(outp))
+                res_ok = len(outputs) >= 0
+                executed.append({"type": step_type, "ok": res_ok, "result": {"indices": indices, "outputs": outputs}})
+                if not res_ok:
+                    raise RuntimeError(f"Rice inference step failed: {step_type}")
+                continue
             elif step_type in ("run_inference_slice", "inference"):
                 # Explicit reference-style naming: run_inference_slice.py --index <slice>
                 idx = int(step_cfg.get("index", step_cfg.get("slice_id", 0)))

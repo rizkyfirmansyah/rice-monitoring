@@ -124,6 +124,67 @@ def _make_pairs_from_csv(pairs_csv: Path) -> List[Tuple[str, pd.Timestamp, Path,
     return out
 
 
+def _load_existing_s1_dataset(dataset_dir: Path) -> pd.DataFrame:
+    if not dataset_dir.exists():
+        return pd.DataFrame()
+    try:
+        # pandas can read parquet datasets (directory partition layout) via pyarrow engine.
+        return pd.read_parquet(dataset_dir)
+    except Exception:
+        return pd.DataFrame()
+
+
+def _labels_from_raster(
+    *,
+    raster_path: Path,
+    season: int,
+    src_id: int,
+    erode_pixels: int,
+    default_nodata_int: int,
+) -> pd.DataFrame:
+    with rasterio.open(raster_path) as src:
+        cls = src.read(1)
+        cls_nd = src.nodata
+        gid = src.read(2) if src.count >= 2 else None
+        H, W = src.height, src.width
+
+    cls_nd = default_nodata_int if cls_nd is None else cls_nd
+    cls_ok = np.isfinite(cls) & (cls != cls_nd) & ((cls == 0) | (cls == 1))
+
+    if gid is not None:
+        gid_ok = np.isfinite(gid) & (gid > 0)
+        labeled = cls_ok & gid_ok
+    else:
+        labeled = cls_ok
+
+    if int(erode_pixels) > 0:
+        for _ in range(int(erode_pixels)):
+            labeled = binary_erosion(labeled, structure=np.ones((3, 3)), border_value=0)
+
+    rows, cols = np.where(labeled)
+    if rows.size == 0:
+        return pd.DataFrame(columns=["pixel_id", "class", "grid_id_code", "plot_uid", "season", "src_id"])
+
+    pixel_id = (rows * W + cols).astype("int64")
+    labels = cls[rows, cols].astype("int8")
+    if gid is not None:
+        grid_ids = gid[rows, cols].astype("int32")
+    else:
+        # Fallback if GRID_ID band is missing.
+        grid_ids = pixel_id.astype("int32")
+    plot_uid = (int(src_id) * 1_000_000 + grid_ids).astype("int64")
+    return pd.DataFrame(
+        {
+            "pixel_id": pixel_id,
+            "class": labels,
+            "grid_id_code": grid_ids,
+            "plot_uid": plot_uid,
+            "season": np.int16(season),
+            "src_id": np.int16(src_id),
+        }
+    )
+
+
 @dataclass(frozen=True)
 class BuildS1TrainingConfig:
     paths: RiceMapperPaths
@@ -141,6 +202,7 @@ class BuildS1TrainingConfig:
     job_dir_col: str = "direction"
     auto_build_training_rasters_if_missing: bool = True
     pairs_csv: Optional[str] = None
+    existing_s1_dataset_dir: Optional[str] = None
 
 
 def build_s1_training_data(*, cfg: BuildS1TrainingConfig, logger: Optional[Any] = None) -> Dict[str, Any]:
@@ -229,79 +291,121 @@ def build_s1_training_data(*, cfg: BuildS1TrainingConfig, logger: Optional[Any] 
         if cfg.pairs_csv
         else Path(config_store.get_str("BALI_PAIRS_CSV", str(paths.results_dir / "pairs_index.csv")))
     )
+    source_mode = "pairs_sampling"
     try:
         pairs = _make_pairs(vv_dir, vh_dir)
     except Exception:
         # Server flow fallback: use previously generated pairs_index.csv with absolute vv/vh paths.
         pairs = _make_pairs_from_csv(pairs_csv)
         if not pairs:
-            raise FileNotFoundError(
-                f"No VV/VH tif files found in {vv_dir} or {vh_dir}, and no usable pairs found in {pairs_csv}."
-            )
+            source_mode = "existing_dataset_join"
+            pairs = []
 
     all_frames: List[pd.DataFrame] = []
+    if source_mode == "existing_dataset_join":
+        ds_dir = (
+            Path(cfg.existing_s1_dataset_dir)
+            if cfg.existing_s1_dataset_dir
+            else Path(config_store.get_str("BALI_PIXELS_DATASET", str(paths.results_dir / f"s1_pixels_{paths.aoi_slug}_ds")))
+        )
+        base = _load_existing_s1_dataset(ds_dir)
+        if base.empty:
+            raise FileNotFoundError(
+                f"No VV/VH tif files found in {vv_dir} or {vh_dir}, no usable pairs in {pairs_csv}, "
+                f"and existing S1 dataset is missing/empty at {ds_dir}."
+            )
+        if "pixel_id" not in base.columns:
+            raise RuntimeError(f"Existing dataset {ds_dir} missing required column: pixel_id")
+
+        # Join season labels to existing S1 per-date rows.
+        for src_id, aoi in enumerate(aoi_files, start=1):
+            aoi_path = Path(aoi["path"])
+            if not aoi_path.exists():
+                raise FileNotFoundError(f"AOI raster not found: {aoi_path}")
+            season = int(aoi.get("season", src_id))
+            lbl = _labels_from_raster(
+                raster_path=aoi_path,
+                season=season,
+                src_id=src_id,
+                erode_pixels=int(cfg.erode_pixels),
+                default_nodata_int=int(cfg.default_nodata_int),
+            )
+            if lbl.empty:
+                continue
+            m = base.merge(lbl, on="pixel_id", how="inner")
+            if m.empty:
+                continue
+            m["aoi_name"] = aoi_path.name
+            all_frames.append(m)
+
+        if not all_frames:
+            raise RuntimeError(
+                "Could not construct S1 training data from existing dataset + label rasters (no overlapping labeled pixels)."
+            )
+
     grid_checked = False
-    for src_id, aoi in enumerate(aoi_files, start=1):
-        aoi_path = Path(aoi["path"])
-        if not aoi_path.exists():
-            raise FileNotFoundError(f"AOI raster not found: {aoi_path}")
-        class_band = int(aoi.get("class_band", 1))
-        gridid_band = int(aoi.get("gridid_band", 2))
-        season = int(aoi.get("season", src_id))
+    if source_mode == "pairs_sampling":
+        for src_id, aoi in enumerate(aoi_files, start=1):
+            aoi_path = Path(aoi["path"])
+            if not aoi_path.exists():
+                raise FileNotFoundError(f"AOI raster not found: {aoi_path}")
+            class_band = int(aoi.get("class_band", 1))
+            gridid_band = int(aoi.get("gridid_band", 2))
+            season = int(aoi.get("season", src_id))
 
-        cls, cls_nd = _read_band(aoi_path, class_band)
-        gid, gid_nd = _read_band(aoi_path, gridid_band)
-        cls_nd = cfg.default_nodata_int if cls_nd is None else cls_nd
-        gid_nd = -2147483648 if gid_nd is None else gid_nd
+            cls, cls_nd = _read_band(aoi_path, class_band)
+            gid, gid_nd = _read_band(aoi_path, gridid_band)
+            cls_nd = cfg.default_nodata_int if cls_nd is None else cls_nd
+            gid_nd = -2147483648 if gid_nd is None else gid_nd
 
-        labeled = (cls != cls_nd) & ((cls == 0) | (cls == 1)) & (gid != gid_nd)
-        if int(cfg.erode_pixels) > 0:
-            for _ in range(int(cfg.erode_pixels)):
-                labeled = binary_erosion(labeled, structure=np.ones((3, 3)), border_value=0)
+            labeled = (cls != cls_nd) & ((cls == 0) | (cls == 1)) & (gid != gid_nd)
+            if int(cfg.erode_pixels) > 0:
+                for _ in range(int(cfg.erode_pixels)):
+                    labeled = binary_erosion(labeled, structure=np.ones((3, 3)), border_value=0)
 
-        rows, cols = np.where(labeled)
-        if rows.size == 0:
-            log.warning(f"[rice_mapper_lib] build_s1_training: no labeled pixels in {aoi_path.name}; skipping.")
-            continue
+            rows, cols = np.where(labeled)
+            if rows.size == 0:
+                log.warning(f"[rice_mapper_lib] build_s1_training: no labeled pixels in {aoi_path.name}; skipping.")
+                continue
 
-        H, W = cls.shape
-        pixel_id = (rows * W + cols).astype("int64")
-        labels = cls[rows, cols].astype("int8")
-        grid_ids = gid[rows, cols].astype("int32")
-        plot_uid = (src_id * 1_000_000 + grid_ids).astype("int64")
+            H, W = cls.shape
+            pixel_id = (rows * W + cols).astype("int64")
+            labels = cls[rows, cols].astype("int8")
+            grid_ids = gid[rows, cols].astype("int32")
+            plot_uid = (src_id * 1_000_000 + grid_ids).astype("int64")
 
-        recs: List[pd.DataFrame] = []
-        for key, dt, vv_path, vh_path in pairs:
-            vv_vals, vv_src = _sample_singleband(vv_path, rows, cols)
-            vh_vals, vh_src = _sample_singleband(vh_path, rows, cols)
-            if not grid_checked:
-                _ensure_same_grid(vv_src, vh_src)
-                with rasterio.open(aoi_path) as aoi_src:
-                    _ensure_same_grid(vv_src, aoi_src)
-                grid_checked = True
+            recs: List[pd.DataFrame] = []
+            for key, dt, vv_path, vh_path in pairs:
+                vv_vals, vv_src = _sample_singleband(vv_path, rows, cols)
+                vh_vals, vh_src = _sample_singleband(vh_path, rows, cols)
+                if not grid_checked:
+                    _ensure_same_grid(vv_src, vh_src)
+                    with rasterio.open(aoi_path) as aoi_src:
+                        _ensure_same_grid(vv_src, aoi_src)
+                    grid_checked = True
 
-            rec: Dict[str, Any] = {
-                "src_id": np.int16(src_id),
-                "season": np.int16(season),
-                "aoi_name": aoi_path.name,
-                "grid_id_code": grid_ids,
-                "plot_uid": plot_uid,
-                "row": rows.astype("int32"),
-                "col": cols.astype("int32"),
-                "pixel_id": pixel_id,
-                "date": dt if not pd.isna(dt) else pd.NaT,
-                "VV": vv_vals,
-                "VH": vh_vals,
-                "class": labels,
-                "pair_key": key,
-                "direction": direction_map.get(key, "unknown"),
-            }
-            if cfg.include_diff:
-                rec["VV_minus_VH"] = vv_vals - vh_vals
-            recs.append(pd.DataFrame(rec))
+                rec: Dict[str, Any] = {
+                    "src_id": np.int16(src_id),
+                    "season": np.int16(season),
+                    "aoi_name": aoi_path.name,
+                    "grid_id_code": grid_ids,
+                    "plot_uid": plot_uid,
+                    "row": rows.astype("int32"),
+                    "col": cols.astype("int32"),
+                    "pixel_id": pixel_id,
+                    "date": dt if not pd.isna(dt) else pd.NaT,
+                    "VV": vv_vals,
+                    "VH": vh_vals,
+                    "class": labels,
+                    "pair_key": key,
+                    "direction": direction_map.get(key, "unknown"),
+                }
+                if cfg.include_diff:
+                    rec["VV_minus_VH"] = vv_vals - vh_vals
+                recs.append(pd.DataFrame(rec))
 
-        if recs:
-            all_frames.append(pd.concat(recs, ignore_index=True))
+            if recs:
+                all_frames.append(pd.concat(recs, ignore_index=True))
 
     if not all_frames:
         raise RuntimeError("No S1 training data assembled. Check AOI files and VV/VH folders.")
@@ -330,6 +434,7 @@ def build_s1_training_data(*, cfg: BuildS1TrainingConfig, logger: Optional[Any] 
         "vv_dir": str(vv_dir),
         "vh_dir": str(vh_dir),
         "pairs_csv": str(pairs_csv),
+        "source_mode": source_mode,
     }
     if training_raster_build is not None:
         out["training_raster_build"] = training_raster_build
