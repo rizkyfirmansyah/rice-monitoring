@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import numpy as np
+import rasterio
+from loguru import logger as _loguru_logger
+from rasterio.enums import Resampling
+from rasterio.warp import reproject
+
+from .paths import RiceMapperPaths
+from app.services import config_store
+
+
+@dataclass(frozen=True)
+class ReprojectS1Config:
+    paths: RiceMapperPaths
+    in_dir: Optional[str] = None
+    out_dir: Optional[str] = None
+    template_tif: Optional[str] = None
+    src_nodata: float = -9999.0
+    dst_nodata: float = -9999.0
+    resampling: str = "bilinear"
+
+
+@dataclass(frozen=True)
+class ExtractVVVHConfig:
+    paths: RiceMapperPaths
+    in_dir: Optional[str] = None
+    out_vv_dir: Optional[str] = None
+    out_vh_dir: Optional[str] = None
+    nodata: float = -9999.0
+
+
+def _all_tifs(root: Path):
+    return sorted([*root.glob("*.tif"), *root.glob("*.TIF")])
+
+
+def _resolve_resampling(name: str) -> Resampling:
+    n = str(name or "bilinear").lower().strip()
+    return {
+        "nearest": Resampling.nearest,
+        "bilinear": Resampling.bilinear,
+        "cubic": Resampling.cubic,
+        "average": Resampling.average,
+    }.get(n, Resampling.bilinear)
+
+
+def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = None) -> Dict[str, Any]:
+    """
+    Reference equivalent of submit_reprojection_S1A.sh:
+    reproject raw S1 tifs to template grid/extent.
+    """
+    log = logger or _loguru_logger
+    paths = cfg.paths
+    paths.ensure_dirs()
+
+    year = int(config_store.get_int("DATA_YEAR", 2024))
+    in_dir = Path(cfg.in_dir) if cfg.in_dir else Path(config_store.get_str("BALI_S1_RAW_DIR", str(paths.base / "S1A" / str(year))))
+    out_dir = Path(cfg.out_dir) if cfg.out_dir else Path(config_store.get_str("BALI_S1_DIR", str(paths.base / "S1A" / f"{year}_utm_grid_template")))
+    tpl = Path(cfg.template_tif) if cfg.template_tif else Path(config_store.get_str("BALI_TEMPLATE_TIF", str(paths.template_tif)))
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if not in_dir.exists():
+        # Fallback to common Step-1 download locations.
+        fallback_dirs = [
+            paths.base / "sentinel_downloads" / "s1",
+            Path("/app/data/sentinel_downloads/s1"),
+        ]
+        found = next((p for p in fallback_dirs if p.exists()), None)
+        if found is not None:
+            in_dir = found
+        else:
+            raise FileNotFoundError(f"S1 raw input directory not found: {in_dir}")
+    if not tpl.exists():
+        raise FileNotFoundError(f"Template tif not found: {tpl}")
+
+    inputs = _all_tifs(in_dir)
+    if not inputs:
+        # If raw directory contains year subdirectories, pick the target year (or latest available).
+        year_dir = in_dir / str(year)
+        if year_dir.exists():
+            inputs = _all_tifs(year_dir)
+            if inputs:
+                in_dir = year_dir
+        if not inputs:
+            year_subdirs = sorted([p for p in in_dir.iterdir() if p.is_dir() and p.name.isdigit()])
+            if year_subdirs:
+                latest = year_subdirs[-1]
+                cand = _all_tifs(latest)
+                if cand:
+                    inputs = cand
+                    in_dir = latest
+    if not inputs:
+        raise FileNotFoundError(f"No tif files found in S1 raw input directory: {in_dir}")
+
+    with rasterio.open(tpl) as t:
+        dst_crs = t.crs
+        dst_transform = t.transform
+        dst_h, dst_w = t.height, t.width
+        dst_profile = t.profile.copy()
+
+    rs = _resolve_resampling(cfg.resampling)
+    processed = 0
+    skipped = 0
+    for src_path in inputs:
+        out_path = out_dir / src_path.name
+        if out_path.exists():
+            skipped += 1
+            continue
+        with rasterio.open(src_path) as src:
+            nb = src.count
+            dst = np.full((nb, dst_h, dst_w), float(cfg.dst_nodata), dtype="float32")
+            for b in range(1, nb + 1):
+                reproject(
+                    source=rasterio.band(src, b),
+                    destination=dst[b - 1],
+                    src_transform=src.transform,
+                    src_crs=src.crs,
+                    dst_transform=dst_transform,
+                    dst_crs=dst_crs,
+                    src_nodata=src.nodata if src.nodata is not None else float(cfg.src_nodata),
+                    dst_nodata=float(cfg.dst_nodata),
+                    resampling=rs,
+                )
+            prof = dst_profile.copy()
+            prof.update(
+                count=nb,
+                dtype="float32",
+                nodata=float(cfg.dst_nodata),
+                compress="LZW",
+                tiled=True,
+                BIGTIFF="YES",
+            )
+            with rasterio.open(out_path, "w", **prof) as dstf:
+                dstf.write(dst)
+        processed += 1
+    log.info(f"[rice_mapper_lib] s1_reproject: in={in_dir} out={out_dir} processed={processed} skipped={skipped}")
+    return {"in_dir": str(in_dir), "out_dir": str(out_dir), "processed": processed, "skipped": skipped}
+
+
+def extract_vv_vh_regrid(*, cfg: ExtractVVVHConfig, logger: Optional[Any] = None) -> Dict[str, Any]:
+    """
+    Reference equivalent of submit_extract_VV_VH_regrid.sh:
+    extract band 2->VV and band 1->VH to dedicated folders.
+    see here: https://github.com/csiro/wri-rice-mapper/blob/main/scripts/slurm/submit_extract_VV_VH_regrid.sh
+    """
+    log = logger or _loguru_logger
+    paths = cfg.paths
+    paths.ensure_dirs()
+
+    year = int(config_store.get_int("DATA_YEAR", 2024))
+    in_dir = Path(cfg.in_dir) if cfg.in_dir else Path(config_store.get_str("BALI_S1_DIR", str(paths.base / "S1A" / f"{year}_utm_grid_template")))
+    out_vv = Path(cfg.out_vv_dir) if cfg.out_vv_dir else Path(config_store.get_str("BALI_VV_DIR", str(in_dir / "VV")))
+    out_vh = Path(cfg.out_vh_dir) if cfg.out_vh_dir else Path(config_store.get_str("BALI_VH_DIR", str(in_dir / "VH")))
+    out_vv.mkdir(parents=True, exist_ok=True)
+    out_vh.mkdir(parents=True, exist_ok=True)
+
+    if not in_dir.exists():
+        raise FileNotFoundError(f"S1 regridded input directory not found: {in_dir}")
+
+    inputs = [p for p in _all_tifs(in_dir) if p.parent.resolve() == in_dir.resolve() and not p.name.endswith("_VV.tif") and not p.name.endswith("_VH.tif")]
+    if not inputs:
+        raise FileNotFoundError(f"No source tif files found in S1 regridded directory: {in_dir}")
+
+    processed = 0
+    skipped = 0
+    for f in inputs:
+        stem = f.stem
+        out_vv_file = out_vv / f"{stem}_VV.tif"
+        out_vh_file = out_vh / f"{stem}_VH.tif"
+        if out_vv_file.exists() and out_vh_file.exists():
+            skipped += 1
+            continue
+        with rasterio.open(f) as src:
+            if src.count < 2:
+                continue
+            prof = src.profile.copy()
+            prof.update(count=1, dtype="float32", nodata=float(cfg.nodata), compress="LZW", tiled=True, BIGTIFF="YES")
+
+            if not out_vv_file.exists():
+                vv = src.read(2).astype("float32")
+                with rasterio.open(out_vv_file, "w", **prof) as dst:
+                    dst.write(vv, 1)
+                    dst.set_band_description(1, "VV (dB)")
+            if not out_vh_file.exists():
+                vh = src.read(1).astype("float32")
+                with rasterio.open(out_vh_file, "w", **prof) as dst:
+                    dst.write(vh, 1)
+                    dst.set_band_description(1, "VH (dB)")
+        processed += 1
+
+    log.info(f"[rice_mapper_lib] s1_extract_vvvh: in={in_dir} vv={out_vv} vh={out_vh} processed={processed} skipped={skipped}")
+    return {"in_dir": str(in_dir), "vv_dir": str(out_vv), "vh_dir": str(out_vh), "processed": processed, "skipped": skipped}
+

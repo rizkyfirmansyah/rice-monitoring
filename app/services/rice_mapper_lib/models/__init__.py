@@ -9,6 +9,7 @@ from .run_one_pairs import run_one_pairs, run_pairs_from_index_csv, RunOnePairsC
 from .prepare_pairs import prepare_pairs, PreparePairsConfig
 from .build_s1_training import build_s1_training_data, BuildS1TrainingConfig
 from .training_data import prepare_training_data_rasters, TrainingDataConfig
+from .s1_preprocess import reproject_s1_to_template, extract_vv_vh_regrid, ReprojectS1Config, ExtractVVVHConfig
 
 __all__ = [
     "RiceMapperPaths",
@@ -32,6 +33,10 @@ __all__ = [
     "BuildS1TrainingConfig",
     "prepare_training_data_rasters",
     "TrainingDataConfig",
+    "reproject_s1_to_template",
+    "extract_vv_vh_regrid",
+    "ReprojectS1Config",
+    "ExtractVVVHConfig",
 ]
 
 

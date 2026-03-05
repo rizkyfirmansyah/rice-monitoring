@@ -20,6 +20,10 @@ from .models import (
     PreparePairsConfig,
     build_s1_training_data,
     BuildS1TrainingConfig,
+    reproject_s1_to_template,
+    extract_vv_vh_regrid,
+    ReprojectS1Config,
+    ExtractVVVHConfig,
 )
 from app.services import config_store
 
@@ -125,14 +129,16 @@ class RiceInferenceService:
     1. Prep inference (this step):
        - DEM: regrid DEM+slope to template, mask by AOI → boundaries/dem/{AOI}_elev_slope.parquet
        - NDVI/LSWI: optional, via main_ndvi.py / main_lswi.py when scripts exist
-    2. prepare_pairs: match VV/VH files into results/pairs_index.csv
-    3. run_pairs: iterate rows in results/pairs_index.csv and extract per-pixel VV/VH
+    2. reproject_s1: regrid raw S1 to template → S1A/<year>_utm_grid_template/*.tif
+    3. extract_vv_vh: split regridded S1 bands to VV/VH → S1A/<year>_utm_grid_template/{VV,VH}/*.tif
+    4. prepare_pairs: match VV/VH files into results/pairs_index.csv
+    5. run_pairs: iterate rows in results/pairs_index.csv and extract per-pixel VV/VH
        for AOI → results/s1_pixels_{AOI}_ds/
-    4. build_id_slices: build pixel ID slices → results/id_slices_{AOI}/
-    5. timeseries: 12-day interpolated + smoothed time series → results/{AOI}_ts_12d_sg_shards/
-    6. run_inference_slice / run_inference_array: XGBoost inference per shard
+    6. build_id_slices: build pixel ID slices → results/id_slices_{AOI}/
+    7. timeseries: 12-day interpolated + smoothed time series → results/{AOI}_ts_12d_sg_shards/
+    8. run_inference_slice / run_inference_array: XGBoost inference per shard
        → results/{AOI}_infer_shards/
-    7. merge_inference_to_tif: merge shards to GeoTIFFs
+    9. merge_inference_to_tif: merge shards to GeoTIFFs
        → results/inference/{AOI}_class_xgb.tif, _prob_xgb.tif
 
     Prerequisites:
@@ -281,6 +287,38 @@ class RiceInferenceService:
                 executed.append({"type": step_type, "ok": res_ok, "result": result})
                 if not res_ok:
                     raise RuntimeError(f"Rice inference step failed: {step_type}")
+                continue
+            elif step_type in ("reproject_s1", "reproject_s1_to_template"):
+                aoi2 = str(step_cfg.get("aoi") or aoi)
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                result = reproject_s1_to_template(
+                    cfg=ReprojectS1Config(
+                        paths=p2,
+                        in_dir=step_cfg.get("in_dir"),
+                        out_dir=step_cfg.get("out_dir"),
+                        template_tif=step_cfg.get("template_tif"),
+                        src_nodata=float(step_cfg.get("src_nodata", -9999.0)),
+                        dst_nodata=float(step_cfg.get("dst_nodata", -9999.0)),
+                        resampling=str(step_cfg.get("resampling", "bilinear")),
+                    ),
+                    logger=self.logger,
+                )
+                executed.append({"type": step_type, "ok": True, "result": result})
+                continue
+            elif step_type in ("extract_vv_vh", "extract_vv_vh_regrid"):
+                aoi2 = str(step_cfg.get("aoi") or aoi)
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                result = extract_vv_vh_regrid(
+                    cfg=ExtractVVVHConfig(
+                        paths=p2,
+                        in_dir=step_cfg.get("in_dir"),
+                        out_vv_dir=step_cfg.get("vv_dir"),
+                        out_vh_dir=step_cfg.get("vh_dir"),
+                        nodata=float(step_cfg.get("nodata", -9999.0)),
+                    ),
+                    logger=self.logger,
+                )
+                executed.append({"type": step_type, "ok": True, "result": result})
                 continue
             elif step_type == "run_pairs":
                 # Equivalent to scripts/run_pairs.sh: run all pairs from pairs_index.csv
@@ -475,6 +513,7 @@ def generate_inference_steps_for_all_slices(
     aoi: str,
     num_slices: int = 90,
     include_prep_inference: bool = False,
+    include_s1_preprocess: bool = True,
     include_prepare_pairs: bool = False,
     include_run_pairs: bool = False,
     include_build_id_slices: bool = True,
@@ -489,6 +528,7 @@ def generate_inference_steps_for_all_slices(
         aoi: AOI name (e.g., "Tabanan", "Gianyar")
         num_slices: Number of slices to process (default: 90)
         include_prep_inference: If True, prepend prep_inference (DEM + optional NDVI/LSWI)
+        include_s1_preprocess: Whether to include S1 reproject + VV/VH extract steps (default: True)
         include_prepare_pairs: Whether to include prepare_pairs step after prep (default: False)
         include_run_pairs: Whether to include run_pairs step after prepare_pairs (default: False)
         include_build_id_slices: Whether to include build_id_slices step (default: True)
@@ -515,6 +555,18 @@ def generate_inference_steps_for_all_slices(
                 "run_ndvi_script": False,
                 "run_lswi_script": False,
             },
+        })
+
+    if include_s1_preprocess:
+        steps.append({
+            "name": "reproject_s1",
+            "type": "reproject_s1",
+            "config": {"aoi": aoi},
+        })
+        steps.append({
+            "name": "extract_vv_vh",
+            "type": "extract_vv_vh",
+            "config": {"aoi": aoi},
         })
 
     if include_prepare_pairs:

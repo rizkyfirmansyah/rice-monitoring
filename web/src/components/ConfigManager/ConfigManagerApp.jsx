@@ -628,6 +628,8 @@ const ConfigManagerApp = () => {
       const aoi = pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? (Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi[0] : pipelineRequest.aoi) : 'Tabanan';
 
       const inference_steps = [
+        { name: 'reproject_s1', type: 'reproject_s1', config: { aoi: aoi } },
+        { name: 'extract_vv_vh', type: 'extract_vv_vh', config: { aoi: aoi } },
         { name: 'prepare_pairs', type: 'prepare_pairs', config: { aoi: aoi } },
         { name: 'run_pairs', type: 'run_pairs', config: { aoi: aoi } },
         { name: 'build_id_slices', type: 'build_id_slices', config: { aoi: aoi, num_slices: 90 } },
