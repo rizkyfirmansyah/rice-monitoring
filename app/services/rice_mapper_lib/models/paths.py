@@ -50,6 +50,29 @@ class RiceMapperPaths:
         return self.base / "data"
 
     @property
+    def training_plot_dir(self) -> Path:
+        """Directory containing season training shapefiles."""
+        return self.data_dir / "1st_and_2nd_season_plot"
+
+    @property
+    def season1_training_shp(self) -> Path:
+        return self.training_plot_dir / "1st_season_grid.shp"
+
+    @property
+    def season2_training_shp(self) -> Path:
+        return self.training_plot_dir / "2nd_season_grid.shp"
+
+    @property
+    def season1_training_tif(self) -> Path:
+        """Season-1 label raster aligned to 10m template."""
+        return self.boundaries_dir / "1st_season_10m.tif"
+
+    @property
+    def season2_training_tif(self) -> Path:
+        """Season-2 label raster aligned to 10m template."""
+        return self.boundaries_dir / "2nd_season_10m.tif"
+
+    @property
     def template_tif(self) -> Path:
         """Bali 10-m grid template (from submit_reproject_to_Bali_grid.sh)."""
         return self.boundaries_dir / "bali_10m_template.tif"

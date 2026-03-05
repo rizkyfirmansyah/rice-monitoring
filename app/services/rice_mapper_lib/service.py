@@ -18,6 +18,8 @@ from .models import (
     run_pairs_from_index_csv,
     prepare_pairs,
     PreparePairsConfig,
+    build_s1_training_data,
+    BuildS1TrainingConfig,
 )
 from app.services import config_store
 
@@ -77,9 +79,29 @@ class RiceTrainingService:
             except Exception:
                 xgb_params = None
 
+        s1_pixels_path = Path(s1_pixels) if (s1_pixels and str(s1_pixels).strip()) else (paths.data_dir / "s1_pixels_by_gridid.parquet")
+        auto_build_s1 = bool(config_store.get_bool("AUTO_BUILD_S1_TRAINING_IF_MISSING", True))
+        s1_build_info = None
+        if (not s1_pixels_path.exists()) and auto_build_s1:
+            if self.logger:
+                self.logger.info(
+                    f"[rice_mapper_lib] training: missing S1 training parquet ({s1_pixels_path}); "
+                    "building from labeled AOI rasters + VV/VH stacks."
+                )
+            s1_build_info = build_s1_training_data(
+                cfg=BuildS1TrainingConfig(
+                    paths=paths,
+                    out_parquet=str(s1_pixels_path),
+                    include_diff=bool(config_store.get_bool("BALI_INCLUDE_DIFF", True)),
+                    erode_pixels=int(config_store.get_int("BALI_ERODE_PIXELS", 1)),
+                    preview_n=int(config_store.get_int("BALI_PREVIEW_N", 10000)),
+                ),
+                logger=self.logger,
+            )
+
         train_cfg = TrainXGBConfig(
             paths=paths,
-            s1_pixels_parquet=s1_pixels or None,
+            s1_pixels_parquet=str(s1_pixels_path),
             ndvi_parquet=ndvi or None,
             lswi_parquet=lswi or None,
             dem_parquet=dem or None,
@@ -89,6 +111,8 @@ class RiceTrainingService:
             xgb_params=xgb_params,
         )
         out = train_xgb_rice_model(cfg=train_cfg, logger=self.logger)
+        if s1_build_info is not None:
+            out["s1_training_build"] = s1_build_info
         return out
 
 

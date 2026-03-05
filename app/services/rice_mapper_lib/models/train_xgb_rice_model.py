@@ -563,8 +563,28 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     sample_weight[is_nonrice & is_denpasar] *= 3.0
 
     label_rasters = [
-        {"path": str(paths.data_dir / "1st_season_10m.tif"), "class_band": 1},
-        {"path": str(paths.data_dir / "2nd_season_10m.tif"), "class_band": 1},
+        {
+            "path": str(
+                Path(
+                    config_store.get_str(
+                        "BALI_LABEL_SEASON1_TIF",
+                        str(paths.season1_training_tif if paths.season1_training_tif.exists() else (paths.data_dir / "1st_season_10m.tif")),
+                    )
+                )
+            ),
+            "class_band": 1,
+        },
+        {
+            "path": str(
+                Path(
+                    config_store.get_str(
+                        "BALI_LABEL_SEASON2_TIF",
+                        str(paths.season2_training_tif if paths.season2_training_tif.exists() else (paths.data_dir / "2nd_season_10m.tif")),
+                    )
+                )
+            ),
+            "class_band": 1,
+        },
     ]
     dist_frac_dict_4 = _compute_district_rice_fraction_from_rasters(
         district_gdf,

@@ -7,6 +7,8 @@ from .train_xgb_rice_model import train_xgb_rice_model
 from .prep_inference import run_dem_prep_inference, run_prep_inference, run_ndvi_prep_inference, run_lswi_prep_inference
 from .run_one_pairs import run_one_pairs, run_pairs_from_index_csv, RunOnePairsConfig
 from .prepare_pairs import prepare_pairs, PreparePairsConfig
+from .build_s1_training import build_s1_training_data, BuildS1TrainingConfig
+from .training_data import prepare_training_data_rasters, TrainingDataConfig
 
 __all__ = [
     "RiceMapperPaths",
@@ -26,6 +28,10 @@ __all__ = [
     "RunOnePairsConfig",
     "prepare_pairs",
     "PreparePairsConfig",
+    "build_s1_training_data",
+    "BuildS1TrainingConfig",
+    "prepare_training_data_rasters",
+    "TrainingDataConfig",
 ]
 
 
