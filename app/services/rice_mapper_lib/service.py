@@ -131,6 +131,85 @@ class RiceInferenceService:
         aoi = cfg.aoi or config_store.get_str("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
         paths = RiceMapperPaths(base_dir=base, aoi_names=[aoi])
 
+        def _resolve_model_path_for_aoi(step_cfg: Dict[str, Any], p2: RiceMapperPaths, aoi2: str) -> str:
+            """
+            Resolve model path with optional fallbacks:
+            1) explicit/env/default candidates
+            2) optional any-AOI fallback
+            3) optional auto-train on missing model
+            """
+            raw_candidates = [
+                step_cfg.get("xgb_model_path"),
+                config_store.get_str("XGB_MODEL_PATH", ""),
+                config_store.get_str("BALI_OUT_XGB_MODEL", ""),
+                str(p2.results_dir / "models_v4" / f"xgb_rice_model_{p2.aoi_slug}.joblib"),
+                str(p2.results_dir / "model" / "xgb_rice_model.joblib"),  # legacy fallback
+            ]
+            candidates: List[Path] = []
+            seen = set()
+            for c in raw_candidates:
+                if not c or not str(c).strip():
+                    continue
+                p = Path(str(c))
+                k = str(p)
+                if k in seen:
+                    continue
+                seen.add(k)
+                candidates.append(p)
+
+            for p in candidates:
+                if p.exists():
+                    return str(p)
+
+            allow_any_aoi = bool(
+                step_cfg.get(
+                    "allow_any_aoi_model_fallback",
+                    config_store.get_bool("ALLOW_ANY_AOI_MODEL_FALLBACK", False),
+                )
+            )
+            if allow_any_aoi:
+                model_dir = p2.results_dir / "models_v4"
+                if model_dir.exists():
+                    any_models = sorted(model_dir.glob("xgb_rice_model_*.joblib"), key=lambda x: x.stat().st_mtime, reverse=True)
+                    if any_models:
+                        if self.logger:
+                            self.logger.warning(
+                                f"[rice_mapper_lib] inference: AOI model missing for {p2.aoi_slug}; "
+                                f"using fallback model {any_models[0].name}"
+                            )
+                        return str(any_models[0])
+
+            auto_train = bool(
+                step_cfg.get(
+                    "auto_train_if_missing",
+                    config_store.get_bool("AUTO_TRAIN_MODEL_IF_MISSING", True),
+                )
+            )
+            if auto_train:
+                if self.logger:
+                    self.logger.info(
+                        f"[rice_mapper_lib] inference: model missing for AOI={aoi2}; "
+                        "running training automatically (auto_train_if_missing=true)."
+                    )
+                tsvc = RiceTrainingService(logger=self.logger)
+                tout = tsvc.run(
+                    cfg=RiceMapperRunConfig(
+                        bali_base_dir=base,
+                        aoi=aoi2,
+                        extra_env=cfg.extra_env,
+                    )
+                )
+                trained_model = Path(str(tout.get("model_path", "")).strip()) if tout else None
+                if trained_model and trained_model.exists():
+                    return str(trained_model)
+
+            checked = ", ".join(str(p) for p in candidates)
+            raise FileNotFoundError(
+                f"XGBoost model not found for AOI '{p2.aoi_slug}'. Checked: {checked}. "
+                "Provide xgb_model_path, set XGB_MODEL_PATH/BALI_OUT_XGB_MODEL, "
+                "or enable auto_train_if_missing/allow_any_aoi_model_fallback."
+            )
+
         executed: List[Dict[str, Any]] = []
         for step in steps or []:
             step_type = str(step.get("type") or step.get("name") or "").strip()
@@ -224,24 +303,7 @@ class RiceInferenceService:
                 idx = int(step_cfg.get("index", step_cfg.get("slice_id", 0)))
                 aoi2 = str(step_cfg.get("aoi") or aoi)
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
-                model_candidates = [
-                    step_cfg.get("xgb_model_path"),
-                    config_store.get_str("XGB_MODEL_PATH", ""),
-                    config_store.get_str("BALI_OUT_XGB_MODEL", ""),
-                    str(p2.results_dir / "models_v4" / f"xgb_rice_model_{p2.aoi_slug}.joblib"),
-                    str(p2.results_dir / "model" / "xgb_rice_model.joblib"),  # legacy fallback
-                ]
-                model_path = None
-                for cand in model_candidates:
-                    if not cand or not str(cand).strip():
-                        continue
-                    cp = Path(str(cand))
-                    if cp.exists():
-                        model_path = str(cp)
-                        break
-                if model_path is None:
-                    # Let downstream function raise clear not-found path if absolutely nothing exists.
-                    model_path = str(p2.results_dir / "models_v4" / f"xgb_rice_model_{p2.aoi_slug}.joblib")
+                model_path = _resolve_model_path_for_aoi(step_cfg, p2, aoi2)
                 outp = run_inference_slice(
                     paths=p2,
                     slice_id=idx,
@@ -289,23 +351,7 @@ class RiceInferenceService:
                         else:
                             indices = []
 
-                model_candidates = [
-                    step_cfg.get("xgb_model_path"),
-                    config_store.get_str("XGB_MODEL_PATH", ""),
-                    config_store.get_str("BALI_OUT_XGB_MODEL", ""),
-                    str(p2.results_dir / "models_v4" / f"xgb_rice_model_{p2.aoi_slug}.joblib"),
-                    str(p2.results_dir / "model" / "xgb_rice_model.joblib"),  # legacy fallback
-                ]
-                model_path = None
-                for cand in model_candidates:
-                    if not cand or not str(cand).strip():
-                        continue
-                    cp = Path(str(cand))
-                    if cp.exists():
-                        model_path = str(cp)
-                        break
-                if model_path is None:
-                    model_path = str(p2.results_dir / "models_v4" / f"xgb_rice_model_{p2.aoi_slug}.joblib")
+                model_path = _resolve_model_path_for_aoi(step_cfg, p2, aoi2)
                 outputs: List[str] = []
                 for idx in indices:
                     outp = run_inference_slice(
@@ -448,7 +494,7 @@ def generate_inference_steps_for_all_slices(
         steps.append({
             "name": f"run_inference_slice_{i:04d}",
             "type": "run_inference_slice",
-            "config": {"index": i, "aoi": aoi}
+            "config": {"index": i, "aoi": aoi, "auto_train_if_missing": True}
         })
     
     # Merge step (runs once at the end)

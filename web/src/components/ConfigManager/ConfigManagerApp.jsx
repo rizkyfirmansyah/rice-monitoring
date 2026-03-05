@@ -19,7 +19,7 @@ const ConfigManagerApp = () => {
 
   // Master pipeline UI state
   const [pipelineRequest, setPipelineRequest] = useState({
-    include_training: true,
+    include_training: false,
     aoi: [],
     years: String(new Date().getFullYear()),
     months: [new Date().getMonth() + 1],
@@ -630,7 +630,7 @@ const ConfigManagerApp = () => {
       const inference_steps = [
         { name: 'build_id_slices', type: 'build_id_slices', config: { aoi: aoi, num_slices: 90 } },
         { name: 'timeseries', type: 'timeseries', config: { index: 0, aoi: aoi } },
-        { name: 'inference', type: 'inference', config: { index: 0, aoi: aoi } },
+        { name: 'inference', type: 'inference', config: { index: 0, aoi: aoi, auto_train_if_missing: true } },
         { name: 'merge', type: 'merge', config: { args: [] } },
       ];
 

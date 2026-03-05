@@ -277,6 +277,10 @@ The master pipeline will automatically execute:
 3. **Step 3**: Rice Inference (timeseries → inference → merge)
 4. **Step 4**: GeoServer Publish (raster → vector → publish)
 
+Notes:
+- Step 3 now uses `auto_train_if_missing=true` by default. If the AOI-specific model does not exist yet, the service will train it once and continue inference.
+- `include_training` remains optional and is useful for proactive/scheduled model refresh, but it is not required for a first-time inference run anymore.
+
 ### Schedule Master Pipeline
 
 ```bash

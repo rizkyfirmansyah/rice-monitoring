@@ -257,7 +257,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     aoi = req.aoi or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
     inference_steps = req.inference_steps or [
         {"name": "timeseries", "type": "timeseries", "config": {"index": 0, "aoi": aoi}},
-        {"name": "inference", "type": "inference", "config": {"index": 0, "aoi": aoi}},
+        {"name": "inference", "type": "inference", "config": {"index": 0, "aoi": aoi, "auto_train_if_missing": True}},
         {"name": "merge", "type": "merge", "config": {"args": []}},
     ]
 

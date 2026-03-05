@@ -278,7 +278,15 @@ def run_inference_slice(
 
     # model
     if not model_p.exists():
-        cand_str = ", ".join(str(p) for p in model_candidates)
+        seen = set()
+        uniq = []
+        for p in model_candidates:
+            s = str(p)
+            if s in seen:
+                continue
+            seen.add(s)
+            uniq.append(s)
+        cand_str = ", ".join(uniq)
         raise FileNotFoundError(
             f"XGBoost model not found. Checked: {cand_str}. "
             "Provide xgb_model_path or set XGB_MODEL_PATH / BALI_OUT_XGB_MODEL."
