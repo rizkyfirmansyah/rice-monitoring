@@ -411,6 +411,9 @@ def build_s1_training_data(*, cfg: BuildS1TrainingConfig, logger: Optional[Any] 
         raise RuntimeError("No S1 training data assembled. Check AOI files and VV/VH folders.")
 
     data = pd.concat(all_frames, ignore_index=True).sort_values(["pixel_id", "date", "pair_key"])
+    # Normalize date representation to avoid mixed parser issues downstream.
+    if "date" in data.columns:
+        data["date"] = pd.to_datetime(data["date"], errors="coerce").dt.normalize()
     for col in ("VV", "VH", "VV_minus_VH"):
         if col in data.columns:
             data[col] = data[col].astype("float32")

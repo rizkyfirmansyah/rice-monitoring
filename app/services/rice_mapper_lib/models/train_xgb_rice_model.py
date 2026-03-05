@@ -79,6 +79,16 @@ def _coerce_label(series: pd.Series) -> pd.Series:
     return out.fillna(0).astype("int64")
 
 
+def _to_datetime_mixed(series: pd.Series, *, utc: bool = False) -> pd.Series:
+    """
+    Robust datetime parsing for mixed formats (date-only + timestamp strings).
+    """
+    try:
+        return pd.to_datetime(series, utc=utc, format="mixed", errors="coerce")
+    except Exception:
+        return pd.to_datetime(series, utc=utc, errors="coerce")
+
+
 def _q(series: pd.Series, p: float) -> float:
     return float(np.nanpercentile(series, p)) if series.notna().any() else np.nan
 
@@ -251,7 +261,7 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         df_raw = df_raw[df_raw["direction"].astype(str).str.lower().eq("descending")].copy()
     if "date" not in df_raw.columns:
         raise KeyError(f"S1 parquet missing required 'date' column: {s1_path}")
-    df_raw["date"] = pd.to_datetime(df_raw["date"], utc=True).dt.tz_convert(None)
+    df_raw["date"] = _to_datetime_mixed(df_raw["date"], utc=True).dt.tz_convert(None)
     if {"VV", "VH"}.issubset(df_raw.columns):
         df_raw["VVVH_linear"] = 10.0 ** ((df_raw["VV"] - df_raw["VH"]) / 10.0)
     num_cols = [c for c in ["VV", "VH", "VVVH_linear"] if c in df_raw.columns]
@@ -314,7 +324,7 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     # FEATURE ENGINEERING (seasonal aggregation)
     # =====================================================
     df_feat = df_sg.copy()
-    df_feat["date"] = pd.to_datetime(df_feat["date"])
+    df_feat["date"] = _to_datetime_mixed(df_feat["date"], utc=False)
     df_feat["month"] = df_feat["date"].dt.month
 
     if "season" in df_feat.columns:
