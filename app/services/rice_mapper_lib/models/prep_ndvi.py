@@ -263,7 +263,7 @@ def run_ndvi_prep_inference(
     )
     tpl_path = Path(template_tif) if template_tif else paths.template_tif
     shp_path = Path(subprov_shp) if subprov_shp else Path(
-        config_store.get_str(SUBPROV_SHP_KEY, str(paths.boundaries_dir / "vectorData" / "sub_province.shp"))
+        config_store.get_str(SUBPROV_SHP_KEY, str(paths.boundaries_dir / "administrative" / "district.shp"))
     )
     field = subprov_field or config_store.get_str(SUBPROV_FIELD_KEY, "admin2Name")
     names = aoi_names or [x.strip() for x in config_store.get_str(AOI_NAMES_KEY, paths.aoi_slug).split(",") if x.strip()]

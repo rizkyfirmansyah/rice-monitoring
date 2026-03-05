@@ -145,7 +145,7 @@ class RiceInferenceService:
       - S1 pixels dataset at results/s1_pixels_{AOI}_ds/ (from pairs extraction step).
       - Template boundaries/bali_10m_template.tif.
       - For prep_inference DEM: boundaries/surfaceData/dem_to_s1.tif (or BALI_DEM_TIF),
-        boundaries/vectorData/sub_province.shp (or BALI_SUBPROV_SHP).
+        boundaries/administrative/district.shp (or BALI_SUBPROV_SHP).
     """
 
     def __init__(self, *, logger: Optional[Any] = None):

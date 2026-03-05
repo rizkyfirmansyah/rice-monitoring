@@ -146,9 +146,9 @@ def run_one_pairs(*, cfg: RunOnePairsConfig, logger: Optional[Any] = None) -> Di
     subprov_shp = (
         Path(cfg.subprov_shp)
         if cfg.subprov_shp
-        else Path(config_store.get_str("BALI_SUBPROV_SHP", str(paths.boundaries_dir / "vectorData" / "sub_province.shp")))
+        else Path(config_store.get_str("BALI_SUBPROV_SHP", str(paths.boundaries_dir / "administrative" / "district.shp")))
     )
-    subprov_field = cfg.subprov_field or config_store.get_str("BALI_SUBPROV_FIELD", "admin2Name")
+    subprov_field = cfg.subprov_field or config_store.get_str("BALI_SUBPROV_FIELD", "district")
 
     pairs_csv = (
         Path(cfg.pairs_csv)
