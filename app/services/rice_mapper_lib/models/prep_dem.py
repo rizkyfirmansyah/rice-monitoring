@@ -61,7 +61,7 @@ def run_dem_prep_inference(
     shp_path = Path(subprov_shp) if subprov_shp else Path(
         config_store.get_str(SUBPROV_SHP_KEY, str(paths.boundaries_dir / "administrative" / "district.shp"))
     )
-    field = subprov_field or config_store.get_str(SUBPROV_FIELD_KEY, "admin2Name")
+    field = subprov_field or config_store.get_str(SUBPROV_FIELD_KEY, "district")
     names = aoi_names or [x.strip() for x in config_store.get_str(AOI_NAMES_KEY, paths.aoi_slug).split(",") if x.strip()]
     if not names:
         names = [paths.aoi_slug]

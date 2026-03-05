@@ -107,7 +107,7 @@ class RunOnePairsConfig:
     aoi_names: Optional[List[str]] = None
     template_tif: Optional[str] = None
     subprov_shp: Optional[str] = None
-    subprov_field: str = "admin2Name"
+    subprov_field: str = "district"
     pairs_csv: Optional[str] = None
     out_dataset_dir: Optional[str] = None
     include_diff: bool = True
