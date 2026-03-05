@@ -100,6 +100,30 @@ def _make_pairs(vv_dir: Path, vh_dir: Path) -> List[Tuple[str, pd.Timestamp, Pat
     return out
 
 
+def _make_pairs_from_csv(pairs_csv: Path) -> List[Tuple[str, pd.Timestamp, Path, Path]]:
+    if not pairs_csv.exists():
+        return []
+    df = pd.read_csv(pairs_csv)
+    req = {"vv_path", "vh_path"}
+    if not req.issubset(set(df.columns)):
+        return []
+    out: List[Tuple[str, pd.Timestamp, Path, Path]] = []
+    for _, r in df.iterrows():
+        vv = Path(str(r.get("vv_path", "")))
+        vh = Path(str(r.get("vh_path", "")))
+        if not vv.exists() or not vh.exists():
+            continue
+        key = str(r.get("pair_key") or _normalize_pair_key(vv.name))
+        dt_raw = r.get("date")
+        dt = pd.to_datetime(dt_raw, errors="coerce")
+        if pd.isna(dt):
+            m = _DATE_REGEX.match(vv.name)
+            dt = pd.to_datetime(m.group(1), format="%Y%m%d") if m else pd.NaT
+        out.append((key, dt, vv, vh))
+    out.sort(key=lambda x: (pd.Timestamp.min if pd.isna(x[1]) else x[1], x[0]))
+    return out
+
+
 @dataclass(frozen=True)
 class BuildS1TrainingConfig:
     paths: RiceMapperPaths
@@ -116,6 +140,7 @@ class BuildS1TrainingConfig:
     job_file_col: str = "filename"
     job_dir_col: str = "direction"
     auto_build_training_rasters_if_missing: bool = True
+    pairs_csv: Optional[str] = None
 
 
 def build_s1_training_data(*, cfg: BuildS1TrainingConfig, logger: Optional[Any] = None) -> Dict[str, Any]:
@@ -199,7 +224,20 @@ def build_s1_training_data(*, cfg: BuildS1TrainingConfig, logger: Optional[Any] 
         dir_col=cfg.job_dir_col or config_store.get_str("BALI_JOB_DIR_COL", "direction"),
         logger=log,
     )
-    pairs = _make_pairs(vv_dir, vh_dir)
+    pairs_csv = (
+        Path(cfg.pairs_csv)
+        if cfg.pairs_csv
+        else Path(config_store.get_str("BALI_PAIRS_CSV", str(paths.results_dir / "pairs_index.csv")))
+    )
+    try:
+        pairs = _make_pairs(vv_dir, vh_dir)
+    except Exception:
+        # Server flow fallback: use previously generated pairs_index.csv with absolute vv/vh paths.
+        pairs = _make_pairs_from_csv(pairs_csv)
+        if not pairs:
+            raise FileNotFoundError(
+                f"No VV/VH tif files found in {vv_dir} or {vh_dir}, and no usable pairs found in {pairs_csv}."
+            )
 
     all_frames: List[pd.DataFrame] = []
     grid_checked = False
@@ -291,6 +329,7 @@ def build_s1_training_data(*, cfg: BuildS1TrainingConfig, logger: Optional[Any] 
         "aoi_files": [str(d["path"]) for d in aoi_files],
         "vv_dir": str(vv_dir),
         "vh_dir": str(vh_dir),
+        "pairs_csv": str(pairs_csv),
     }
     if training_raster_build is not None:
         out["training_raster_build"] = training_raster_build
