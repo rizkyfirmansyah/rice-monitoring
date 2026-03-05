@@ -128,6 +128,13 @@ def apply(inp_group, func=None):
     return name, out
 
 
+def _to_datetime_mixed(series: pd.Series, *, utc: bool = True) -> pd.Series:
+    try:
+        return pd.to_datetime(series, utc=utc, format="mixed", errors="coerce")
+    except Exception:
+        return pd.to_datetime(series, utc=utc, errors="coerce")
+
+
 def _gb_apply_multi(df: pd.DataFrame, gkeys, func, *, logger: Any):
     groups = [(name, group) for name, group in df.groupby(gkeys, group_keys=True)]
     cpu_count = os.cpu_count() or 2
@@ -230,7 +237,7 @@ def run_timeseries_slice(
             log.info("[rice_mapper_lib] timeseries: No rows after applying direction filter.")
             return None
 
-    df["date"] = pd.to_datetime(df["date"], utc=True).dt.tz_convert(None)
+    df["date"] = _to_datetime_mixed(df["date"], utc=True).dt.tz_convert(None)
     if {"VV", "VH"} <= set(df.columns):
         df["VVVH_linear"] = 10.0 ** ((df["VV"] - df["VH"]) / 10.0)
     num_cols = [c for c in ["VV", "VH", "VVVH_linear"] if c in df.columns]

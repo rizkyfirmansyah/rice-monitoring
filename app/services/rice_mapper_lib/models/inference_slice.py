@@ -49,6 +49,13 @@ def _prepare_X(df, feature_cols, medians):
     return X.astype("float32")
 
 
+def _to_datetime_mixed(series: pd.Series, *, utc: bool = True) -> pd.Series:
+    try:
+        return pd.to_datetime(series, utc=utc, format="mixed", errors="coerce")
+    except Exception:
+        return pd.to_datetime(series, utc=utc, errors="coerce")
+
+
 def _add_minmaxrange(df, filepath, band_prefix, data_year):
     out_min = f"{band_prefix}_{data_year}_min"
     out_max = f"{band_prefix}_{data_year}_max"
@@ -196,7 +203,7 @@ def run_inference_slice(
         return str(out_path)
 
     if "date" in df.columns:
-        df["date"] = pd.to_datetime(df["date"], utc=True).dt.tz_convert(None)
+        df["date"] = _to_datetime_mixed(df["date"], utc=True).dt.tz_convert(None)
 
     with rasterio.open(str(tpl)) as src:
         W, H = src.width, src.height
