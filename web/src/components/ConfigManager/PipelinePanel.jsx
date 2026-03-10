@@ -575,8 +575,7 @@ export default function PipelinePanel({
         </div>
       )}
       <h3 className="group-title">
-        Master Pipeline (All Steps)
-        <span className="group-count">(download → preprocess → ML → publish)</span>
+        Configuration Manager
       </h3>
 
       <div className="pipeline-status">
@@ -788,6 +787,7 @@ export default function PipelinePanel({
         )}
       </div>
 
+      <h4 class="group-title">Master Pipeline (All Steps)<span class="group-count">(download → preprocess → ML → publish)</span></h4>
       <PipelineSequential
         districtsLoading={districtsLoading}
         districts={districts}

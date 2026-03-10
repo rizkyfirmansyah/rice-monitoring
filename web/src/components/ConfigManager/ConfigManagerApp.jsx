@@ -886,9 +886,14 @@ const ConfigManagerApp = () => {
   const hasPublishableInferenceTifs =
     inferenceOutputs?.exists && Array.isArray(inferenceOutputs?.items) && (inferenceOutputs.items || []).some((it) => !it?.is_dir && /_class_xgb\.tif$/i.test(it?.path || ''));
 
-  const step2Enabled = (step1Pipeline?.status === 'completed') || hasInferenceOutputs || availableStep1JobIds.length > 0;
-  const step3Enabled = (step2Pipeline?.status === 'completed') || hasInferenceOutputs;
-  const geoserverEnabled = (step3Pipeline?.status === 'completed') || hasPublishableInferenceTifs;
+  const step1Completed = String(step1Pipeline?.status || '').toLowerCase() === 'completed';
+  const step2Completed = String(step2Pipeline?.status || '').toLowerCase() === 'completed';
+  const step3CompletedStatus = String(step3Pipeline?.status || '').toLowerCase() === 'completed';
+
+  const step2Enabled = step1Completed || hasInferenceOutputs || availableStep1JobIds.length > 0;
+  // Allow Step 3 when a completed Step 2 selection is available in dropdown.
+  const step3Enabled = step2Completed || hasInferenceOutputs || availableStep2JobIds.length > 0;
+  const geoserverEnabled = step3CompletedStatus || hasPublishableInferenceTifs;
 
   if (loading) {
     return (

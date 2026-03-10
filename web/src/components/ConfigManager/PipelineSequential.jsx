@@ -430,11 +430,73 @@ export default function PipelineSequential({
               {scheduleLocked ? '' : ' • not applied yet'}
             </div>
           </div>
+        </div>
 
-          <div className="pipeline-steps-sequential">
-            <div className="pipeline-subtitle" style={{ marginTop: '0', marginBottom: '0.75rem' }}>
-              Sequential Pipeline Steps
-            </div>
+        {pipeline?.error_message && (
+          <div className="pipeline-error">
+            <strong>Error:</strong> {pipeline.error_message}
+          </div>
+        )}
+
+        {pipelineSummary?.steps?.length ? (
+          <div className="pipeline-steps">
+            <div className="pipeline-subtitle">Steps</div>
+            <ul className="pipeline-steps-list">
+              {pipelineSummary.steps.map((s, idx) => {
+                const r = pipelineSummary.results?.[s.name] || {};
+                const jid = r.job_id;
+                const st = r.status || (idx === pipelineSummary.currentStep ? 'running' : 'pending');
+                return (
+                  <li key={s.name} className="pipeline-step">
+                    <div className="pipeline-step-main">
+                      <span className="pipeline-step-name">
+                        {idx + 1}. {s.name}
+                      </span>
+                      <span className={`pipeline-step-status status-${String(st).toLowerCase()}`}>{st}</span>
+                    </div>
+                    {jid && (
+                      <div className="pipeline-step-meta">
+                        Job ID: {jid}{' '}
+                        <button className="btn btn-secondary btn-mini" onClick={() => fetchJobLogs(jid)}>
+                          Load logs
+                        </button>
+                      </div>
+                    )}
+                    {jid && pipelineLogs[jid] && (
+                      <div className="pipeline-logs-container">
+                        <div className="pipeline-logs-header">
+                          <span>Logs for Job {jid}</span>
+                          <span className="pipeline-logs-count">{Array.isArray(pipelineLogs[jid]) ? pipelineLogs[jid].length : 0} entries</span>
+                        </div>
+                        <div className="pipeline-logs-content">
+                          {Array.isArray(pipelineLogs[jid]) ? (
+                            pipelineLogs[jid].map((log, logIdx) => {
+                              const levelLower = String(log?.level || 'INFO').toLowerCase();
+                              return (
+                                <div key={logIdx} className={`pipeline-log-entry log-level-${levelLower}`}>
+                                  <span className="log-timestamp">{log.timestamp}</span>
+                                  <span className={`log-level-badge log-level-${levelLower}`}>{log.level || 'INFO'}</span>
+                                  {log.module && <span className="log-module">{log.module}</span>}
+                                  <span className="log-message">{log.message}</span>
+                                  {log.exception && <div className="log-exception">{log.exception}</div>}
+                                </div>
+                              );
+                            })
+                          ) : (
+                            <pre className="pipeline-logs">{String(pipelineLogs[jid])}</pre>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : null}
+        
+        <h4 class="group-title">Sequential Pipeline Steps</h4>
+        <div className="pipeline-steps-sequential">
             <div className="sequential-steps-container">
               <div className="sequential-step">
                 <div className="step-header">
@@ -631,71 +693,7 @@ export default function PipelineSequential({
               </div>
             </div>
           </div>
-        </div>
-
-        {pipeline?.error_message && (
-          <div className="pipeline-error">
-            <strong>Error:</strong> {pipeline.error_message}
-          </div>
-        )}
-
-        {pipelineSummary?.steps?.length ? (
-          <div className="pipeline-steps">
-            <div className="pipeline-subtitle">Steps</div>
-            <ul className="pipeline-steps-list">
-              {pipelineSummary.steps.map((s, idx) => {
-                const r = pipelineSummary.results?.[s.name] || {};
-                const jid = r.job_id;
-                const st = r.status || (idx === pipelineSummary.currentStep ? 'running' : 'pending');
-                return (
-                  <li key={s.name} className="pipeline-step">
-                    <div className="pipeline-step-main">
-                      <span className="pipeline-step-name">
-                        {idx + 1}. {s.name}
-                      </span>
-                      <span className={`pipeline-step-status status-${String(st).toLowerCase()}`}>{st}</span>
-                    </div>
-                    {jid && (
-                      <div className="pipeline-step-meta">
-                        Job ID: {jid}{' '}
-                        <button className="btn btn-secondary btn-mini" onClick={() => fetchJobLogs(jid)}>
-                          Load logs
-                        </button>
-                      </div>
-                    )}
-                    {jid && pipelineLogs[jid] && (
-                      <div className="pipeline-logs-container">
-                        <div className="pipeline-logs-header">
-                          <span>Logs for Job {jid}</span>
-                          <span className="pipeline-logs-count">{Array.isArray(pipelineLogs[jid]) ? pipelineLogs[jid].length : 0} entries</span>
-                        </div>
-                        <div className="pipeline-logs-content">
-                          {Array.isArray(pipelineLogs[jid]) ? (
-                            pipelineLogs[jid].map((log, logIdx) => {
-                              const levelLower = String(log?.level || 'INFO').toLowerCase();
-                              return (
-                                <div key={logIdx} className={`pipeline-log-entry log-level-${levelLower}`}>
-                                  <span className="log-timestamp">{log.timestamp}</span>
-                                  <span className={`log-level-badge log-level-${levelLower}`}>{log.level || 'INFO'}</span>
-                                  {log.module && <span className="log-module">{log.module}</span>}
-                                  <span className="log-message">{log.message}</span>
-                                  {log.exception && <div className="log-exception">{log.exception}</div>}
-                                </div>
-                              );
-                            })
-                          ) : (
-                            <pre className="pipeline-logs">{String(pipelineLogs[jid])}</pre>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ) : null}
-        
       </div>
+      
     );
 }
