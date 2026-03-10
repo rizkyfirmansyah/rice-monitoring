@@ -52,6 +52,7 @@ class PreparePairsConfig:
     vv_dir: Optional[str] = None
     vh_dir: Optional[str] = None
     out_pairs_csv: Optional[str] = None
+    skip_if_exists: bool = True
 
 
 def prepare_pairs(*, cfg: PreparePairsConfig, logger: Optional[Any] = None) -> Dict[str, Any]:
@@ -77,6 +78,19 @@ def prepare_pairs(*, cfg: PreparePairsConfig, logger: Optional[Any] = None) -> D
         if cfg.out_pairs_csv
         else Path(config_store.get_str("BALI_PAIRS_CSV", str(paths.results_dir / "pairs_index.csv")))
     )
+
+    if bool(cfg.skip_if_exists) and out_csv.exists():
+        try:
+            existing = pd.read_csv(out_csv)
+            if not existing.empty:
+                log.info(
+                    f"[rice_mapper_lib] prepare_pairs: existing pairs file found at {out_csv}; "
+                    "skipping rebuild (skip_if_exists=true)."
+                )
+                return {"pairs_csv": str(out_csv), "rows": int(len(existing)), "vv_files": None, "vh_files": None, "skipped": True}
+        except Exception:
+            # If existing file is unreadable, proceed to rebuild.
+            pass
 
     if not vv_dir.exists():
         raise FileNotFoundError(f"VV directory not found: {vv_dir}")

@@ -93,3 +93,4 @@ geoserver_data/
 .gitignore
 
 *package-lock.jsondata/boundaries/dem/
+data/results/pairs_index.csv

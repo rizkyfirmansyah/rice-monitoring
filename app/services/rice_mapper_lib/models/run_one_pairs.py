@@ -241,6 +241,7 @@ def run_pairs_from_index_csv(
     paths: RiceMapperPaths,
     aoi_names: Optional[List[str]] = None,
     pairs_csv: Optional[str] = None,
+    skip_if_exists: bool = True,
     logger: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
@@ -251,6 +252,21 @@ def run_pairs_from_index_csv(
     p_csv = Path(pairs_csv) if pairs_csv else Path(config_store.get_str("BALI_PAIRS_CSV", str(paths.results_dir / "pairs_index.csv")))
     if not p_csv.exists():
         raise FileNotFoundError(f"Pairs CSV not found: {p_csv}")
+
+    names = aoi_names or [str(s).strip() for s in (paths.aoi_names or ["Tabanan"]) if str(s).strip()]
+    aoi_slug = _slug(names)
+    out_dataset_dir = Path(config_store.get_str("BALI_PIXELS_DATASET", str(paths.results_dir / f"s1_pixels_{aoi_slug}_ds")))
+    if bool(skip_if_exists) and out_dataset_dir.exists():
+        try:
+            has_any = any(out_dataset_dir.rglob("*.parquet"))
+        except Exception:
+            has_any = False
+        if has_any:
+            log.info(
+                f"[rice_mapper_lib] run_pairs: existing dataset found at {out_dataset_dir}; "
+                "skipping rerun (skip_if_exists=true)."
+            )
+            return {"pairs_csv": str(p_csv), "processed": 0, "results": [], "dataset_root": str(out_dataset_dir), "skipped": True}
 
     pairs = pd.read_csv(p_csv)
     if pairs.empty:
@@ -267,7 +283,7 @@ def run_pairs_from_index_csv(
             cfg=RunOnePairsConfig(
                 paths=paths,
                 pair_index=int(idx),
-                aoi_names=aoi_names,
+                aoi_names=names,
                 pairs_csv=str(p_csv),
                 erode_pixels=int(config_store.get_int("BALI_ERODE_PIXELS", 1)),
                 zero_is_na=bool(config_store.get_bool("BALI_ZERO_IS_NA", True)),

@@ -280,6 +280,7 @@ class RiceInferenceService:
                         vv_dir=step_cfg.get("vv_dir"),
                         vh_dir=step_cfg.get("vh_dir"),
                         out_pairs_csv=step_cfg.get("pairs_csv"),
+                        skip_if_exists=bool(step_cfg.get("skip_if_exists", True)),
                     ),
                     logger=self.logger,
                 )
@@ -332,6 +333,7 @@ class RiceInferenceService:
                     paths=p2,
                     aoi_names=aoi_names,
                     pairs_csv=pairs_csv,
+                    skip_if_exists=bool(step_cfg.get("skip_if_exists", True)),
                     logger=self.logger,
                 )
                 res_ok = bool(int(result.get("processed", 0)) >= 0)
@@ -347,6 +349,7 @@ class RiceInferenceService:
                 result = build_id_slices(
                     paths=p2,
                     num_slices=num_slices,
+                    skip_if_exists=bool(step_cfg.get("skip_if_exists", True)),
                     logger=self.logger
                 )
                 res_ok = bool(result.get("slices_created", 0) > 0)

@@ -258,9 +258,9 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     inference_steps = req.inference_steps or [
         {"name": "reproject_s1", "type": "reproject_s1", "config": {"aoi": aoi}},
         {"name": "extract_vv_vh", "type": "extract_vv_vh", "config": {"aoi": aoi}},
-        {"name": "prepare_pairs", "type": "prepare_pairs", "config": {"aoi": aoi}},
-        {"name": "run_pairs", "type": "run_pairs", "config": {"aoi": aoi}},
-        {"name": "build_id_slices", "type": "build_id_slices", "config": {"aoi": aoi, "num_slices": 90}},
+        {"name": "prepare_pairs", "type": "prepare_pairs", "config": {"aoi": aoi, "skip_if_exists": True}},
+        {"name": "run_pairs", "type": "run_pairs", "config": {"aoi": aoi, "skip_if_exists": True}},
+        {"name": "build_id_slices", "type": "build_id_slices", "config": {"aoi": aoi, "num_slices": 90, "skip_if_exists": True}},
         {"name": "run_timeseries_array", "type": "run_timeseries_array", "config": {"aoi": aoi, "num_slices": 90}},
         {"name": "run_inference_array", "type": "run_inference_array", "config": {"aoi": aoi, "num_slices": 90, "auto_train_if_missing": True}},
         {"name": "merge_inference_to_tif", "type": "merge_inference_to_tif", "config": {"aoi": aoi, "variant_tag": "xgb"}},

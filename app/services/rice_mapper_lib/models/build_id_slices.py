@@ -19,6 +19,7 @@ def build_id_slices(
     in_parquet: Optional[str] = None,
     slice_dir: Optional[str] = None,
     num_slices: int = 90,
+    skip_if_exists: bool = True,
     logger: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """    
@@ -66,6 +67,22 @@ def build_id_slices(
         slice_dir_p = paths.results_dir / f"id_slices_{aoi_name}"
     
     slice_dir_p.mkdir(parents=True, exist_ok=True)
+
+    if bool(skip_if_exists):
+        existing = sorted(slice_dir_p.glob("slice_*.parquet"))
+        if len(existing) == int(num_slices):
+            log.info(
+                f"[rice_mapper_lib] build_id_slices: existing {len(existing)} slice files found in {slice_dir_p}; "
+                "skipping rebuild."
+            )
+            return {
+                "slice_dir": str(slice_dir_p),
+                "num_slices": int(num_slices),
+                "total_ids": None,
+                "slices_created": len(existing),
+                "input_dataset": str(in_parquet_p),
+                "skipped": True,
+            }
     
     # Validate input dataset exists
     if not in_parquet_p.exists():
