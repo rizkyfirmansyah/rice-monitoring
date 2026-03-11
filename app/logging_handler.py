@@ -3,10 +3,50 @@ import logging
 import traceback
 from datetime import datetime
 from typing import Optional, Dict, Any, Tuple
+import os
+from zoneinfo import ZoneInfo
 from loguru import logger as loguru_logger
 from sqlalchemy.orm import Session
 
 from app.database import LogEntry, LogLevel
+
+
+def _db_log_timezone() -> ZoneInfo:
+    """
+    Resolve timezone used for persisted log timestamps.
+    Defaults to UTC+7 (Asia/Jakarta).
+    """
+    tz_name = (
+        os.environ.get("LOG_TIMEZONE")
+        or os.environ.get("DISPLAY_TIMEZONE")
+        or os.environ.get("MASTER_PIPELINE_CRON_TIMEZONE")
+        or "Asia/Jakarta"
+    )
+    try:
+        return ZoneInfo(str(tz_name))
+    except Exception:
+        return ZoneInfo("Asia/Jakarta")
+
+
+def _epoch_to_local_naive(epoch_seconds: float) -> datetime:
+    """
+    Convert epoch to configured local timezone, then store as naive datetime
+    to match current DB schema (timestamp without timezone).
+    """
+    dt_local = datetime.fromtimestamp(epoch_seconds, tz=_db_log_timezone())
+    return dt_local.replace(tzinfo=None)
+
+
+def _aware_to_local_naive(dt: datetime) -> datetime:
+    """
+    Convert an aware datetime to configured local timezone, then drop tzinfo
+    for storage in current DB schema.
+    """
+    if dt.tzinfo is None:
+        # Assume incoming naive timestamps are UTC and convert to local TZ.
+        dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+    dt_local = dt.astimezone(_db_log_timezone())
+    return dt_local.replace(tzinfo=None)
 
 
 class PostgreSQLHandler(logging.Handler):
@@ -32,7 +72,7 @@ class PostgreSQLHandler(logging.Handler):
             
             log_entry = LogEntry(
                 job_id=self.job_id,
-                timestamp=datetime.fromtimestamp(record.created),
+                timestamp=_epoch_to_local_naive(record.created),
                 level=level_map.get(record.levelno, LogLevel.INFO),
                 module=self.module_name,
                 logger_name=record.name,
@@ -87,7 +127,7 @@ class LoguruPostgreSQLSink:
             
             log_entry = LogEntry(
                 job_id=self.job_id,
-                timestamp=datetime.fromtimestamp(record["time"].timestamp()),
+                timestamp=_aware_to_local_naive(record["time"]),
                 level=level_map.get(record["level"].name, LogLevel.INFO),
                 module=self.module_name,
                 logger_name=record["name"],
