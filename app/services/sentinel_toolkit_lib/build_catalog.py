@@ -318,7 +318,7 @@ def get_data_collection(
     search_method: str = "dist",
     **kwargs,
 ) -> gpd.GeoDataFrame:
-    prefix = config["DATA_SOURCE"]["remote"]
+    prefix = str(config["DATA_SOURCE"]["remote"]).rstrip("/")
     if not get_server_status(prefix):
         # Env SSH_SERVER_CONN overrides config; default False = skip SSH fallback when Thredds unreachable
         default_ssh_conn = config.get("DATA_SOURCE", {}).get("ssh_server_conn", False)

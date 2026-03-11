@@ -173,7 +173,7 @@ class MasterPipelineRequest(BaseModel):
     bounds: Optional[List[List[float]]] = None
     years: Optional[List[int]] = None
     months: Optional[List[int]] = None
-    collection: str = "s1"
+    collection: Any = Field(default_factory=lambda: ["s1", "s2", "HLSS30", "HLSL30", "ECO_L2T_STARS"])
     search_method: str = "intersect"
     overlap: float = 10.0
     sentinel_option: str = "fetch"  # fetch | metadata
@@ -191,6 +191,8 @@ class MasterPipelineRequest(BaseModel):
     include_training: bool = False
     aoi: Optional[List[str]] = None  # e.g. ["Tabanan", "Gianyar"] - list of district names
     inference_steps: Optional[List[dict]] = None
+    cleanup_raw: bool = True
+    cleanup_after_publish: bool = True
 
 
 # -----------------------------------------------------------------------------
@@ -226,8 +228,41 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     default_bounds = [[114.431628, -8.061622], [115.712436, -8.849259]]
     bounds = req.bounds or default_bounds
 
-    # Calculate past 6 months if not explicitly provided
-    if req.months is None:
+    fields_set = getattr(req, "model_fields_set", getattr(req, "__fields_set__", set()))
+
+    def _int_list_from_env(raw: Any) -> List[int]:
+        if raw is None:
+            return []
+        txt = str(raw).strip()
+        if not txt:
+            return []
+        if txt.startswith("[") and txt.endswith("]"):
+            txt = txt[1:-1]
+        out: List[int] = []
+        for tok in txt.split(","):
+            tok = tok.strip().strip("'").strip('"')
+            if not tok:
+                continue
+            try:
+                out.append(int(tok))
+            except Exception:
+                continue
+        return out
+
+    def _pick_req_or_env(field_name: str, env_key: str, default: Any) -> Any:
+        if field_name in fields_set:
+            return getattr(req, field_name)
+        v = os.environ.get(env_key)
+        if v is None or str(v).strip() == "":
+            return default
+        return v
+
+    env_years = _int_list_from_env(os.environ.get("YEARS"))
+    env_months = _int_list_from_env(os.environ.get("MONTHS"))
+
+    # Calculate month/year window:
+    # priority: explicit request > env/config vars > rolling last 6 months.
+    if req.months is None and not env_months:
         now = datetime.now()
         current_year = now.year
         current_month = now.month
@@ -245,9 +280,24 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
         months_list.reverse()
         months = months_list
         years = sorted(list(years_set)) if req.years is None else req.years
+    elif req.months is None and env_months:
+        months = env_months
+        years = req.years or env_years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
     else:
         months = req.months
-        years = req.years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
+        years = req.years or env_years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
+
+    raw_collection = _pick_req_or_env("collection", "COLLECTION", req.collection)
+    if isinstance(raw_collection, str) and "," in raw_collection:
+        collection_val: Any = [s.strip() for s in raw_collection.split(",") if s.strip()]
+    else:
+        collection_val = raw_collection
+    search_method_val = _pick_req_or_env("search_method", "SEARCH_METHOD", req.search_method)
+    sentinel_option_val = (
+        _pick_req_or_env("sentinel_option", "SENTINEL_OPTION", req.sentinel_option)
+        if os.environ.get("SENTINEL_OPTION")
+        else _pick_req_or_env("sentinel_option", "OPTION", req.sentinel_option)
+    )
 
     sentinel_workdir = req.sentinel_workdir or os.environ.get("WORKDIR_SENTINEL") or str(Path(settings.BALI_BASE_DIR) / "sentinel_downloads")
     rs_year = req.rs_year or years[0]
@@ -275,17 +325,17 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                 "BOUNDS": bounds,
                 "YEARS": years,
                 "MONTHS": months,
-                "COLLECTION": req.collection,
-                "SEARCH_METHOD": req.search_method,
+                "COLLECTION": collection_val,
+                "SEARCH_METHOD": search_method_val,
                 "OVERLAP": req.overlap,
                 "workdir": sentinel_workdir,
                 "bounds": bounds,
                 "years": years,
                 "months": months,
-                "collection": req.collection,
-                "search_method": req.search_method,
+                "collection": collection_val,
+                "search_method": search_method_val,
                 "overlap": req.overlap,
-                "option": req.sentinel_option,
+                "option": sentinel_option_val,
             },
         },
         {
@@ -334,7 +384,13 @@ def _cron_run_master_pipeline():
         return
     db = SessionLocal()
     try:
-        req = MasterPipelineRequest()
+        now = datetime.now()
+        req = MasterPipelineRequest(
+            years=[int(now.year)],
+            months=[int(now.month)],
+            cleanup_raw=True,
+            cleanup_after_publish=True,
+        )
         steps = _build_master_steps(req)
         pipeline_obj = PipelineExecution(
             pipeline_name="master_pipeline_cron",
@@ -347,7 +403,15 @@ def _cron_run_master_pipeline():
         db.refresh(pipeline_obj)
 
         orch = PipelineOrchestrator(db)
-        orch.execute_full_pipeline_existing(pipeline_obj.id, {"name": "master_pipeline_cron", "steps": steps})
+        orch.execute_full_pipeline_existing(
+            pipeline_obj.id,
+            {
+                "name": "master_pipeline_cron",
+                "steps": steps,
+                "cleanup_raw": bool(req.cleanup_raw),
+                "cleanup_after_publish": bool(req.cleanup_after_publish),
+            },
+        )
     finally:
         db.close()
 
@@ -920,7 +984,12 @@ def start_master_pipeline(
     background_tasks.add_task(
         run_pipeline_background,
         pipeline_obj.id,
-        {"name": "master_pipeline", "steps": steps},
+        {
+            "name": "master_pipeline",
+            "steps": steps,
+            "cleanup_raw": bool(req.cleanup_raw),
+            "cleanup_after_publish": bool(req.cleanup_after_publish),
+        },
     )
 
     return pipeline_obj
