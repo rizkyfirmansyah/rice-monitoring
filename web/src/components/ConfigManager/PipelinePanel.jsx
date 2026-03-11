@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 
-import { API_BASE_URL, monthOptions, monthsSelectOptions, allMonthsValue } from './utils';
+import { API_BASE_URL, monthOptions, monthsSelectOptions, allMonthsValue, formatDateTimeWithTZ } from './utils';
 import PipelineSequential from './PipelineSequential';
 import PipelineModal, { ModalSection, ModalSubtext } from './PipelineModal';
 
@@ -35,6 +35,7 @@ export default function PipelinePanel({
   scheduleTime,
   setScheduleTime,
   scheduleTimezone,
+  displayTimezone,
   scheduleNextRunTime,
   scheduleLocked,
   setScheduleLocked,
@@ -142,8 +143,8 @@ export default function PipelinePanel({
     const key = `pipeline_${pid}`;
     const isExpanded = expandedPipelineItems.has(key);
     const statusLower = String(p?.status || 'pending').toLowerCase();
-    const createdAt = p?.created_at ? new Date(p.created_at).toLocaleString() : '-';
-    const completedAt = p?.completed_at ? new Date(p.completed_at).toLocaleString() : null;
+    const createdAt = p?.created_at ? formatDateTimeWithTZ(p.created_at, displayTimezone) : '-';
+    const completedAt = p?.completed_at ? formatDateTimeWithTZ(p.completed_at, displayTimezone) : null;
     const steps = Array.isArray(p?.steps) ? p.steps : [];
     const results = p?.results && typeof p.results === 'object' ? p.results : {};
 
@@ -807,6 +808,7 @@ export default function PipelinePanel({
         scheduleLocked={scheduleLocked}
         setScheduleLocked={setScheduleLocked}
         scheduleTimezone={scheduleTimezone}
+        displayTimezone={displayTimezone}
         scheduleNextRunTime={scheduleNextRunTime}
         autoRunEnabled={autoRunEnabled}
         setAutoRunEnabled={setAutoRunEnabled}

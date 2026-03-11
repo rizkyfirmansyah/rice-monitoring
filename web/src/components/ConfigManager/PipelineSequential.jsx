@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import Select from "react-select";
 import { monthOptions, monthsSelectOptions, allMonthsValue } from "./utils";
+import { formatDateTimeWithTZ } from "./utils";
 
 export default function PipelineSequential({
     pipelineSummary,
@@ -28,6 +29,7 @@ export default function PipelineSequential({
     scheduleTime,
     setScheduleTime,
     scheduleTimezone,
+    displayTimezone,
     scheduleNextRunTime,
     scheduleLocked,
     setScheduleLocked,
@@ -426,7 +428,7 @@ export default function PipelineSequential({
             </div>
             <div>
               <strong>Auto schedule:</strong> {scheduleTime} every {Number(pipelineRequest.frequency || 30)} days ({scheduleTimezone})
-              {scheduleNextRunTime ? ` • next: ${new Date(scheduleNextRunTime).toLocaleString()}` : ''}
+              {scheduleNextRunTime ? ` • next: ${formatDateTimeWithTZ(scheduleNextRunTime, displayTimezone)}` : ''}
               {scheduleLocked ? '' : ' • not applied yet'}
             </div>
           </div>

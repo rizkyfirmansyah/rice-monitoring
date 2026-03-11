@@ -5,6 +5,31 @@ export const API_BASE_URL =
   import.meta.env.VITE_API_URL ||
   (import.meta.env.PROD ? '' : 'http://localhost:8000');
 
+export const DEFAULT_DISPLAY_TIMEZONE =
+  import.meta.env.VITE_DISPLAY_TIMEZONE || 'Asia/Jakarta';
+
+export const normalizeDisplayTimezone = (value) => {
+  const raw = String(value || '').trim();
+  if (!raw) return DEFAULT_DISPLAY_TIMEZONE;
+  const upper = raw.toUpperCase();
+  // Support common aliases users may enter in config vars.
+  if (upper === 'UTC+7' || upper === 'GMT+7' || upper === 'WIB') return 'Asia/Jakarta';
+  return raw;
+};
+
+const parseDateAssumeUtc = (value) => {
+  if (!value) return null;
+  if (value instanceof Date) return value;
+  const s = String(value).trim();
+  if (!s) return null;
+  // Backend stores naive UTC datetimes (no timezone suffix).
+  // When timezone is missing, force UTC by appending "Z".
+  const hasExplicitTz = /([zZ]|[+-]\d{2}:\d{2})$/.test(s);
+  const normalized = hasExplicitTz ? s : `${s.replace(" ", "T")}Z`;
+  const d = new Date(normalized);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+
 // Hide runtime-managed variables from the UI.
 export const HIDDEN_PREFIXES = ['BALI_'];
 export const HIDDEN_KEYS = ['AOI_SLUG'];
@@ -102,10 +127,23 @@ export const formatMonths = (months) => {
     return String(months);
 };
 
-export const formatLogEntry = (logEntry) => {
-  const ts = logEntry?.timestamp ? new Date(logEntry.timestamp).toLocaleString() : '';
+export const formatLogEntry = (logEntry, timezone = DEFAULT_DISPLAY_TIMEZONE) => {
+  const d = parseDateAssumeUtc(logEntry?.timestamp);
+  const ts = logEntry?.timestamp
+    ? (d ? d.toLocaleString(undefined, { timeZone: timezone || DEFAULT_DISPLAY_TIMEZONE }) : String(logEntry.timestamp))
+    : '';
   const level = logEntry?.level || 'INFO';
   return { timestamp: ts, level, module: logEntry?.module || '', message: logEntry?.message || '', exception: logEntry?.exception || '', raw: logEntry };
+};
+
+export const formatDateTimeWithTZ = (value, timezone = DEFAULT_DISPLAY_TIMEZONE) => {
+  if (!value) return '-';
+  try {
+    const d = parseDateAssumeUtc(value);
+    return d ? d.toLocaleString(undefined, { timeZone: timezone || DEFAULT_DISPLAY_TIMEZONE }) : String(value);
+  } catch (_) {
+    return String(value);
+  }
 };
 
 export const monthOptions = [

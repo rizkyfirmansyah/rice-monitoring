@@ -5,7 +5,7 @@ import NavSidebar from './NavSidebar';
 import PipelinePanel from './PipelinePanel';
 import VariablesPanel from './VariablesPanel';
 
-import { API_BASE_URL, filterHiddenVars, groupedVariables, parseCsvInts, slugifyAoiNames, formatMonths, formatLogEntry } from './utils';
+import { API_BASE_URL, filterHiddenVars, groupedVariables, parseCsvInts, slugifyAoiNames, formatMonths, formatLogEntry, DEFAULT_DISPLAY_TIMEZONE, normalizeDisplayTimezone } from './utils';
 
 const ConfigManagerApp = () => {
   const [variables, setVariables] = useState({});
@@ -68,6 +68,7 @@ const ConfigManagerApp = () => {
   const [selectedStep1JobId, setSelectedStep1JobId] = useState(null);
   const [selectedStep2JobId, setSelectedStep2JobId] = useState(null);
   const [selectedStep3JobId, setSelectedStep3JobId] = useState(null);
+  const displayTimezone = normalizeDisplayTimezone(variables.DISPLAY_TIMEZONE || DEFAULT_DISPLAY_TIMEZONE);
 
   useEffect(() => {
     loadConfig();
@@ -763,7 +764,7 @@ const ConfigManagerApp = () => {
       const apiUrl = API_BASE_URL || '';
       const resp = await axios.get(`${apiUrl}/api/jobs/${jobId}/logs`, { timeout: 15000, params: { limit: 500 } });
       const logs = Array.isArray(resp.data) ? resp.data : [];
-      const formatted = logs.slice().reverse().map(formatLogEntry);
+      const formatted = logs.slice().reverse().map((entry) => formatLogEntry(entry, displayTimezone));
       setPipelineLogs((prev) => ({ ...prev, [jobId]: formatted }));
     } catch (e) {
       console.error(`Failed to load logs for job ${jobId}:`, e);
@@ -962,6 +963,7 @@ const ConfigManagerApp = () => {
             scheduleTime={scheduleTime}
             setScheduleTime={setScheduleTime}
             scheduleTimezone={scheduleTimezone}
+            displayTimezone={displayTimezone}
             scheduleNextRunTime={scheduleNextRunTime}
             scheduleLocked={scheduleLocked}
             setScheduleLocked={setScheduleLocked}
