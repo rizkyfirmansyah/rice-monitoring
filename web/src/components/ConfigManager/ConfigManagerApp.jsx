@@ -626,6 +626,8 @@ const ConfigManagerApp = () => {
         null;
       const apiUrl = API_BASE_URL || '';
       const aoi = pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? (Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi[0] : pipelineRequest.aoi) : 'Tabanan';
+      const tsMaxWorkers = Number(pipelineRequest.ts_max_workers || 0);
+      const inferMaxWorkers = Number(pipelineRequest.infer_max_workers || 0);
 
       const inference_steps = [
         { name: 'reproject_s1', type: 'reproject_s1', config: { aoi: aoi } },
@@ -633,8 +635,8 @@ const ConfigManagerApp = () => {
         { name: 'prepare_pairs', type: 'prepare_pairs', config: { aoi: aoi, skip_if_exists: true } },
         { name: 'run_pairs', type: 'run_pairs', config: { aoi: aoi, skip_if_exists: true } },
         { name: 'build_id_slices', type: 'build_id_slices', config: { aoi: aoi, num_slices: 90, skip_if_exists: true } },
-        { name: 'run_timeseries_array', type: 'run_timeseries_array', config: { aoi: aoi, num_slices: 90 } },
-        { name: 'run_inference_array', type: 'run_inference_array', config: { aoi: aoi, num_slices: 90, auto_train_if_missing: true } },
+        { name: 'run_timeseries_array', type: 'run_timeseries_array', config: { aoi: aoi, num_slices: 90, ...(tsMaxWorkers > 0 ? { max_workers: tsMaxWorkers } : {}) } },
+        { name: 'run_inference_array', type: 'run_inference_array', config: { aoi: aoi, num_slices: 90, auto_train_if_missing: true, ...(inferMaxWorkers > 0 ? { max_workers: inferMaxWorkers } : {}) } },
         { name: 'merge_inference_to_tif', type: 'merge_inference_to_tif', config: { aoi: aoi, variant_tag: 'xgb' } },
       ];
 

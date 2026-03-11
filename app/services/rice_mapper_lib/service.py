@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .models import (
     RiceMapperPaths,
@@ -386,13 +387,45 @@ class RiceInferenceService:
                         else:
                             indices = []
 
+                cpu_count = os.cpu_count() or 2
+                ts_default_workers = max(1, min(4, cpu_count // 2))
+                ts_workers = int(
+                    step_cfg.get(
+                        "max_workers",
+                        config_store.get_int("BALI_TS_MAX_WORKERS", ts_default_workers),
+                    )
+                )
+                ts_workers = max(1, min(ts_workers, max(1, len(indices))))
+
                 outputs: List[str] = []
-                for idx in indices:
-                    outp = run_timeseries_slice(paths=p2, slice_idx=int(idx), logger=self.logger)
-                    if outp:
-                        outputs.append(str(outp))
+                if indices:
+                    self.logger.info(
+                        f"[rice_mapper_lib] run_timeseries_array: processing {len(indices)} slices "
+                        f"with max_workers={ts_workers}"
+                    )
+                    with ThreadPoolExecutor(max_workers=ts_workers) as ex:
+                        fut_to_idx = {
+                            ex.submit(run_timeseries_slice, paths=p2, slice_idx=int(idx), logger=self.logger): int(idx)
+                            for idx in indices
+                        }
+                        for fut in as_completed(fut_to_idx):
+                            idx = fut_to_idx[fut]
+                            try:
+                                outp = fut.result()
+                                if outp:
+                                    outputs.append(str(outp))
+                            except Exception as e:
+                                raise RuntimeError(
+                                    f"Rice inference step failed: run_timeseries_array at slice {idx}: {e}"
+                                ) from e
                 res_ok = len(outputs) >= 0
-                executed.append({"type": step_type, "ok": res_ok, "result": {"indices": indices, "outputs": outputs}})
+                executed.append(
+                    {
+                        "type": step_type,
+                        "ok": res_ok,
+                        "result": {"indices": indices, "outputs": outputs, "max_workers": ts_workers},
+                    }
+                )
                 if not res_ok:
                     raise RuntimeError(f"Rice inference step failed: {step_type}")
                 continue
@@ -450,34 +483,67 @@ class RiceInferenceService:
                             indices = []
 
                 model_path = _resolve_model_path_for_aoi(step_cfg, p2, aoi2)
-                outputs: List[str] = []
-                for idx in indices:
-                    outp = run_inference_slice(
-                        paths=p2,
-                        slice_id=int(idx),
-                        template_tif=step_cfg.get("template_tif"),
-                        ts_shards_dir=step_cfg.get("ts_shards_dir"),
-                        out_dir=step_cfg.get("out_dir"),
-                        xgb_model_path=model_path,
-                        dem_parquet=step_cfg.get("dem_parquet"),
-                        ndvi_parquet=step_cfg.get("ndvi_parquet"),
-                        lswi_parquet=step_cfg.get("lswi_parquet"),
-                        regency_shp=step_cfg.get("regency_shp"),
-                        regency_field=str(step_cfg.get("regency_field", "district")),
-                        district_shp=step_cfg.get("district_shp"),
-                        district_field=str(step_cfg.get("district_field", "village")),
-                        district_rice_json=step_cfg.get("district_rice_json"),
-                        district_shp_ind3=step_cfg.get("district_shp_ind3"),
-                        district_field_ind3=str(step_cfg.get("district_field_ind3", "subdist")),
-                        district_rice_json_ind3=step_cfg.get("district_rice_json_ind3"),
-                        keep_only_direction=step_cfg.get("keep_only_direction"),
-                        data_year=int(step_cfg.get("data_year", config_store.get_int("DATA_YEAR", 2025))),
-                        logger=self.logger,
+                cpu_count = os.cpu_count() or 2
+                infer_default_workers = max(1, min(3, cpu_count // 2))
+                infer_workers = int(
+                    step_cfg.get(
+                        "max_workers",
+                        config_store.get_int("BALI_INFER_MAX_WORKERS", infer_default_workers),
                     )
-                    if outp:
-                        outputs.append(str(outp))
+                )
+                infer_workers = max(1, min(infer_workers, max(1, len(indices))))
+
+                outputs: List[str] = []
+                if indices:
+                    self.logger.info(
+                        f"[rice_mapper_lib] run_inference_array: processing {len(indices)} slices "
+                        f"with max_workers={infer_workers}"
+                    )
+                    with ThreadPoolExecutor(max_workers=infer_workers) as ex:
+                        fut_to_idx = {
+                            ex.submit(
+                                run_inference_slice,
+                                paths=p2,
+                                slice_id=int(idx),
+                                template_tif=step_cfg.get("template_tif"),
+                                ts_shards_dir=step_cfg.get("ts_shards_dir"),
+                                out_dir=step_cfg.get("out_dir"),
+                                xgb_model_path=model_path,
+                                dem_parquet=step_cfg.get("dem_parquet"),
+                                ndvi_parquet=step_cfg.get("ndvi_parquet"),
+                                lswi_parquet=step_cfg.get("lswi_parquet"),
+                                regency_shp=step_cfg.get("regency_shp"),
+                                regency_field=str(step_cfg.get("regency_field", "district")),
+                                district_shp=step_cfg.get("district_shp"),
+                                district_field=str(step_cfg.get("district_field", "village")),
+                                district_rice_json=step_cfg.get("district_rice_json"),
+                                district_shp_ind3=step_cfg.get("district_shp_ind3"),
+                                district_field_ind3=str(step_cfg.get("district_field_ind3", "subdist")),
+                                district_rice_json_ind3=step_cfg.get("district_rice_json_ind3"),
+                                keep_only_direction=step_cfg.get("keep_only_direction"),
+                                data_year=int(step_cfg.get("data_year", config_store.get_int("DATA_YEAR", 2025))),
+                                logger=self.logger,
+                            ): int(idx)
+                            for idx in indices
+                        }
+                        for fut in as_completed(fut_to_idx):
+                            idx = fut_to_idx[fut]
+                            try:
+                                outp = fut.result()
+                                if outp:
+                                    outputs.append(str(outp))
+                            except Exception as e:
+                                raise RuntimeError(
+                                    f"Rice inference step failed: run_inference_array at slice {idx}: {e}"
+                                ) from e
                 res_ok = len(outputs) >= 0
-                executed.append({"type": step_type, "ok": res_ok, "result": {"indices": indices, "outputs": outputs}})
+                executed.append(
+                    {
+                        "type": step_type,
+                        "ok": res_ok,
+                        "result": {"indices": indices, "outputs": outputs, "max_workers": infer_workers},
+                    }
+                )
                 if not res_ok:
                     raise RuntimeError(f"Rice inference step failed: {step_type}")
                 continue
