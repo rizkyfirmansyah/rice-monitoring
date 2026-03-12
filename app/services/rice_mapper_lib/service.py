@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import json
+import ast
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -159,8 +160,34 @@ class RiceInferenceService:
             env.update({k: str(v) for k, v in cfg.extra_env.items()})
         os.environ.update(env)
 
-        aoi = cfg.aoi or config_store.get_str("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
-        paths = RiceMapperPaths(base_dir=base, aoi_names=[aoi])
+        def _normalize_aoi_names(raw: Any) -> List[str]:
+            if raw is None:
+                return []
+            if isinstance(raw, (list, tuple, set)):
+                return [str(x).strip() for x in raw if str(x).strip()]
+            s = str(raw).strip()
+            if not s:
+                return []
+            if s.startswith("[") and s.endswith("]"):
+                try:
+                    loaded = ast.literal_eval(s)
+                    if isinstance(loaded, (list, tuple, set)):
+                        out = [str(x).strip() for x in loaded if str(x).strip()]
+                        if out:
+                            return out
+                except Exception:
+                    pass
+            if "," in s:
+                return [x.strip() for x in s.split(",") if x.strip()]
+            return [s]
+
+        default_aoi_names = _normalize_aoi_names(cfg.aoi) or _normalize_aoi_names(
+            config_store.get_str("BALI_AOI_NAMES", "Tabanan")
+        )
+        if not default_aoi_names:
+            default_aoi_names = ["Tabanan"]
+        aoi = default_aoi_names[0]
+        paths = RiceMapperPaths(base_dir=base, aoi_names=default_aoi_names)
 
         def _resolve_model_path_for_aoi(step_cfg: Dict[str, Any], p2: RiceMapperPaths, aoi2: str) -> str:
             """
@@ -248,8 +275,9 @@ class RiceInferenceService:
 
             if step_type == "prep_inference":
                 # Prep inference: DEM, NDVI, LSWI (in-process and/or external scripts) for chosen AOI
-                aoi2 = str(step_cfg.get("aoi") or aoi)
-                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                aoi2 = aoi_names2[0]
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
                 run_dem = step_cfg.get("run_dem", True)
                 run_ndvi = step_cfg.get("run_ndvi", False)
                 run_lswi = step_cfg.get("run_lswi", False)
@@ -272,8 +300,8 @@ class RiceInferenceService:
                 continue
             elif step_type == "prepare_pairs":
                 # Equivalent to submit_index.sh -> prepare_pairs.py
-                aoi2 = str(step_cfg.get("aoi") or aoi)
-                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
                 result = prepare_pairs(
                     cfg=PreparePairsConfig(
                         paths=p2,
@@ -291,8 +319,8 @@ class RiceInferenceService:
                     raise RuntimeError(f"Rice inference step failed: {step_type}")
                 continue
             elif step_type in ("reproject_s1", "reproject_s1_to_template"):
-                aoi2 = str(step_cfg.get("aoi") or aoi)
-                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
                 result = reproject_s1_to_template(
                     cfg=ReprojectS1Config(
                         paths=p2,
@@ -308,8 +336,8 @@ class RiceInferenceService:
                 executed.append({"type": step_type, "ok": True, "result": result})
                 continue
             elif step_type in ("extract_vv_vh", "extract_vv_vh_regrid"):
-                aoi2 = str(step_cfg.get("aoi") or aoi)
-                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
                 result = extract_vv_vh_regrid(
                     cfg=ExtractVVVHConfig(
                         paths=p2,
@@ -324,11 +352,9 @@ class RiceInferenceService:
                 continue
             elif step_type == "run_pairs":
                 # Equivalent to scripts/run_pairs.sh: run all pairs from pairs_index.csv
-                aoi2 = str(step_cfg.get("aoi") or aoi)
-                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
-                aoi_names = step_cfg.get("aoi_names")
-                if not aoi_names:
-                    aoi_names = [x.strip() for x in str(aoi2).split(",") if x.strip()]
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
+                aoi_names = _normalize_aoi_names(step_cfg.get("aoi_names")) or aoi_names2
                 pairs_csv = step_cfg.get("pairs_csv")
                 result = run_pairs_from_index_csv(
                     paths=p2,
@@ -344,8 +370,8 @@ class RiceInferenceService:
                 continue
             elif step_type == "build_id_slices":
                 # Build ID slices: prerequisite step that creates slice_XXXX.parquet files
-                aoi2 = str(step_cfg.get("aoi") or aoi)
-                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
                 num_slices = int(step_cfg.get("num_slices", 90))
                 result = build_id_slices(
                     paths=p2,
@@ -360,14 +386,14 @@ class RiceInferenceService:
                 continue
             elif step_type == "timeseries":
                 idx = int(step_cfg.get("index", 0))
-                aoi2 = str(step_cfg.get("aoi") or aoi)
-                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
                 outp = run_timeseries_slice(paths=p2, slice_idx=idx, logger=self.logger)
                 res_ok = True if outp else True
             elif step_type == "run_timeseries_array":
                 # Reference-style "ts_array.sh": run many run_timeseries_slice tasks.
-                aoi2 = str(step_cfg.get("aoi") or aoi)
-                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
 
                 idx_list = step_cfg.get("indices")
                 if idx_list and isinstance(idx_list, list):
@@ -432,8 +458,9 @@ class RiceInferenceService:
             elif step_type in ("run_inference_slice", "inference"):
                 # Explicit reference-style naming: run_inference_slice.py --index <slice>
                 idx = int(step_cfg.get("index", step_cfg.get("slice_id", 0)))
-                aoi2 = str(step_cfg.get("aoi") or aoi)
-                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                aoi2 = aoi_names2[0]
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
                 model_path = _resolve_model_path_for_aoi(step_cfg, p2, aoi2)
                 outp = run_inference_slice(
                     paths=p2,
@@ -460,8 +487,9 @@ class RiceInferenceService:
                 res_ok = True if outp else False
             elif step_type == "run_inference_array":
                 # Reference-style "run_inference_array.sh": run many run_inference_slice tasks.
-                aoi2 = str(step_cfg.get("aoi") or aoi)
-                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                aoi2 = aoi_names2[0]
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
 
                 # Determine indices to run (priority: explicit -> num_slices -> detect ts shards)
                 idx_list = step_cfg.get("indices")
@@ -548,8 +576,8 @@ class RiceInferenceService:
                     raise RuntimeError(f"Rice inference step failed: {step_type}")
                 continue
             elif step_type in ("merge_inference_to_tif", "merge"):
-                aoi2 = str(step_cfg.get("aoi") or aoi)
-                p2 = RiceMapperPaths(base_dir=base, aoi_names=[aoi2])
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
                 outs = merge_inference_to_tif(
                     paths=p2,
                     variant_tag=str(step_cfg.get("variant_tag", "xgb")),
