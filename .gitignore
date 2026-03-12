@@ -94,3 +94,6 @@ geoserver_data/
 
 *package-lock.jsondata/boundaries/dem/
 data/results/pairs_index.csv
+
+*.ipynb
+scripts/README_PHENOLOGY.md

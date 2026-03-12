@@ -349,6 +349,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                 "overlap": req.rs_overlap,
                 "index": req.index,
                 "steps": rs_steps,
+                "skip_if_exists": True,
                 "outdir": "merged_L30_S30",
                 "env": {"workdir": str(Path(settings.BALI_BASE_DIR))},
             },

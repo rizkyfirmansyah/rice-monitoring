@@ -293,6 +293,29 @@ class PipelineOrchestrator:
             pass
         return None
 
+    @staticmethod
+    def _collect_path_strings(obj: Any) -> List[str]:
+        """
+        Recursively collect filesystem-like path strings from nested structures.
+        """
+        out: List[str] = []
+        if obj is None:
+            return out
+        if isinstance(obj, str):
+            s = obj.strip()
+            if s and ("/" in s or "\\" in s):
+                out.append(s)
+            return out
+        if isinstance(obj, dict):
+            for v in obj.values():
+                out.extend(PipelineOrchestrator._collect_path_strings(v))
+            return out
+        if isinstance(obj, (list, tuple, set)):
+            for v in obj:
+                out.extend(PipelineOrchestrator._collect_path_strings(v))
+            return out
+        return out
+
     def _record_artifacts(
         self,
         *,
@@ -1357,6 +1380,105 @@ class PipelineOrchestrator:
                 district_shp=config.get("district_shp"),
                 district_field=str(config.get("district_field") or "district"),
             )
+            skip_if_exists = bool(config.get("skip_if_exists", True))
+
+            def _normalize_text_list(v: Any) -> List[str]:
+                if v is None:
+                    return []
+                if isinstance(v, str):
+                    s = v.strip()
+                    if not s:
+                        return []
+                    if "," in s:
+                        return [p.strip() for p in s.split(",") if p.strip()]
+                    return [s]
+                if isinstance(v, (list, tuple, set)):
+                    out: List[str] = []
+                    for item in v:
+                        out.extend(_normalize_text_list(item))
+                    return out
+                return [str(v).strip()]
+
+            if skip_if_exists:
+                normalized_steps = [str(s).strip() for s in (steps or []) if str(s).strip()]
+                normalized_index = _normalize_text_list(index) or ["NDVI"]
+                normalized_aoi = _normalize_text_list(config.get("aoi") or config.get("AOI"))
+                skip_cache_key = {
+                    "workdir": str(workdir),
+                    "year": int(year),
+                    "sensor": str(sensor),
+                    "frequency": int(frequency),
+                    "overlap": bool(overlap),
+                    "steps": normalized_steps,
+                    "index": [x.upper() for x in normalized_index],
+                    "hls_input_dirs": sorted([str(p) for p in (hls_input_dirs or [])]),
+                    "s1_input_dirs": sorted([str(p) for p in (s1_input_dirs or [])]),
+                    "aoi": normalized_aoi,
+                }
+
+                candidates = (
+                    self.db_session.query(Job)
+                    .filter(
+                        Job.job_type == "rs_preprocessing",
+                        Job.status == JobStatus.COMPLETED,
+                        Job.id != int(job.id),
+                    )
+                    .order_by(Job.completed_at.desc())
+                    .limit(50)
+                    .all()
+                )
+                for prev in candidates:
+                    prev_md = prev.job_metadata if isinstance(prev.job_metadata, dict) else {}
+                    prev_cfg = prev.config if isinstance(prev.config, dict) else {}
+                    prev_cache_key = prev_md.get("skip_cache_key")
+                    if not isinstance(prev_cache_key, dict):
+                        prev_inputs = prev_md.get("inputs") if isinstance(prev_md.get("inputs"), dict) else {}
+                        prev_cache_key = {
+                            "workdir": str(prev_cfg.get("workdir") or workdir),
+                            "year": int(prev_md.get("year") or prev_cfg.get("year") or year),
+                            "sensor": str(prev_md.get("sensor") or prev_cfg.get("sensor") or sensor),
+                            "frequency": int(prev_cfg.get("frequency", frequency)),
+                            "overlap": bool(prev_cfg.get("overlap", overlap)),
+                            "steps": [str(s).strip() for s in (_normalize_text_list(prev_cfg.get("steps")) or prev_md.get("steps_executed") or []) if str(s).strip()],
+                            "index": [x.upper() for x in (_normalize_text_list(prev_cfg.get("index")) or ["NDVI"])],
+                            "hls_input_dirs": sorted([str(p) for p in (_normalize_text_list(prev_inputs.get("hls_input_dirs")) or hls_input_dirs)]),
+                            "s1_input_dirs": sorted([str(p) for p in (_normalize_text_list(prev_inputs.get("s1_input_dirs")) or s1_input_dirs)]),
+                            "aoi": _normalize_text_list(prev_cfg.get("aoi") or prev_cfg.get("AOI")),
+                        }
+                    if prev_cache_key != skip_cache_key:
+                        continue
+                    prev_outputs = prev_md.get("outputs")
+                    prev_paths = self._collect_path_strings(prev_outputs)
+                    existing_paths = [p for p in prev_paths if Path(p).exists()]
+                    if prev_paths and not existing_paths:
+                        continue
+
+                    std_logger.info(
+                        f"RS preprocessing skip_if_exists=true: reusing outputs from job {prev.id} for matching params"
+                    )
+                    job.status = JobStatus.COMPLETED
+                    job.completed_at = datetime.utcnow()
+                    job.job_metadata = self._with_resolution_metadata({
+                        "skipped": True,
+                        "skip_reason": "existing_outputs_matched",
+                        "reused_from_job_id": int(prev.id),
+                        "steps_executed": [],
+                        "year": year,
+                        "sensor": sensor,
+                        "outputs": prev_outputs,
+                        "skip_cache_key": skip_cache_key,
+                        "inputs": {
+                            "step1_job_id": int(step1_job_id) if step1_job_id else None,
+                            "sentinel_downloads_base": sb,
+                            "hls_input_dirs": hls_input_dirs,
+                            "hls_year_dirs": [str(d) for d in hls_year_dirs],
+                            "s1_input_dirs": s1_input_dirs,
+                            "selected_collections": selected_collections_uc,
+                            "hls_collections": hls_selected,
+                            "non_hls_collections": non_hls_selected,
+                        },
+                    }, config)
+                    return
             outputs = pre.run(cfg=rs_cfg)
             std_logger.info(f"RS preprocessing outputs: {outputs}")
 
@@ -1367,6 +1489,18 @@ class PipelineOrchestrator:
                 "year": year,
                 "sensor": sensor,
                 "outputs": outputs,
+                "skip_cache_key": {
+                    "workdir": str(workdir),
+                    "year": int(year),
+                    "sensor": str(sensor),
+                    "frequency": int(frequency),
+                    "overlap": bool(overlap),
+                    "steps": [str(s).strip() for s in (steps or []) if str(s).strip()],
+                    "index": [x.upper() for x in (_normalize_text_list(index) or ["NDVI"])],
+                    "hls_input_dirs": sorted([str(p) for p in (hls_input_dirs or [])]),
+                    "s1_input_dirs": sorted([str(p) for p in (s1_input_dirs or [])]),
+                    "aoi": _normalize_text_list(config.get("aoi") or config.get("AOI")),
+                },
                 "inputs": {
                     "step1_job_id": int(step1_job_id) if step1_job_id else None,
                     "sentinel_downloads_base": sb,
