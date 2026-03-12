@@ -30,6 +30,15 @@ const parseDateAssumeUtc = (value) => {
   return Number.isNaN(d.getTime()) ? null : d;
 };
 
+const formatNaiveTimestampAsLocal = (value) => {
+  const s = String(value || "").trim();
+  if (!s) return "";
+  const cleaned = s.replace("T", " ").split(".")[0];
+  const m = cleaned.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}:\d{2}:\d{2})$/);
+  if (!m) return cleaned;
+  return `${m[3]}/${m[2]}/${m[1]}, ${m[4]}`;
+};
+
 // Hide runtime-managed variables from the UI.
 export const HIDDEN_PREFIXES = ['BALI_'];
 export const HIDDEN_KEYS = ['AOI_SLUG'];
@@ -128,10 +137,22 @@ export const formatMonths = (months) => {
 };
 
 export const formatLogEntry = (logEntry, timezone = DEFAULT_DISPLAY_TIMEZONE) => {
-  const d = parseDateAssumeUtc(logEntry?.timestamp);
-  const ts = logEntry?.timestamp
-    ? (d ? d.toLocaleString(undefined, { timeZone: timezone || DEFAULT_DISPLAY_TIMEZONE }) : String(logEntry.timestamp))
-    : '';
+  const rawTs = logEntry?.timestamp;
+  let ts = "";
+  if (rawTs) {
+    const s = String(rawTs).trim();
+    const hasExplicitTz = /([zZ]|[+-]\d{2}:\d{2})$/.test(s);
+    if (hasExplicitTz) {
+      const d = new Date(s);
+      ts = Number.isNaN(d.getTime())
+        ? s
+        : d.toLocaleString(undefined, { timeZone: timezone || DEFAULT_DISPLAY_TIMEZONE });
+    } else {
+      // DB log timestamps are currently persisted as local wall-time (UTC+7) without tzinfo.
+      // Do not convert again; just format for display.
+      ts = formatNaiveTimestampAsLocal(s);
+    }
+  }
   const level = logEntry?.level || 'INFO';
   return { timestamp: ts, level, module: logEntry?.module || '', message: logEntry?.message || '', exception: logEntry?.exception || '', raw: logEntry };
 };
