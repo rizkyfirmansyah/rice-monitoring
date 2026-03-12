@@ -589,6 +589,7 @@ const ConfigManagerApp = () => {
               overlap: false,
               index: pipelineRequest.index || 'NDVI',
               steps: ['mosaic', 'indices', 'merge', 'count_valid', 's1_extraction', 'feature_parquet'],
+              skip_if_exists: true,
               outdir: 'mosaic_imageries',
               ...(selectedStep1JobId && {
                 step1_job_id: String(selectedStep1JobId).startsWith('pipeline_') ? selectedStep1JobId.replace('pipeline_', '') : selectedStep1JobId,
