@@ -51,12 +51,6 @@ from .common import (
 from .config.config import config
 from .parser.generated import AuscophubSafeFiledescription
 
-logger.add(
-    "fetcher_{time:YYYY-MM-DD}.log",
-    format="{time:YYYY-MM-DD} - {level} - {message}",
-    mode="a",
-)
-
 warnings.filterwarnings("ignore", category=FutureWarning)
 
 os.environ["CPL_ZIP_ENCODING"] = "UTF-8"
