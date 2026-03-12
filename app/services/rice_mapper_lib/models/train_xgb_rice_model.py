@@ -273,12 +273,22 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     # =====================================================
     gb_keys = ["pixel_id"] + (["direction"] if "direction" in df_raw.columns else [])
 
-    df_12d = (
-        df_raw.groupby(gb_keys, group_keys=True)
-        .apply(lambda g: _resample_12d_median_anchor(g, num_cols))
-        .reset_index()
-        .drop(columns=["level_2"], errors="ignore")
-    )
+    # Build per-group 12D series explicitly to avoid pandas reset_index collisions
+    # such as: "cannot insert direction, already exists".
+    resampled_frames: List[pd.DataFrame] = []
+    for grp_vals, g in df_raw.groupby(gb_keys, dropna=False):
+        r = _resample_12d_median_anchor(g, num_cols)
+        if r.empty:
+            continue
+        grp_tuple = grp_vals if isinstance(grp_vals, tuple) else (grp_vals,)
+        for k, v in zip(gb_keys, grp_tuple):
+            r[k] = v
+        resampled_frames.append(r)
+    if resampled_frames:
+        df_12d = pd.concat(resampled_frames, ignore_index=True)
+    else:
+        base_cols = gb_keys + ["date"] + [f"{c}_12d" for c in num_cols]
+        df_12d = pd.DataFrame(columns=base_cols)
     meta_cols = [c for c in ["plot_uid", "grid_id_code", "class", "season", "row", "col"] if c in df_raw.columns]
     if meta_cols:
         meta = df_raw.groupby(gb_keys, as_index=False)[meta_cols].first()
