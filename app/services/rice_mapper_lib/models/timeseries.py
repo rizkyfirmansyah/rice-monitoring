@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
@@ -12,11 +13,12 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
-from loguru import logger as _loguru_logger
 from scipy.signal import savgol_filter
 
 from .paths import RiceMapperPaths
 from app.services import config_store
+
+std_logger = logging.getLogger(__name__)
 
 
 class rpartial(partial):
@@ -167,7 +169,7 @@ def run_timeseries_slice(
     """
     Returns the output parquet path (or None if nothing to do).
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     paths.ensure_dirs()
 
     keep_only_direction = keep_only_direction or config_store.get_str("BALI_KEEP_DIRECTION", "descending") or None

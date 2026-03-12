@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -11,11 +12,12 @@ import joblib
 import numpy as np
 import pandas as pd
 import rasterio
-from loguru import logger as _loguru_logger
 from skimage.morphology import remove_small_holes, remove_small_objects
 
 from .paths import RiceMapperPaths
 from app.services import config_store
+
+std_logger = logging.getLogger(__name__)
 
 
 def _clean_cat(s: str) -> str:
@@ -143,7 +145,7 @@ def run_inference_slice(
     """
     Returns the output parquet path.
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     paths.ensure_dirs()
     aoi_name = paths.aoi_slug
 

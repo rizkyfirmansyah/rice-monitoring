@@ -7,15 +7,17 @@ Builds results/pairs_index.csv by matching VV/VH GeoTIFFs into date pairs.
 from __future__ import annotations
 
 import re
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
-from loguru import logger as _loguru_logger
 
 from .paths import RiceMapperPaths
 from app.services import config_store
+
+std_logger = logging.getLogger(__name__)
 
 
 _PAIR_KEY_RE = re.compile(r"^(?P<stem>.*?)(?:_VV|_VH)?\.tif$", re.IGNORECASE)
@@ -62,7 +64,7 @@ def prepare_pairs(*, cfg: PreparePairsConfig, logger: Optional[Any] = None) -> D
     Output columns:
       index,pair_key,date,vv_path,vh_path
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     paths = cfg.paths
     paths.ensure_dirs()
 

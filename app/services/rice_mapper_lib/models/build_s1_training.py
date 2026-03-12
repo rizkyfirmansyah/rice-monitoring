@@ -9,12 +9,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 import rasterio
-from loguru import logger as _loguru_logger
+import logging
 from scipy.ndimage import binary_erosion
 
 from .paths import RiceMapperPaths
 from .training_data import prepare_training_data_rasters, TrainingDataConfig
 from app.services import config_store
+
+std_logger = logging.getLogger(__name__)
 
 
 _KEY_REGEX = re.compile(r"^(?P<stem>.*?)(?:_VV|_VH)?\.tif$", re.IGNORECASE)
@@ -45,7 +47,7 @@ def _sample_singleband(path: Path, rows: np.ndarray, cols: np.ndarray) -> Tuple[
 
 
 def _build_direction_map(job_csvs: Sequence[Path], file_col: str, dir_col: str, logger: Optional[Any] = None) -> Dict[str, str]:
-    log = logger or _loguru_logger
+    log = logger or std_logger
     frames: List[pd.DataFrame] = []
     for p in job_csvs:
         if not p.exists():
@@ -211,7 +213,7 @@ def build_s1_training_data(*, cfg: BuildS1TrainingConfig, logger: Optional[Any] 
 
     Output default: data/s1_pixels_by_gridid.parquet
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     paths = cfg.paths
     paths.ensure_dirs()
 

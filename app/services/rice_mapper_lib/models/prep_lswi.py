@@ -8,6 +8,7 @@ LSWI stack regrid for inference (equivalent to main_lswi.py --inference).
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -16,7 +17,6 @@ import numpy as np
 import pandas as pd
 import rasterio
 from rasterio.features import rasterize
-from loguru import logger as _loguru_logger
 
 from .paths import RiceMapperPaths
 from .prep_common import (
@@ -24,6 +24,8 @@ from .prep_common import (
     reproject_multiband_to_template,
     write_multiband_tif,
 )
+
+std_logger = logging.getLogger(__name__)
 from app.services import config_store
 
 
@@ -48,7 +50,7 @@ def reproject_lswi_stack_to_template(
         lswi_stack: (bands, H, W) array on template grid
         out_profile: profile for writing
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     stack, out_profile = reproject_multiband_to_template(src_path, template_path, dtype=dtype)
     nbands = int(stack.shape[0])
     for b in range(1, nbands + 1):
@@ -85,7 +87,7 @@ def build_training_data(
 
     Mirrors reference main_lswi.py build_training_data.
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     train_parquet_path = (
         Path(train_parquet)
         if train_parquet
@@ -159,7 +161,7 @@ def build_inference_data(
     """
     INFERENCE export: LSWI bands for chosen sub-provinces (mirrors reference build_inference_data).
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
 
     with rasterio.open(tpl_path) as tmpl:
         tpl_crs = tmpl.crs
@@ -241,7 +243,7 @@ def run_lswi_prep_inference(
     Returns:
         Dict with keys: lswi_template_tif, lswi_parquet, lswi_tif (if written), aoi_slug, nbands.
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     paths.ensure_dirs()
     year = data_year or config_store.get_int(DATA_YEAR_KEY, 2024)
 

@@ -2,15 +2,17 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Dict, Optional
+import logging
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
-from loguru import logger as _loguru_logger
 
 from .paths import RiceMapperPaths
 from app.services import config_store
+
+std_logger = logging.getLogger(__name__)
 
 
 def build_id_slices(
@@ -42,7 +44,7 @@ def build_id_slices(
         FileNotFoundError: If the input S1 pixels dataset doesn't exist
         ValueError: If no pixel_id values are found in the dataset
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     paths.ensure_dirs()
     aoi_name = paths.aoi_slug
     

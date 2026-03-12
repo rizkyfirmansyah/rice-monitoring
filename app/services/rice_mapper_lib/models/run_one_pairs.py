@@ -10,6 +10,7 @@ Reference behavior mirrors wri-rice-mapper run_one_pairs.py:
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -22,12 +23,13 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import rasterio
-from loguru import logger as _loguru_logger
 from rasterio.features import rasterize
 from scipy.ndimage import binary_erosion
 
 from .paths import RiceMapperPaths
 from app.services import config_store
+
+std_logger = logging.getLogger(__name__)
 
 
 def _slug(v) -> str:
@@ -123,7 +125,7 @@ def run_one_pairs(*, cfg: RunOnePairsConfig, logger: Optional[Any] = None) -> Di
     Output:
       results/s1_pixels_<AOI_SLUG>_ds/date_str=YYYY-MM-DD/*.parquet
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     paths = cfg.paths
     paths.ensure_dirs()
 
@@ -248,7 +250,7 @@ def run_pairs_from_index_csv(
     Equivalent to run_pairs.sh:
       for idx in tail -n +2 pairs_index.csv | cut -d, -f1; do run_one_pairs --index idx; done
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     p_csv = Path(pairs_csv) if pairs_csv else Path(config_store.get_str("BALI_PAIRS_CSV", str(paths.results_dir / "pairs_index.csv")))
     if not p_csv.exists():
         raise FileNotFoundError(f"Pairs CSV not found: {p_csv}")

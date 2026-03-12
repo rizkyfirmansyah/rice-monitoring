@@ -15,7 +15,7 @@ from glob import glob
 from netrc import netrc
 from pathlib import Path
 from tempfile import gettempdir
-from typing import List, Tuple
+from typing import Any, List, Tuple
 
 import fsspec
 import geopandas as gpd
@@ -23,7 +23,6 @@ import numpy as np
 import psutil
 import shapely
 from drb.drivers.http import HTTPOAuth2
-from loguru import logger
 from pygssearch import OdataSource, query_builder, query_controls_builder
 from pygssearch.source.download import Download
 from pyproj import CRS
@@ -33,6 +32,8 @@ from siphon.catalog import CatalogRef, TDSCatalog
 from xsdata.formats.dataclass.parsers import XmlParser
 
 from app.services import config_store
+
+logger = logging.getLogger(__name__)
 
 from .common import (
     check_intersection,

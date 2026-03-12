@@ -8,6 +8,7 @@ DEM + slope regrid for inference (equivalent to main_DEM.py --inference).
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -16,7 +17,6 @@ import numpy as np
 import pandas as pd
 import rasterio
 from rasterio.features import rasterize
-from loguru import logger as _loguru_logger
 
 from .paths import RiceMapperPaths
 from .prep_common import (
@@ -26,6 +26,8 @@ from .prep_common import (
     write_two_band_tif,
 )
 from app.services import config_store
+
+std_logger = logging.getLogger(__name__)
 
 
 DEM_TIF_KEY = "BALI_DEM_TIF"
@@ -51,7 +53,7 @@ def run_dem_prep_inference(
     Returns:
         Dict with keys: dem_tif, elev_slope_parquet, elev_slope_tif (if written), aoi_slug.
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     paths.ensure_dirs()
 
     dem_path = Path(dem_tif) if dem_tif else Path(

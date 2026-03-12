@@ -368,11 +368,10 @@ class PipelineOrchestrator:
         self.db_session.commit()
         
         std_logger = None
-        loguru_logger = None
         
         try:
             # Setup logging with job context
-            std_logger, loguru_logger = setup_logging(
+            std_logger, _compat_logger = setup_logging(
                 self.db_session, 
                 "sentinel_toolkit",
                 job.id,
@@ -443,7 +442,7 @@ class PipelineOrchestrator:
                 else:
                     raise ValueError(f"TIME_BOUNDS must be a list of two datetime strings, got: {time_bounds}")
 
-            loguru_logger.info(f"Download config: {dl_config}")
+            std_logger.info(f"Download config: {dl_config}")
 
             from app.services.hls_download import download_collections
 
@@ -529,7 +528,7 @@ class PipelineOrchestrator:
             if cached_from is not None:
                 prev_md = cached_from.job_metadata or {}
                 prev_files = prev_md.get("downloaded_files") or []
-                loguru_logger.info(
+                std_logger.info(
                     f"Step 1 cache hit: reusing job {cached_from.id} ({len(prev_files)} files). cache_key={cache_key}"
                 )
                 job.status = JobStatus.COMPLETED
@@ -562,13 +561,13 @@ class PipelineOrchestrator:
                 skip_existing=bool(
                     dl_config.get("SKIP_EXISTING", dl_config.get("skip_existing", True))
                 ),
-                logger=loguru_logger,
+                logger=std_logger,
                 db_session=self.db_session,
                 job_id=int(job.id),
                 parallel_collections=settings.STEP1_DOWNLOAD_WORKERS,
             )
 
-            loguru_logger.info(f"Completed unified download job {job.id}")
+            std_logger.info(f"Completed unified download job {job.id}")
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
             job.job_metadata = self._with_resolution_metadata({
@@ -641,10 +640,9 @@ class PipelineOrchestrator:
         self.db_session.commit()
 
         std_logger = None
-        loguru_logger = None
 
         try:
-            std_logger, loguru_logger = setup_logging(
+            std_logger, _compat_logger = setup_logging(
                 self.db_session,
                 "sentinel_toolkit",
                 job.id,
@@ -670,7 +668,7 @@ class PipelineOrchestrator:
                 skip_existing=bool(
                     config.get("SKIP_EXISTING", config.get("skip_existing", True))
                 ),
-                logger=loguru_logger,
+                logger=std_logger,
                 db_session=self.db_session,
                 job_id=int(job.id),
                 process_entries=process_entries,
@@ -686,7 +684,7 @@ class PipelineOrchestrator:
                 "files_processed": result.files_downloaded,
                 "processed_files": result.downloaded_files,
             }
-            loguru_logger.info(f"Completed Sentinel process job {job.id}")
+            std_logger.info(f"Completed Sentinel process job {job.id}")
 
         except Exception as e:
             job.status = JobStatus.FAILED
@@ -856,10 +854,9 @@ class PipelineOrchestrator:
         self.db_session.commit()
         
         std_logger = None
-        loguru_logger = None
         
         try:
-            std_logger, loguru_logger = setup_logging(
+            std_logger, _compat_logger = setup_logging(
                 self.db_session,
                 "rice_mapper",
                 job.id,
@@ -872,7 +869,7 @@ class PipelineOrchestrator:
                 os.environ[key] = str(value)
             
             # Import and run training
-            loguru_logger.info(f"Starting rice training job {job.id}")
+            std_logger.info(f"Starting rice training job {job.id}")
             
             from app.services.rice_mapper_lib import RiceTrainingService, RiceMapperRunConfig
 
@@ -882,7 +879,7 @@ class PipelineOrchestrator:
             elif not aoi:
                 aoi = "Tabanan"
 
-            svc = RiceTrainingService(logger=loguru_logger)
+            svc = RiceTrainingService(logger=std_logger)
             run_cfg = RiceMapperRunConfig(
                 bali_base_dir=str(Path(settings.BALI_BASE_DIR)),
                 aoi=str(aoi),
@@ -893,14 +890,14 @@ class PipelineOrchestrator:
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
             job.job_metadata = {"aoi": aoi, "outputs": out}
-            loguru_logger.info(f"Completed rice training job {job.id}")
+            std_logger.info(f"Completed rice training job {job.id}")
             
         except Exception as e:
             job.status = JobStatus.FAILED
             job.error_message = str(e)
             job.completed_at = datetime.utcnow()
-            if loguru_logger:
-                loguru_logger.error(f"Failed rice training job {job.id}: {e}")
+            if std_logger:
+                std_logger.error(f"Failed rice training job {job.id}: {e}")
             else:
                 print(f"Failed rice training job {job.id}: {e}")
         finally:
@@ -916,10 +913,9 @@ class PipelineOrchestrator:
         self.db_session.commit()
         
         std_logger = None
-        loguru_logger = None
         
         try:
-            std_logger, loguru_logger = setup_logging(
+            std_logger, _compat_logger = setup_logging(
                 self.db_session,
                 "rice_mapper",
                 job.id,
@@ -934,7 +930,7 @@ class PipelineOrchestrator:
             from app.services.rice_mapper_lib import RiceInferenceService, RiceMapperRunConfig
 
             steps = config.get("steps", []) or []
-            svc = RiceInferenceService(logger=loguru_logger)
+            svc = RiceInferenceService(logger=std_logger)
             run_cfg = RiceMapperRunConfig(
                 bali_base_dir=str(Path(settings.BALI_BASE_DIR)),
                 aoi=None,
@@ -948,7 +944,7 @@ class PipelineOrchestrator:
                 {"steps_executed": [s.get("name") for s in (steps or [])], "outputs": out},
                 config,
             )
-            loguru_logger.info(f"Completed rice inference job {job.id}")
+            std_logger.info(f"Completed rice inference job {job.id}")
                 
             # Record final inference GeoTIFF outputs as artifacts
             try:
@@ -968,8 +964,8 @@ class PipelineOrchestrator:
             job.status = JobStatus.FAILED
             job.error_message = str(e)
             job.completed_at = datetime.utcnow()
-            if loguru_logger:
-                loguru_logger.error(f"Failed rice inference job {job.id}: {e}")
+            if std_logger:
+                std_logger.error(f"Failed rice inference job {job.id}: {e}")
             else:
                 print(f"Failed rice inference job {job.id}: {e}")
         finally:
@@ -985,10 +981,9 @@ class PipelineOrchestrator:
         self.db_session.commit()
         
         std_logger = None
-        loguru_logger = None
         
         try:
-            std_logger, loguru_logger = setup_logging(
+            std_logger, _compat_logger = setup_logging(
                 self.db_session,
                 "rs_preprocessing",
                 job.id,
@@ -1033,7 +1028,7 @@ class PipelineOrchestrator:
                     os.environ.setdefault("OPENCL_DEVICE", "OFF")
                     os.environ.setdefault("OPENCL_DRIVER", "OFF")
             
-            loguru_logger.info(f"Starting RS preprocessing job {job.id}")
+            std_logger.info(f"Starting RS preprocessing job {job.id}")
 
             # Get preprocessing steps from config
             steps = config.get("steps", ["mosaic", "indices", "merge"])
@@ -1088,7 +1083,7 @@ class PipelineOrchestrator:
             os.environ["DATA_DIR"] = str(workdir)
             os.environ["BALI_BASE_DIR"] = str(workdir)
 
-            loguru_logger.info(f"Preprocessing config: year={year}, sensor={sensor}, workdir={workdir}")
+            std_logger.info(f"Preprocessing config: year={year}, sensor={sensor}, workdir={workdir}")
                 
             # -----------------------------------------------------------------
             # HLS inputs:
@@ -1119,7 +1114,7 @@ class PipelineOrchestrator:
                 if isinstance(step1_years, (list, tuple)) and step1_years:
                     derived_year = int(step1_years[0])
                     if int(year) != derived_year:
-                        loguru_logger.info(
+                        std_logger.info(
                             f"Overriding year={year} with year={derived_year} from Step-1 job {step1_job_id}"
                         )
                         year = derived_year
@@ -1196,7 +1191,7 @@ class PipelineOrchestrator:
                     available_years = _detect_hls_years(hls_input_dirs)
                     if available_years and int(year) not in available_years:
                         chosen_year = max(available_years)
-                        loguru_logger.warning(
+                        std_logger.warning(
                             f"No HLS data found for year={int(year)}. "
                             f"Available HLS years: {available_years}. "
                             f"Using year={chosen_year}."
@@ -1211,14 +1206,14 @@ class PipelineOrchestrator:
                         "Select an HLS collection (HLSS30/HLSL30/ECO_L2T_STARS) for Step 1, or extend Step 2 to handle S1/S2."
                     )
             elif needs_hls and not hls_selected:
-                loguru_logger.warning(
+                std_logger.warning(
                     f"Step 2 requested HLS-only steps {requested_steps}, but selected collections were {selected_collections_uc or ['<none>']}. "
                     "Proceeding without HLS inputs."
                 )
 
             from app.services.rs_mapper_lib import RSPreprocessor, RSPreprocessConfig
 
-            pre = RSPreprocessor(logger=loguru_logger)
+            pre = RSPreprocessor(logger=std_logger)
             rs_cfg = RSPreprocessConfig(
                 workdir=str(workdir),
                 hls_input_dirs=hls_input_dirs,
@@ -1236,7 +1231,7 @@ class PipelineOrchestrator:
                 district_field=str(config.get("district_field") or "district"),
             )
             outputs = pre.run(cfg=rs_cfg)
-            loguru_logger.info(f"RS preprocessing outputs: {outputs}")
+            std_logger.info(f"RS preprocessing outputs: {outputs}")
 
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
@@ -1256,7 +1251,7 @@ class PipelineOrchestrator:
                     "non_hls_collections": non_hls_selected,
                 },
             }, config)
-            loguru_logger.info(f"Completed RS preprocessing job {job.id}")
+            std_logger.info(f"Completed RS preprocessing job {job.id}")
                 
             # Record Step 2 outputs under canonical mosaic_imageries folder
             try:
@@ -1285,8 +1280,8 @@ class PipelineOrchestrator:
             job.status = JobStatus.FAILED
             job.error_message = str(e)
             job.completed_at = datetime.utcnow()
-            if loguru_logger:
-                loguru_logger.error(f"Failed RS preprocessing job {job.id}: {e}")
+            if std_logger:
+                std_logger.error(f"Failed RS preprocessing job {job.id}: {e}")
             else:
                 print(f"Failed RS preprocessing job {job.id}: {e}")
         finally:
@@ -1302,17 +1297,16 @@ class PipelineOrchestrator:
         self.db_session.commit()
         
         std_logger = None
-        loguru_logger = None
         
         try:
-            std_logger, loguru_logger = setup_logging(
+            std_logger, _compat_logger = setup_logging(
                 self.db_session,
                 "geoserver_publish",
                 job.id,
                 settings.LOG_LEVEL
             )
             
-            loguru_logger.info(f"Starting GeoServer publish job {job.id}")
+            std_logger.info(f"Starting GeoServer publish job {job.id}")
             
             # Get configuration
             input_dir = config.get("input_dir", "results/inference")
@@ -1342,8 +1336,8 @@ class PipelineOrchestrator:
             if output_dir:
                 output_path = base_dir / output_dir if not Path(output_dir).is_absolute() else Path(output_dir)
             
-            loguru_logger.info(f"Processing inference files from: {input_path}")
-            loguru_logger.info(f"Output format: {output_format}")
+            std_logger.info(f"Processing inference files from: {input_path}")
+            std_logger.info(f"Output format: {output_format}")
             
             # Import and run publish script
             from app.services.publish_inference import process_inference_results
@@ -1366,10 +1360,10 @@ class PipelineOrchestrator:
                 geoserver_schema=str(geoserver_schema) if geoserver_schema else "public",
             )
             
-            loguru_logger.info(f"Processing complete: {len(results['processed'])}/{results['total']} files processed")
+            std_logger.info(f"Processing complete: {len(results['processed'])}/{results['total']} files processed")
             
             if results["failed"]:
-                loguru_logger.warning(f"Failed to process {len(results['failed'])} files: {results['failed']}")
+                std_logger.warning(f"Failed to process {len(results['failed'])} files: {results['failed']}")
             
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
@@ -1379,24 +1373,24 @@ class PipelineOrchestrator:
                 "failed": len(results["failed"]),
                 "output_format": output_format
             }, config)
-            loguru_logger.info(f"Completed GeoServer publish job {job.id}")
+            std_logger.info(f"Completed GeoServer publish job {job.id}")
 
             # Optional: sanity cleanup after publish (for sequential steps UI)
             if bool(config.get("cleanup_raw", False)):
                 try:
                     self._sanity_cleanup_after_success(
                         context=config.get("cleanup_context") or {},
-                        logger=loguru_logger,
+                        logger=std_logger,
                     )
                 except Exception as e:
-                    loguru_logger.warning(f"Sanity cleanup failed: {e}")
+                    std_logger.warning(f"Sanity cleanup failed: {e}")
             
         except Exception as e:
             job.status = JobStatus.FAILED
             job.error_message = str(e)
             job.completed_at = datetime.utcnow()
-            if loguru_logger:
-                loguru_logger.error(f"Failed GeoServer publish job {job.id}: {e}")
+            if std_logger:
+                std_logger.error(f"Failed GeoServer publish job {job.id}: {e}")
             else:
                 print(f"Failed GeoServer publish job {job.id}: {e}")
         finally:

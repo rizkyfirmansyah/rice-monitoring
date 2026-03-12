@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -8,11 +9,12 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import rasterio
-from loguru import logger as _loguru_logger
 from rasterio.features import rasterize
 
 from .paths import RiceMapperPaths
 from app.services import config_store
+
+std_logger = logging.getLogger(__name__)
 
 
 def _to01(x: Any) -> int:
@@ -57,7 +59,7 @@ def _make_multiband_tif(
     area_field: str,
     logger: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    log = logger or _loguru_logger
+    log = logger or std_logger
     if not shp_path.exists():
         raise FileNotFoundError(f"Training shapefile not found: {shp_path}")
     if not template_tif.exists():
@@ -122,7 +124,7 @@ def prepare_training_data_rasters(*, cfg: TrainingDataConfig, logger: Optional[A
     Reference-style `main_training_data.py`:
     Rasterize season training shapefiles onto 10m template.
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     paths = cfg.paths
     paths.ensure_dirs()
 

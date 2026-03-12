@@ -12,16 +12,17 @@ invoking external main_ndvi.py / main_lswi.py when scripts exist.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-
-from loguru import logger as _loguru_logger
 
 from .paths import RiceMapperPaths
 from .prep_dem import run_dem_prep_inference
 from .prep_ndvi import run_ndvi_prep_inference
 from .prep_lswi import run_lswi_prep_inference
 from app.services import config_store
+
+std_logger = logging.getLogger(__name__)
 
 
 DATA_YEAR_KEY = "DATA_YEAR"
@@ -54,7 +55,7 @@ def run_prep_inference(
     Returns:
         Dict with keys: dem, ndvi, lswi (each result or None), ndvi_ok, lswi_ok (for script runs).
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     base = script_base_dir or str(paths.base_dir)
     year = data_year or config_store.get_int(DATA_YEAR_KEY, 2024)
     results: Dict[str, Any] = {"dem": None, "ndvi": None, "lswi": None, "ndvi_ok": False, "lswi_ok": False}

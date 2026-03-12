@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 import numpy as np
 import rasterio
-from loguru import logger as _loguru_logger
 from rasterio.enums import Resampling
 from rasterio.warp import reproject
 
 from .paths import RiceMapperPaths
 from app.services import config_store
+
+std_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -53,7 +55,7 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
     Reference equivalent of submit_reprojection_S1A.sh:
     reproject raw S1 tifs to template grid/extent.
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     paths = cfg.paths
     paths.ensure_dirs()
 
@@ -147,7 +149,7 @@ def extract_vv_vh_regrid(*, cfg: ExtractVVVHConfig, logger: Optional[Any] = None
     extract band 2->VV and band 1->VH to dedicated folders.
     see here: https://github.com/csiro/wri-rice-mapper/blob/main/scripts/slurm/submit_extract_VV_VH_regrid.sh
     """
-    log = logger or _loguru_logger
+    log = logger or std_logger
     paths = cfg.paths
     paths.ensure_dirs()
 

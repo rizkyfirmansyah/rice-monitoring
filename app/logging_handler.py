@@ -2,10 +2,9 @@
 import logging
 import traceback
 from datetime import datetime
-from typing import Optional, Dict, Any, Tuple
+from typing import Optional, Tuple
 import os
 from zoneinfo import ZoneInfo
-from loguru import logger as loguru_logger
 from sqlalchemy.orm import Session
 
 from app.database import LogEntry, LogLevel
@@ -34,18 +33,6 @@ def _epoch_to_local_naive(epoch_seconds: float) -> datetime:
     to match current DB schema (timestamp without timezone).
     """
     dt_local = datetime.fromtimestamp(epoch_seconds, tz=_db_log_timezone())
-    return dt_local.replace(tzinfo=None)
-
-
-def _aware_to_local_naive(dt: datetime) -> datetime:
-    """
-    Convert an aware datetime to configured local timezone, then drop tzinfo
-    for storage in current DB schema.
-    """
-    if dt.tzinfo is None:
-        # Assume incoming naive timestamps are UTC and convert to local TZ.
-        dt = dt.replace(tzinfo=ZoneInfo("UTC"))
-    dt_local = dt.astimezone(_db_log_timezone())
     return dt_local.replace(tzinfo=None)
 
 
@@ -101,66 +88,14 @@ class PostgreSQLHandler(logging.Handler):
             self.handleError(record)
 
 
-class LoguruPostgreSQLSink:
-    """Loguru sink that writes to PostgreSQL"""
-    
-    def __init__(self, db_session: Session, module_name: str = "unknown", job_id: Optional[int] = None):
-        self.db_session = db_session
-        self.module_name = module_name
-        self.job_id = job_id
-        
-    def __call__(self, message):
-        """Handle loguru message"""
-        try:
-            record = message.record
-            
-            # Map loguru levels to our LogLevel enum
-            level_map = {
-                "TRACE": LogLevel.DEBUG,
-                "DEBUG": LogLevel.DEBUG,
-                "INFO": LogLevel.INFO,
-                "SUCCESS": LogLevel.INFO,
-                "WARNING": LogLevel.WARNING,
-                "ERROR": LogLevel.ERROR,
-                "CRITICAL": LogLevel.CRITICAL,
-            }
-            
-            log_entry = LogEntry(
-                job_id=self.job_id,
-                timestamp=_aware_to_local_naive(record["time"]),
-                level=level_map.get(record["level"].name, LogLevel.INFO),
-                module=self.module_name,
-                logger_name=record["name"],
-                message=str(message),
-                exception=str(record["exception"]) if record.get("exception") else None,
-                extra_data={
-                    "file": record.get("file", {}).get("name") if isinstance(record.get("file"), dict) else None,
-                    "line": record.get("line"),
-                    "function": record.get("function"),
-                    "process": record.get("process", {}).get("id") if isinstance(record.get("process"), dict) else None,
-                    "thread": record.get("thread", {}).get("id") if isinstance(record.get("thread"), dict) else None,
-                }
-            )
-            self.db_session.add(log_entry)
-            self.db_session.commit()
-        except Exception as e:
-            # Rollback on error
-            try:
-                self.db_session.rollback()
-            except Exception:
-                pass
-            # Fallback to console
-            print(f"Failed to write loguru log to PostgreSQL: {e}")
-
-
 def setup_logging(
     db_session: Session, 
     module_name: str, 
     job_id: Optional[int] = None,
     log_level: str = "INFO"
-) -> Tuple[logging.Logger, Any]:
+) -> Tuple[logging.Logger, logging.Logger]:
     """
-    Setup logging for both standard logging and loguru
+    Setup stdlib logging for DB + console sinks.
     
     Args:
         db_session: SQLAlchemy database session
@@ -169,7 +104,7 @@ def setup_logging(
         log_level: Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
     
     Returns:
-        Tuple of (standard_logger, loguru_logger)
+        Tuple of (standard_logger, logger_for_compatibility)
     """
     # Setup standard Python logging
     std_logger = logging.getLogger(module_name)
@@ -192,23 +127,6 @@ def setup_logging(
     console_handler.setFormatter(formatter)
     std_logger.addHandler(console_handler)
     
-    # Setup loguru
-    loguru_logger.remove()  # Remove default handler
-    
-    # Add PostgreSQL sink
-    loguru_logger.add(
-        LoguruPostgreSQLSink(db_session, module_name, job_id),
-        level=log_level.upper(),
-        format="{time:YYYY-MM-DD HH:mm:ss} | {level} | {name} | {message}",
-        filter=lambda record: record["level"].name in ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
-    )
-    
-    # Also add console sink
-    loguru_logger.add(
-        lambda msg: print(msg, end=""),
-        level=log_level.upper(),
-        format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan> | <level>{message}</level>",
-    )
-    
-    return std_logger, loguru_logger
+    # Backward-compatible second return value for existing call sites.
+    return std_logger, std_logger
 

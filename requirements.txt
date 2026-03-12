@@ -101,9 +101,6 @@ paramiko==3.5.1
 python-dotenv==1.2.1
 pyyaml==6.0.2
 
-# Logging
-loguru==0.7.3
-
 # Progress bars
 tqdm==4.67.1
 

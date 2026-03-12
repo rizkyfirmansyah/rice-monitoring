@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -13,7 +14,6 @@ import pandas as pd
 import pyarrow.dataset as ds
 import rasterio
 import rasterio.mask as rio_mask
-from loguru import logger as _loguru_logger
 from scipy.signal import savgol_filter
 from sklearn.metrics import classification_report, confusion_matrix, f1_score
 from sklearn.model_selection import train_test_split
@@ -21,6 +21,8 @@ from xgboost import XGBClassifier
 
 from .paths import RiceMapperPaths
 from app.services import config_store
+
+std_logger = logging.getLogger(__name__)
 
 
 def _clean_cat(s: str) -> str:
@@ -175,7 +177,7 @@ def _compute_district_rice_fraction_from_rasters(
     class_nonrice: int = 0,
     logger: Optional[Any] = None,
 ) -> Dict[str, float]:
-    log = logger or _loguru_logger
+    log = logger or std_logger
     frac_dict: Dict[str, float] = {}
     for _, row in district_gdf.iterrows():
         geom = [row.geometry]
@@ -217,7 +219,7 @@ class TrainXGBConfig:
 
 
 def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -> Dict[str, Any]:
-    log = logger or _loguru_logger
+    log = logger or std_logger
     paths = cfg.paths
     paths.ensure_dirs()
 
