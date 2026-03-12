@@ -1120,6 +1120,40 @@ def list_pipelines(
     return pipelines
 
 
+@app.post("/api/pipelines/{pipeline_id}/cancel")
+def cancel_pipeline(pipeline_id: int, db: Session = Depends(get_db)):
+    """Cancel a pipeline and prevent remaining steps from running."""
+    pipeline = db.query(PipelineExecution).filter(PipelineExecution.id == pipeline_id).first()
+    if not pipeline:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+
+    if pipeline.status in [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot cancel pipeline with status: {pipeline.status.value}"
+        )
+
+    pipeline.status = JobStatus.CANCELLED
+    pipeline.completed_at = datetime.utcnow()
+
+    pending_jobs = (
+        db.query(Job)
+        .filter(Job.pipeline_id == pipeline_id, Job.status == JobStatus.PENDING)
+        .all()
+    )
+    for job in pending_jobs:
+        job.status = JobStatus.CANCELLED
+        job.completed_at = datetime.utcnow()
+
+    db.commit()
+    return {
+        "ok": True,
+        "message": f"Pipeline {pipeline_id} cancellation requested",
+        "pipeline_id": int(pipeline_id),
+        "cancelled_pending_jobs": len(pending_jobs),
+    }
+
+
 @app.get("/api/logs", response_model=List[LogEntryResponse])
 def get_logs(
     module: Optional[str] = None,

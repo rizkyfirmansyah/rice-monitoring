@@ -1899,6 +1899,14 @@ class PipelineOrchestrator:
 
             results: Dict[str, Any] = dict(pipeline.results or {})
             for idx, step in enumerate(pipeline_config["steps"]):
+                # Allow API-triggered cancellation to stop remaining steps.
+                self.db_session.refresh(pipeline)
+                if pipeline.status == JobStatus.CANCELLED:
+                    pipeline.completed_at = datetime.utcnow()
+                    pipeline.results = results
+                    self.db_session.commit()
+                    return pipeline
+
                 pipeline.current_step = idx
                 self.db_session.commit()
 
