@@ -776,6 +776,9 @@ const ConfigManagerApp = () => {
       setPipelineLoading(true);
       setMessage({ type: '', text: '' });
       const apiUrl = API_BASE_URL || '';
+      const indexValue = Array.isArray(pipelineRequest.index)
+        ? (pipelineRequest.index.find((v) => String(v).trim()) || 'NDVI')
+        : (pipelineRequest.index || 'NDVI');
       const body = {
         include_training: pipelineRequest.include_training !== false,
         aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
@@ -784,7 +787,7 @@ const ConfigManagerApp = () => {
         sentinel_option: pipelineRequest.sentinel_option || 'fetch',
         sensor: pipelineRequest.sensor || 'sentinel30',
         frequency: Number(pipelineRequest.frequency || 30),
-        index: pipelineRequest.index || 'NDVI',
+        index: String(indexValue),
         collection: Array.isArray(pipelineRequest.collection) ? (pipelineRequest.collection.length > 0 ? pipelineRequest.collection : ['s1']) : [pipelineRequest.collection || 's1'],
         cleanup_raw: pipelineRequest.cleanup_raw !== false,
       };
@@ -794,8 +797,12 @@ const ConfigManagerApp = () => {
       setPipelineLogs({});
       setMessage({ type: 'success', text: `Started master pipeline (ID: ${resp.data?.id}). Steps run sequentially: 1 → 2 → 3 → 4.` });
     } catch (e) {
+      const detail = e?.response?.data?.detail;
+      const detailText = Array.isArray(detail)
+        ? detail.map((d) => `${Array.isArray(d?.loc) ? d.loc.join('.') : 'request'}: ${d?.msg || JSON.stringify(d)}`).join('; ')
+        : (typeof detail === 'object' && detail !== null ? JSON.stringify(detail) : detail);
       const errorMsg = e.response
-        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        ? `Server error: ${e.response.status} - ${detailText || e.message}`
         : e.code === 'ECONNABORTED'
         ? 'Request timeout. The API may be busy starting the pipeline.'
         : `Network error: ${e.message}`;

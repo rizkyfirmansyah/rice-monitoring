@@ -297,13 +297,31 @@ class SentinelToolkitService:
                 if self.logger:
                     self.logger.info(f"[sentinel_toolkit_lib] {col}: year={year} month={month} searching...")
 
-                rc = get_data_collection(
-                    collection=col,
-                    yyyy=int(year),
-                    mm=int(month),
-                    bbox=bounds,
-                    search_method=self.search_method,
-                )
+                # Default behavior: skip Thredds for S1/S2 and use Copernicus catalog path first
+                # This avoids frequent 404/monthly catalog gaps from Thredds in cron runs
+                skip_thredds = bool(config_store.get_bool("S1_S2_SKIP_THREDDS", True))
+                rc = None
+                if not (col in ("s1", "s2") and skip_thredds):
+                    try:
+                        rc = get_data_collection(
+                            collection=col,
+                            yyyy=int(year),
+                            mm=int(month),
+                            bbox=bounds,
+                            search_method=self.search_method,
+                        )
+                    except Exception as e:
+                        if self.logger:
+                            self.logger.info(
+                                f"[sentinel_toolkit_lib] {col}: Thredds catalog unavailable for {year}-{month}: {e}. "
+                                "Continuing with Copernicus fallback."
+                            )
+                        rc = None
+                elif self.logger:
+                    self.logger.info(
+                        f"[sentinel_toolkit_lib] {col}: skipping Thredds for {year}-{month} "
+                        "(S1_S2_SKIP_THREDDS=true); using Copernicus fallback."
+                    )
                 # Fallback: SARA (catalogue.copernicus.gov.au) when Thredds returns None
                 if rc is None:
                     try:
