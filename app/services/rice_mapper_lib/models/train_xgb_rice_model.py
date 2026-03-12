@@ -20,6 +20,7 @@ from sklearn.model_selection import train_test_split
 from xgboost import XGBClassifier
 
 from .paths import RiceMapperPaths
+from .prep_dem import run_dem_prep_inference
 from app.services import config_store
 
 std_logger = logging.getLogger(__name__)
@@ -233,6 +234,33 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     ndvi_path = _resolve_path(cfg.ndvi_parquet, paths.ndvi_dir / "training_ndvi.parquet")
     lswi_path = _resolve_path(cfg.lswi_parquet, paths.lswi_dir / "training_lswi.parquet")
     dem_path = _resolve_path(cfg.dem_parquet, paths.dem_dir / "training_elev_slope.parquet")
+    if not dem_path.exists():
+        # Prefer current pipeline output naming (per-AOI parquet) over legacy training filename.
+        dem_candidates = [
+            paths.elev_slope_inference_parquet,
+            paths.dem_dir / f"{paths.aoi_slug}_elev_slope.parquet",
+            paths.dem_dir / "training_elev_slope.parquet",
+        ]
+        dem_path = next((p for p in dem_candidates if p.exists()), dem_path)
+        if not dem_path.exists():
+            # Auto-generate DEM parquet from template + AOI mask (same logic used by inference prep).
+            try:
+                dem_build = run_dem_prep_inference(
+                    paths=paths,
+                    aoi_names=list(paths.aoi_names or [paths.aoi_slug]),
+                    write_inference_tif=False,
+                    logger=log,
+                )
+                built_dem = Path(str(dem_build.get("elev_slope_parquet") or ""))
+                if built_dem.exists():
+                    dem_path = built_dem
+            except Exception as e:
+                log.warning(f"[rice_mapper_lib] train_xgb: DEM auto-build failed: {e}")
+    if not dem_path.exists():
+        raise FileNotFoundError(
+            f"Parquet input not found: {dem_path}. "
+            f"Checked/attempted: {paths.elev_slope_inference_parquet}"
+        )
     model_out = _resolve_path(cfg.model_out, paths.results_dir / "models_v4" / f"xgb_rice_model_{paths.aoi_slug}.joblib")
     template_tif = Path(config_store.get_str("BALI_TEMPLATE_TIF", str(paths.template_tif)))
     subprov_shp = Path(config_store.get_str("BALI_SUBPROV_SHP", str(paths.boundaries_dir / "administrative" / "district.shp")))
