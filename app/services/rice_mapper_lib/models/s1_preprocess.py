@@ -81,7 +81,9 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
 
     inputs = _all_tifs(in_dir)
     if not inputs:
-        # If raw directory contains year subdirectories, pick the target year (or latest available).
+        # If raw directory contains year subdirectories, prefer:
+        # 1) target year if it has tifs, else
+        # 2) latest year that actually has tif files.
         year_dir = in_dir / str(year)
         if year_dir.exists():
             inputs = _all_tifs(year_dir)
@@ -89,12 +91,12 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
                 in_dir = year_dir
         if not inputs:
             year_subdirs = sorted([p for p in in_dir.iterdir() if p.is_dir() and p.name.isdigit()])
-            if year_subdirs:
-                latest = year_subdirs[-1]
-                cand = _all_tifs(latest)
+            for cand_dir in reversed(year_subdirs):
+                cand = _all_tifs(cand_dir)
                 if cand:
                     inputs = cand
-                    in_dir = latest
+                    in_dir = cand_dir
+                    break
     if not inputs:
         raise FileNotFoundError(f"No tif files found in S1 raw input directory: {in_dir}")
 

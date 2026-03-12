@@ -231,6 +231,68 @@ class PipelineOrchestrator:
         out["resolved_config"] = dict(resolved_config or {})
         return out
 
+    @staticmethod
+    def _to_int_list(raw: Any) -> List[int]:
+        if raw is None:
+            return []
+        if isinstance(raw, int):
+            return [int(raw)]
+        if isinstance(raw, str):
+            s = raw.strip()
+            if not s:
+                return []
+            if s.startswith("[") and s.endswith("]"):
+                try:
+                    loaded = json.loads(s)
+                    return PipelineOrchestrator._to_int_list(loaded)
+                except Exception:
+                    pass
+            out: List[int] = []
+            for tok in s.split(","):
+                tok = tok.strip().strip("'").strip('"')
+                if not tok:
+                    continue
+                try:
+                    out.append(int(tok))
+                except Exception:
+                    continue
+            return out
+        if isinstance(raw, (list, tuple, set)):
+            out: List[int] = []
+            for item in raw:
+                try:
+                    out.append(int(item))
+                except Exception:
+                    continue
+            return out
+        return []
+
+    def _resolve_related_job(self, *, current_job: Job, explicit_job_id: Any, job_type: str) -> Optional[Job]:
+        """
+        Resolve an upstream job by explicit ID first, then by current pipeline relation.
+        """
+        try:
+            if explicit_job_id is not None:
+                src = self.db_session.query(Job).filter(Job.id == int(explicit_job_id)).first()
+                if src:
+                    return src
+        except Exception:
+            pass
+        try:
+            if current_job.pipeline_id is not None:
+                return (
+                    self.db_session.query(Job)
+                    .filter(
+                        Job.pipeline_id == int(current_job.pipeline_id),
+                        Job.job_type == str(job_type),
+                    )
+                    .order_by(Job.completed_at.desc(), Job.id.desc())
+                    .first()
+                )
+        except Exception:
+            pass
+        return None
+
     def _record_artifacts(
         self,
         *,
@@ -929,7 +991,66 @@ class PipelineOrchestrator:
             
             from app.services.rice_mapper_lib import RiceInferenceService, RiceMapperRunConfig
 
-            steps = config.get("steps", []) or []
+            steps = list(config.get("steps", []) or [])
+
+            # Pin Step 3 S1 input directly from Step 1 metadata/config when available.
+            step1_ref = config.get("step1_job_id") or config.get("STEP1_JOB_ID")
+            step1_job = self._resolve_related_job(current_job=job, explicit_job_id=step1_ref, job_type="sentinel_download")
+            step1_cfg = dict(step1_job.config or {}) if (step1_job and isinstance(step1_job.config, dict)) else {}
+            step1_md = dict(step1_job.job_metadata or {}) if (step1_job and isinstance(step1_job.job_metadata, dict)) else {}
+
+            pinned_s1_input_dir: Optional[str] = None
+            pinned_year: Optional[int] = None
+            if step1_cfg or step1_md:
+                years_from_step1 = self._to_int_list(step1_cfg.get("YEARS") or step1_cfg.get("years"))
+                if years_from_step1:
+                    pinned_year = max(years_from_step1)
+
+                results_by_collection = step1_md.get("results_by_collection")
+                s1_meta = None
+                if isinstance(results_by_collection, dict):
+                    s1_meta = results_by_collection.get("S1") or results_by_collection.get("s1")
+                if isinstance(s1_meta, dict) and s1_meta.get("outdir"):
+                    pinned_s1_input_dir = str(s1_meta.get("outdir"))
+                elif step1_md.get("outdir_base"):
+                    pinned_s1_input_dir = str(Path(str(step1_md.get("outdir_base"))) / "s1")
+
+                if pinned_s1_input_dir:
+                    p = Path(pinned_s1_input_dir)
+                    if pinned_year is not None:
+                        py = p / str(int(pinned_year))
+                        if py.exists():
+                            pinned_s1_input_dir = str(py)
+
+                if std_logger and pinned_s1_input_dir:
+                    std_logger.info(
+                        f"Step 3 pinning S1 input from Step-1 job {getattr(step1_job, 'id', None)}: "
+                        f"in_dir={pinned_s1_input_dir}, year={pinned_year}"
+                    )
+
+            if pinned_year is not None and "DATA_YEAR" not in os.environ:
+                os.environ["DATA_YEAR"] = str(int(pinned_year))
+
+            if isinstance(steps, list) and steps:
+                for step in steps:
+                    if not isinstance(step, dict):
+                        continue
+                    stype = str(step.get("type") or step.get("name") or "")
+                    scfg = step.get("config")
+                    if not isinstance(scfg, dict):
+                        scfg = {}
+                        step["config"] = scfg
+
+                    if stype in ("reproject_s1", "reproject_s1_to_template"):
+                        if pinned_s1_input_dir and not scfg.get("in_dir"):
+                            scfg["in_dir"] = str(pinned_s1_input_dir)
+                        if pinned_year is not None and scfg.get("data_year") is None:
+                            scfg["data_year"] = int(pinned_year)
+
+                    if stype in ("run_inference_slice", "inference", "run_inference_array"):
+                        if pinned_year is not None and scfg.get("data_year") is None:
+                            scfg["data_year"] = int(pinned_year)
+
             svc = RiceInferenceService(logger=std_logger)
             run_cfg = RiceMapperRunConfig(
                 bali_base_dir=str(Path(settings.BALI_BASE_DIR)),
@@ -941,7 +1062,13 @@ class PipelineOrchestrator:
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
             job.job_metadata = self._with_resolution_metadata(
-                {"steps_executed": [s.get("name") for s in (steps or [])], "outputs": out},
+                {
+                    "steps_executed": [s.get("name") for s in (steps or [])],
+                    "outputs": out,
+                    "step1_job_id": int(step1_job.id) if step1_job else None,
+                    "pinned_s1_input_dir": pinned_s1_input_dir,
+                    "pinned_year": int(pinned_year) if pinned_year is not None else None,
+                },
                 config,
             )
             std_logger.info(f"Completed rice inference job {job.id}")
@@ -1324,6 +1451,22 @@ class PipelineOrchestrator:
             geoserver_store_name = config.get("geoserver_store_name")
             geoserver_table_name = config.get("geoserver_table_name")
             geoserver_schema = config.get("geoserver_schema", "public")
+
+            # Pin Step 4 metadata (collection/years/months) from Step 1 job when missing.
+            step1_ref = config.get("step1_job_id") or config.get("STEP1_JOB_ID")
+            step1_job = self._resolve_related_job(current_job=job, explicit_job_id=step1_ref, job_type="sentinel_download")
+            step1_cfg = dict(step1_job.config or {}) if (step1_job and isinstance(step1_job.config, dict)) else {}
+            step1_md = dict(step1_job.job_metadata or {}) if (step1_job and isinstance(step1_job.job_metadata, dict)) else {}
+            if collection is None:
+                collection = step1_cfg.get("COLLECTION") or step1_cfg.get("collection") or step1_md.get("collections")
+            if years is None:
+                years = step1_cfg.get("YEARS") or step1_cfg.get("years")
+            if months is None:
+                months = step1_cfg.get("MONTHS") or step1_cfg.get("months")
+            if date_str is None:
+                tb = step1_cfg.get("TIME_BOUNDS") or step1_cfg.get("time_bounds")
+                if isinstance(tb, (list, tuple)) and len(tb) == 2:
+                    date_str = str(tb[1])[:10]
             
             # Resolve paths
             base_dir = Path(settings.DATA_BASE_DIR or settings.BALI_BASE_DIR or "data")
@@ -1650,6 +1793,34 @@ class PipelineOrchestrator:
                     step1_jid = step1_result.get("job_id")
                     if step1_jid and not step_config.get("step1_job_id"):
                         step_config["step1_job_id"] = step1_jid
+
+                if step_type == "rice_inference":
+                    step1_result = (
+                        results.get("sentinel_download") or results.get("sentinel_process") or {}
+                    )
+                    step2_result = results.get("rs_preprocessing") or {}
+                    step1_jid = step1_result.get("job_id")
+                    step2_jid = step2_result.get("job_id")
+                    if step1_jid and not step_config.get("step1_job_id"):
+                        step_config["step1_job_id"] = step1_jid
+                    if step2_jid and not step_config.get("step2_job_id"):
+                        step_config["step2_job_id"] = step2_jid
+
+                if step_type == "geoserver_publish":
+                    step1_result = (
+                        results.get("sentinel_download") or results.get("sentinel_process") or {}
+                    )
+                    step2_result = results.get("rs_preprocessing") or {}
+                    step3_result = results.get("rice_inference") or {}
+                    step1_jid = step1_result.get("job_id")
+                    step2_jid = step2_result.get("job_id")
+                    step3_jid = step3_result.get("job_id")
+                    if step1_jid and not step_config.get("step1_job_id"):
+                        step_config["step1_job_id"] = step1_jid
+                    if step2_jid and not step_config.get("step2_job_id"):
+                        step_config["step2_job_id"] = step2_jid
+                    if step3_jid and not step_config.get("step3_job_id"):
+                        step_config["step3_job_id"] = step3_jid
 
                 if step_type == "sentinel_download":
                     self.execute_sentinel_download(job, step_config)  # type: ignore[arg-type]
