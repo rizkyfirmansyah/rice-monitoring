@@ -351,6 +351,7 @@ class PipelineOrchestrator:
         Poll DB until job reaches terminal status. If pipeline is cancelled, mark pending job cancelled.
         """
         while True:
+            self.db_session.expire_all()
             job = self.db_session.query(Job).filter(Job.id == int(job_id)).first()
             if job is None:
                 raise RuntimeError(f"Job {job_id} not found while waiting for completion")
