@@ -830,7 +830,41 @@ def create_job(
             detail=f"Unknown job type: {job.job_type}. Supported types: sentinel_download, rs_preprocessing, rice_training, rice_inference, geoserver_publish"
         )
 
-    background_tasks.add_task(run_job_background, job_obj.id, job.job_type, cfg)
+    enqueued = False
+    try:
+        from app.redis_client import get_queue
+        from app.rq_tasks import run_job_task
+
+        queue_map = {
+            "sentinel_download": "sentinel_download",
+            "sentinel_process": "sentinel_download",
+            "rs_preprocessing": "rs_preprocessing",
+            "rice_training": "rice_training",
+            "rice_inference": "rice_inference",
+            "geoserver_publish": "default",
+        }
+        qname = queue_map.get(job.job_type, "default")
+        q = get_queue(qname)
+        rq_job = q.enqueue(
+            run_job_task,
+            int(job_obj.id),
+            str(job.job_type),
+            cfg,
+            job_timeout=-1,
+            result_ttl=86400,
+            failure_ttl=7 * 86400,
+        )
+        md = dict(job_obj.job_metadata or {})
+        md["rq_job_id"] = str(rq_job.id)
+        md["rq_queue"] = qname
+        job_obj.job_metadata = md
+        db.commit()
+        enqueued = True
+    except Exception:
+        enqueued = False
+
+    if not enqueued:
+        background_tasks.add_task(run_job_background, job_obj.id, job.job_type, cfg)
     
     return job_obj
 

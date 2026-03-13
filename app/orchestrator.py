@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 import json
 import hashlib
+import time
 
 from app.database import Job, JobStatus, PipelineExecution
 from app.logging_handler import setup_logging
@@ -316,6 +317,56 @@ class PipelineOrchestrator:
             return out
         return out
 
+    @staticmethod
+    def _queue_for_step(step_type: str) -> str:
+        st = str(step_type or "").strip()
+        if st in ("sentinel_download", "sentinel_process"):
+            return "sentinel_download"
+        if st in ("rs_preprocessing", "rice_training", "rice_inference"):
+            return st
+        return "default"
+
+    def _enqueue_step_job(self, *, job: Job, step_type: str, config: Dict[str, Any]) -> Optional[str]:
+        """
+        Enqueue step execution to RQ worker queue. Returns RQ job id on success.
+        """
+        from app.redis_client import get_queue
+        from app.rq_tasks import run_job_task
+
+        qname = self._queue_for_step(step_type)
+        q = get_queue(qname)
+        rq_job = q.enqueue(
+            run_job_task,
+            int(job.id),
+            str(step_type),
+            dict(config or {}),
+            job_timeout=-1,  # allow long geospatial/ML steps
+            result_ttl=86400,
+            failure_ttl=7 * 86400,
+        )
+        return str(rq_job.id)
+
+    def _wait_for_job_terminal(self, *, job_id: int, pipeline: Optional[PipelineExecution] = None, poll_seconds: float = 2.0) -> Job:
+        """
+        Poll DB until job reaches terminal status. If pipeline is cancelled, mark pending job cancelled.
+        """
+        while True:
+            job = self.db_session.query(Job).filter(Job.id == int(job_id)).first()
+            if job is None:
+                raise RuntimeError(f"Job {job_id} not found while waiting for completion")
+            if job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED):
+                return job
+
+            if pipeline is not None:
+                self.db_session.refresh(pipeline)
+                if pipeline.status == JobStatus.CANCELLED and job.status == JobStatus.PENDING:
+                    job.status = JobStatus.CANCELLED
+                    job.completed_at = datetime.utcnow()
+                    self.db_session.commit()
+                    return job
+
+            time.sleep(max(0.5, float(poll_seconds)))
+
     def _record_artifacts(
         self,
         *,
@@ -417,7 +468,7 @@ class PipelineOrchestrator:
         bounds = pick("BOUNDS", "bounds")
         years = pick("YEARS", "years")
         months = pick("MONTHS", "months")
-        collection = pick("COLLECTION", "collection", "colletion")  # tolerate older typo
+        collection = pick("COLLECTION", "collection", "colletion")
         search_method = pick("SEARCH_METHOD", "search_method", default="intersect")
         overlap = pick("OVERLAP", "overlap", default=10.0)
 
@@ -887,7 +938,7 @@ class PipelineOrchestrator:
                     "processed_count": 0,
                     "missing_files": missing_files[:10],
                     "error": "No processed images found in output directory",
-                    "strict": True  # Fail the job - no files at all
+                    "strict": True
                 }
                 return result
             
@@ -908,7 +959,7 @@ class PipelineOrchestrator:
             summary = "; ".join(summary_parts) if summary_parts else f"Found {total_processed} processed files"
             
             result = {
-                "success": True,  # Always True if we have processed files
+                "success": True,
                 "summary": summary,
                 "expected_count": total_expected,
                 "downloaded_count": total_downloaded,
@@ -928,7 +979,7 @@ class PipelineOrchestrator:
                 "downloaded_count": 0,
                 "processed_count": 0,
                 "missing_files": [],
-                "strict": False  # Don't fail job on verification error
+                "strict": False
             }
     
     def execute_rice_training(self, job: Job, config: Dict[str, Any]):
@@ -1964,18 +2015,36 @@ class PipelineOrchestrator:
                     if step3_jid and not step_config.get("step3_job_id"):
                         step_config["step3_job_id"] = step3_jid
 
-                if step_type == "sentinel_download":
-                    self.execute_sentinel_download(job, step_config)  # type: ignore[arg-type]
-                elif step_type == "sentinel_process":
-                    self.execute_sentinel_process(job, step_config)  # type: ignore[arg-type]
-                elif step_type == "rs_preprocessing":
-                    self.execute_rs_preprocessing(job, step_config)  # type: ignore[arg-type]
-                elif step_type == "rice_training":
-                    self.execute_rice_training(job, step_config)  # type: ignore[arg-type]
-                elif step_type == "rice_inference":
-                    self.execute_rice_inference(job, step_config)  # type: ignore[arg-type]
-                elif step_type == "geoserver_publish":
-                    self.execute_geoserver_publish(job, step_config)  # type: ignore[arg-type]
+                if step_type in ("sentinel_download", "sentinel_process", "rs_preprocessing", "rice_training", "rice_inference", "geoserver_publish"):
+                    # Primary path: enqueue to dedicated RQ queue and wait for terminal status.
+                    # Fallback path (if Redis/RQ unavailable): execute inline.
+                    queued = False
+                    try:
+                        rq_job_id = self._enqueue_step_job(job=job, step_type=step_type, config=step_config)
+                        queued = True
+                        if isinstance(results.get(step_name), dict):
+                            results[step_name]["rq_job_id"] = rq_job_id
+                            results[step_name]["queue"] = self._queue_for_step(step_type)
+                            pipeline.results = results
+                            self.db_session.commit()
+                    except Exception:
+                        queued = False
+
+                    if queued:
+                        self._wait_for_job_terminal(job_id=int(job.id), pipeline=pipeline, poll_seconds=2.0)
+                    else:
+                        if step_type == "sentinel_download":
+                            self.execute_sentinel_download(job, step_config)
+                        elif step_type == "sentinel_process":
+                            self.execute_sentinel_process(job, step_config)
+                        elif step_type == "rs_preprocessing":
+                            self.execute_rs_preprocessing(job, step_config)
+                        elif step_type == "rice_training":
+                            self.execute_rice_training(job, step_config)
+                        elif step_type == "rice_inference":
+                            self.execute_rice_inference(job, step_config)
+                        elif step_type == "geoserver_publish":
+                            self.execute_geoserver_publish(job, step_config)
                 else:
                     results[step_name] = {"status": "skipped", "error": f"Unknown step type: {step_type}"}
                     pipeline.results = results

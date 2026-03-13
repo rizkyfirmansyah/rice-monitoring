@@ -78,7 +78,8 @@ services:
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_USERNAME=${REDIS_USERNAME:-}
-      - REDIS_URL=${REDIS_URL:-}
+      # Force API to use local Docker Redis (same as RQ workers).
+      - REDIS_URL=
       - API_HOST=0.0.0.0
       - API_PORT=8000
       # GeoServer URL split:
