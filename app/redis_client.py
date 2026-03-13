@@ -16,7 +16,7 @@ def get_redis_client() -> Redis:
         if settings.REDIS_URL:
             _redis_client = Redis.from_url(
                 settings.REDIS_URL,
-                decode_responses=True
+                decode_responses=False
             )
         else:
             # Build connection kwargs
@@ -24,7 +24,7 @@ def get_redis_client() -> Redis:
                 "host": settings.REDIS_HOST,
                 "port": settings.REDIS_PORT,
                 "db": settings.REDIS_DB,
-                "decode_responses": True
+                "decode_responses": False
             }
             # Add password if provided
             if settings.REDIS_PASSWORD:
