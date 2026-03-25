@@ -137,12 +137,26 @@ def _to_datetime_mixed(series: pd.Series, *, utc: bool = True) -> pd.Series:
         return pd.to_datetime(series, utc=utc, errors="coerce")
 
 
-def _gb_apply_multi(df: pd.DataFrame, gkeys, func, *, logger: Any):
+def _gb_apply_multi(df: pd.DataFrame, gkeys, func, *, logger: Any, max_workers: Optional[int] = None):
     groups = [(name, group) for name, group in df.groupby(gkeys, group_keys=True)]
     cpu_count = os.cpu_count() or 2
-    max_cpus = int(ceil(0.67 * cpu_count))
+    max_cpus = int(max_workers) if (max_workers is not None and int(max_workers) > 0) else int(ceil(0.67 * cpu_count))
+    max_cpus = max(1, max_cpus)
     dispatcher = rpartial(apply, func=func)
-    logger.info(f"[rice_mapper_lib] timeseries: Number of groups = {len(groups)}")
+    logger.info(f"[rice_mapper_lib] timeseries: Number of groups = {len(groups)} (workers={max_cpus})")
+    if len(groups) <= 1 or max_cpus <= 1:
+        out_list = []
+        for name, group in groups:
+            g_out = func(group)
+            name_t = name if isinstance(name, tuple) else (name,)
+            for x, y in zip(gkeys, name_t):
+                if x not in g_out.columns:
+                    g_out[x] = y
+            out_list.append(g_out)
+        if not out_list:
+            return pd.DataFrame()
+        out = pd.concat(out_list, ignore_index=True)
+        return _ensure_keys_after_apply(out, gkeys)
     with ProcessPoolExecutor(max_cpus) as pool:
         results = dict(pool.map(dispatcher, groups, chunksize=max_cpus * 10))
     for item in results:
@@ -164,6 +178,7 @@ def run_timeseries_slice(
     max_interp_gap: str = "48D",
     sg_polyorder: int = 2,
     sg_target_window: int = 9,
+    group_workers: Optional[int] = None,
     logger: Optional[Any] = None,
 ) -> Optional[str]:
     """
@@ -248,7 +263,7 @@ def run_timeseries_slice(
 
     # 12-day median
     dispatcher = rpartial(resample_12d_median_anchor, num_cols=num_cols)
-    df_12d = _gb_apply_multi(df, gkeys, dispatcher, logger=log)
+    df_12d = _gb_apply_multi(df, gkeys, dispatcher, logger=log, max_workers=group_workers)
     df_12d = df_12d.drop(columns=[c for c in df_12d.columns if c.startswith("level_")], errors="ignore")
 
     meta_cols = [c for c in ["row", "col", "subprov_name"] if c in df.columns]
@@ -259,12 +274,12 @@ def run_timeseries_slice(
     # interpolate
     num_cols_12d = [c for c in df_12d.columns if c.endswith("_12d") and pd.api.types.is_numeric_dtype(df_12d[c])]
     dispatcher = rpartial(interpolate_block, num_cols_12d=num_cols_12d, max_interp_gap=max_interp_gap)
-    df_12d_interp = _gb_apply_multi(df_12d, gkeys, dispatcher, logger=log)
+    df_12d_interp = _gb_apply_multi(df_12d, gkeys, dispatcher, logger=log, max_workers=group_workers)
     df_12d_interp = df_12d_interp.drop(columns=[c for c in df_12d_interp.columns if c.startswith("level_")], errors="ignore")
 
     # smoothing
     dispatcher = rpartial(smooth_block, base_cols=num_cols, sg_polyorder=sg_polyorder, sg_target_window=sg_target_window)
-    df_sg = _gb_apply_multi(df_12d_interp, gkeys, dispatcher, logger=log)
+    df_sg = _gb_apply_multi(df_12d_interp, gkeys, dispatcher, logger=log, max_workers=group_workers)
     df_sg = df_sg.drop(columns=[c for c in df_sg.columns if c.startswith("level_")], errors="ignore")
 
     pq.write_table(pa.Table.from_pandas(df_sg, preserve_index=False), str(out_path))

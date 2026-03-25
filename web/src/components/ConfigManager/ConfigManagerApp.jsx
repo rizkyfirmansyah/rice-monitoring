@@ -630,6 +630,8 @@ const ConfigManagerApp = () => {
       const aoi = pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? (Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi[0] : pipelineRequest.aoi) : 'Tabanan';
       const tsMaxWorkers = Number(pipelineRequest.ts_max_workers || 0);
       const inferMaxWorkers = Number(pipelineRequest.infer_max_workers || 0);
+      const inferSliceCpuThreads = Number(pipelineRequest.infer_slice_cpu_threads || 0);
+      const inferModelNJobs = Number(pipelineRequest.infer_model_n_jobs || 0);
 
       const inference_steps = [
         { name: 'reproject_s1', type: 'reproject_s1', config: { aoi: aoi } },

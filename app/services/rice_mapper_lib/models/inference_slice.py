@@ -140,6 +140,9 @@ def run_inference_slice(
     district_rice_json_ind3: Optional[str] = None,
     keep_only_direction: Optional[str] = None,
     data_year: int = 2025,
+    skip_if_exists: bool = True,
+    cpu_threads: Optional[int] = None,
+    model_n_jobs: Optional[int] = None,
     logger: Optional[Any] = None,
 ) -> str:
     """
@@ -187,6 +190,17 @@ def run_inference_slice(
 
     in_path = ts_dir / f"ts_slice_{int(slice_id):04d}.parquet"
     out_path = out_dir_p / f"infer_slice_{int(slice_id):04d}_xgb.parquet"
+    if bool(skip_if_exists) and out_path.exists():
+        log.info(f"[rice_mapper_lib] inference: File exists, skipping slice {int(slice_id):04d}.")
+        return str(out_path)
+
+    # Avoid CPU oversubscription when array runner launches multiple slices.
+    if cpu_threads is not None and int(cpu_threads) > 0:
+        t = str(int(cpu_threads))
+        os.environ["OMP_NUM_THREADS"] = t
+        os.environ["OPENBLAS_NUM_THREADS"] = t
+        os.environ["MKL_NUM_THREADS"] = t
+        os.environ["NUMEXPR_NUM_THREADS"] = t
 
     if not in_path.exists():
         log.warning(f"[rice_mapper_lib] inference: Missing slice: {in_path}")
@@ -302,6 +316,11 @@ def run_inference_slice(
         )
     art = joblib.load(str(model_p))
     model = art["model"]
+    if model_n_jobs is not None and int(model_n_jobs) > 0:
+        try:
+            model.set_params(n_jobs=int(model_n_jobs))
+        except Exception:
+            pass
     features = art["feature_cols"]
     medians = art["feature_medians"]
     subprov_cats = art.get("subprov_categories", [])

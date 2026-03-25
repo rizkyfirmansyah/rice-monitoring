@@ -423,16 +423,40 @@ class RiceInferenceService:
                 )
                 ts_workers = max(1, min(ts_workers, max(1, len(indices))))
 
+                # Skip already-generated shards before scheduling compute.
+                ts_dir = Path(step_cfg.get("out_shards_dir") or (p2.results_dir / f"{p2.aoi_slug}_ts_12d_sg_shards"))
+                pending_indices: List[int] = []
                 outputs: List[str] = []
-                if indices:
+                for idx in indices:
+                    outp = ts_dir / f"ts_slice_{int(idx):04d}.parquet"
+                    if outp.exists():
+                        outputs.append(str(outp))
+                    else:
+                        pending_indices.append(int(idx))
+
+                # Prevent nested oversubscription: when multiple slices run concurrently,
+                # force each slice to use a single inner group worker.
+                ts_group_workers_cfg = step_cfg.get("group_workers")
+                if ts_group_workers_cfg is not None:
+                    ts_group_workers = int(ts_group_workers_cfg)
+                else:
+                    ts_group_workers = 1 if ts_workers > 1 else 0
+
+                if pending_indices:
                     self.logger.info(
-                        f"[rice_mapper_lib] run_timeseries_array: processing {len(indices)} slices "
-                        f"with max_workers={ts_workers}"
+                        f"[rice_mapper_lib] run_timeseries_array: pending={len(pending_indices)} "
+                        f"existing={len(outputs)} max_workers={ts_workers} group_workers={ts_group_workers}"
                     )
                     with ThreadPoolExecutor(max_workers=ts_workers) as ex:
                         fut_to_idx = {
-                            ex.submit(run_timeseries_slice, paths=p2, slice_idx=int(idx), logger=self.logger): int(idx)
-                            for idx in indices
+                            ex.submit(
+                                run_timeseries_slice,
+                                paths=p2,
+                                slice_idx=int(idx),
+                                group_workers=(None if ts_group_workers <= 0 else ts_group_workers),
+                                logger=self.logger,
+                            ): int(idx)
+                            for idx in pending_indices
                         }
                         for fut in as_completed(fut_to_idx):
                             idx = fut_to_idx[fut]
@@ -449,7 +473,13 @@ class RiceInferenceService:
                     {
                         "type": step_type,
                         "ok": res_ok,
-                        "result": {"indices": indices, "outputs": outputs, "max_workers": ts_workers},
+                        "result": {
+                            "indices": indices,
+                            "pending_indices": pending_indices,
+                            "outputs": outputs,
+                            "max_workers": ts_workers,
+                            "group_workers": ts_group_workers,
+                        },
                     }
                 )
                 if not res_ok:
@@ -521,11 +551,32 @@ class RiceInferenceService:
                 )
                 infer_workers = max(1, min(infer_workers, max(1, len(indices))))
 
+                infer_dir = Path(step_cfg.get("out_dir") or (p2.results_dir / f"{p2.aoi_slug}_infer_shards"))
+                pending_indices: List[int] = []
                 outputs: List[str] = []
-                if indices:
+                for idx in indices:
+                    outp = infer_dir / f"infer_slice_{int(idx):04d}_xgb.parquet"
+                    if outp.exists():
+                        outputs.append(str(outp))
+                    else:
+                        pending_indices.append(int(idx))
+
+                infer_slice_threads_cfg = step_cfg.get("slice_cpu_threads")
+                if infer_slice_threads_cfg is not None:
+                    infer_slice_threads = int(infer_slice_threads_cfg)
+                else:
+                    infer_slice_threads = 1 if infer_workers > 1 else 0
+                infer_model_n_jobs_cfg = step_cfg.get("model_n_jobs")
+                if infer_model_n_jobs_cfg is not None:
+                    infer_model_n_jobs = int(infer_model_n_jobs_cfg)
+                else:
+                    infer_model_n_jobs = 1 if infer_workers > 1 else 0
+
+                if pending_indices:
                     self.logger.info(
-                        f"[rice_mapper_lib] run_inference_array: processing {len(indices)} slices "
-                        f"with max_workers={infer_workers}"
+                        f"[rice_mapper_lib] run_inference_array: pending={len(pending_indices)} "
+                        f"existing={len(outputs)} max_workers={infer_workers} "
+                        f"slice_cpu_threads={infer_slice_threads} model_n_jobs={infer_model_n_jobs}"
                     )
                     with ThreadPoolExecutor(max_workers=infer_workers) as ex:
                         fut_to_idx = {
@@ -550,9 +601,12 @@ class RiceInferenceService:
                                 district_rice_json_ind3=step_cfg.get("district_rice_json_ind3"),
                                 keep_only_direction=step_cfg.get("keep_only_direction"),
                                 data_year=int(step_cfg.get("data_year", config_store.get_int("DATA_YEAR", 2025))),
+                                skip_if_exists=bool(step_cfg.get("skip_if_exists", True)),
+                                cpu_threads=(None if infer_slice_threads <= 0 else infer_slice_threads),
+                                model_n_jobs=(None if infer_model_n_jobs <= 0 else infer_model_n_jobs),
                                 logger=self.logger,
                             ): int(idx)
-                            for idx in indices
+                            for idx in pending_indices
                         }
                         for fut in as_completed(fut_to_idx):
                             idx = fut_to_idx[fut]
@@ -569,7 +623,14 @@ class RiceInferenceService:
                     {
                         "type": step_type,
                         "ok": res_ok,
-                        "result": {"indices": indices, "outputs": outputs, "max_workers": infer_workers},
+                        "result": {
+                            "indices": indices,
+                            "pending_indices": pending_indices,
+                            "outputs": outputs,
+                            "max_workers": infer_workers,
+                            "slice_cpu_threads": infer_slice_threads,
+                            "model_n_jobs": infer_model_n_jobs,
+                        },
                     }
                 )
                 if not res_ok:
