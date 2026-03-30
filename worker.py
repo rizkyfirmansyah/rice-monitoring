@@ -16,6 +16,7 @@ Example:
 import os
 import sys
 import argparse
+import socket
 from pathlib import Path
 
 # Add app directory to path
@@ -25,6 +26,16 @@ if app_dir.exists():
 
 from app.redis_client import get_redis_client, get_queue
 from rq import Worker
+
+
+def _build_worker_name(queue_name: str) -> str:
+    """Build a unique worker name for scaled replicas."""
+    explicit = os.getenv("RQ_WORKER_NAME", "").strip()
+    if explicit:
+        return explicit
+    host = socket.gethostname()
+    pid = os.getpid()
+    return f"worker-{queue_name}-{host}-{pid}"
 
 
 def main():
@@ -51,7 +62,7 @@ def main():
     queue = get_queue(args.queue)
     
     # Create worker
-    worker = Worker([queue], connection=redis_conn, name=f"worker-{args.queue}")
+    worker = Worker([queue], connection=redis_conn, name=_build_worker_name(args.queue))
     
     print(f"Starting RQ worker for queue: {args.queue}")
     print(f"Worker name: {worker.name}")
