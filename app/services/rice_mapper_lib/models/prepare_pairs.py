@@ -85,11 +85,26 @@ def prepare_pairs(*, cfg: PreparePairsConfig, logger: Optional[Any] = None) -> D
         try:
             existing = pd.read_csv(out_csv)
             if not existing.empty:
-                log.info(
-                    f"[rice_mapper_lib] prepare_pairs: existing pairs file found at {out_csv}; "
-                    "skipping rebuild (skip_if_exists=true)."
-                )
-                return {"pairs_csv": str(out_csv), "rows": int(len(existing)), "vv_files": None, "vh_files": None, "skipped": True}
+                vv_ok = "vv_path" in existing.columns
+                vh_ok = "vh_path" in existing.columns
+                if vv_ok and vh_ok:
+                    vv_exists = existing["vv_path"].astype(str).map(lambda p: Path(p).exists())
+                    vh_exists = existing["vh_path"].astype(str).map(lambda p: Path(p).exists())
+                    valid_mask = vv_exists & vh_exists
+                    if bool(valid_mask.all()):
+                        log.info(
+                            f"[rice_mapper_lib] prepare_pairs: existing valid pairs file found at {out_csv}; "
+                            "skipping rebuild (skip_if_exists=true)."
+                        )
+                        return {"pairs_csv": str(out_csv), "rows": int(len(existing)), "vv_files": None, "vh_files": None, "skipped": True}
+                    missing = int((~valid_mask).sum())
+                    log.warning(
+                        f"[rice_mapper_lib] prepare_pairs: existing pairs file has {missing} stale rows; rebuilding."
+                    )
+                else:
+                    log.warning(
+                        f"[rice_mapper_lib] prepare_pairs: existing pairs file missing vv_path/vh_path columns; rebuilding."
+                    )
         except Exception:
             # If existing file is unreadable, proceed to rebuild.
             pass

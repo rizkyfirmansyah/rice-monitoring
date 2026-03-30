@@ -274,6 +274,23 @@ def run_pairs_from_index_csv(
     if pairs.empty:
         return {"pairs_csv": str(p_csv), "processed": 0, "results": []}
 
+    # Guard against stale pairs_index.csv rows pointing to deleted/moved files.
+    if {"vv_path", "vh_path"}.issubset(set(pairs.columns)):
+        vv_exists = pairs["vv_path"].astype(str).map(lambda p: Path(p).exists())
+        vh_exists = pairs["vh_path"].astype(str).map(lambda p: Path(p).exists())
+        valid_mask = vv_exists & vh_exists
+        dropped = int((~valid_mask).sum())
+        if dropped > 0:
+            log.warning(
+                f"[rice_mapper_lib] run_pairs: dropping {dropped} stale pair rows with missing VV/VH paths."
+            )
+            pairs = pairs.loc[valid_mask].copy()
+        if pairs.empty:
+            raise FileNotFoundError(
+                f"All rows in pairs CSV are stale/missing files: {p_csv}. "
+                "Re-run prepare_pairs to rebuild pairs_index.csv."
+            )
+
     if "index" in pairs.columns:
         indices = [int(x) for x in pairs["index"].tolist()]
     else:
