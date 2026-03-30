@@ -261,6 +261,28 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
             f"Parquet input not found: {dem_path}. "
             f"Checked/attempted: {paths.elev_slope_inference_parquet}"
         )
+
+    def _parquet_has_col(p: Path, col: str) -> bool:
+        if not p.exists():
+            return False
+        try:
+            dset = ds.dataset(str(p), format="parquet")
+            return col in (dset.schema.names or [])
+        except Exception:
+            return False
+
+    # If legacy training NDVI/LSWI parquets exist but are schema-incompatible
+    # (e.g. missing `pixel_id`), prefer current inference-format parquets.
+    ndvi_candidates = [ndvi_path, paths.ndvi_inference_parquet, paths.ndvi_dir / "_ndvi.parquet"]
+    ndvi_path = next((p for p in ndvi_candidates if _parquet_has_col(p, "pixel_id")), ndvi_path)
+    lswi_candidates = [lswi_path, paths.lswi_inference_parquet, paths.lswi_dir / "_lswi.parquet"]
+    lswi_path = next((p for p in lswi_candidates if _parquet_has_col(p, "pixel_id")), lswi_path)
+
+    # Ensure DEM parquet is also compatible.
+    if not _parquet_has_col(dem_path, "pixel_id"):
+        dem_path = paths.elev_slope_inference_parquet
+        if not dem_path.exists():
+            raise FileNotFoundError(f"DEM parquet missing pixel_id column: {dem_path}")
     model_out = _resolve_path(cfg.model_out, paths.results_dir / "models_v4" / f"xgb_rice_model_{paths.aoi_slug}.joblib")
     template_tif = Path(config_store.get_str("BALI_TEMPLATE_TIF", str(paths.template_tif)))
     subprov_shp = Path(config_store.get_str("BALI_SUBPROV_SHP", str(paths.boundaries_dir / "administrative" / "district.shp")))

@@ -88,7 +88,24 @@ class RiceTrainingService:
         s1_pixels_path = Path(s1_pixels) if (s1_pixels and str(s1_pixels).strip()) else (paths.data_dir / "s1_pixels_by_gridid.parquet")
         auto_build_s1 = bool(config_store.get_bool("AUTO_BUILD_S1_TRAINING_IF_MISSING", True))
         s1_build_info = None
-        if (not s1_pixels_path.exists()) and auto_build_s1:
+
+        def _parquet_has_col(p: Path, col: str) -> bool:
+            if not p.exists():
+                return False
+            try:
+                import pyarrow.dataset as ds  # local import
+                dset = ds.dataset(str(p), format="parquet")
+                return col in (dset.schema.names or [])
+            except Exception:
+                return False
+
+        s1_needs_rebuild = (not s1_pixels_path.exists())
+        if s1_pixels_path.exists():
+            # Some older/corrupted shards may exist but miss required columns.
+            if not _parquet_has_col(s1_pixels_path, "pixel_id"):
+                s1_needs_rebuild = True
+
+        if s1_needs_rebuild and auto_build_s1:
             if self.logger:
                 self.logger.info(
                     f"[rice_mapper_lib] training: missing S1 training parquet ({s1_pixels_path}); "
