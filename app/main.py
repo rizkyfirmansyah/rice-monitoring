@@ -191,6 +191,10 @@ class MasterPipelineRequest(BaseModel):
     include_training: bool = False
     aoi: Optional[List[str]] = None  # e.g. ["Tabanan", "Gianyar"] - list of district names
     inference_steps: Optional[List[dict]] = None
+    ts_max_workers: Optional[int] = None
+    infer_max_workers: Optional[int] = None
+    infer_slice_cpu_threads: Optional[int] = None
+    infer_model_n_jobs: Optional[int] = None
     cleanup_raw: bool = True
     cleanup_after_publish: bool = True
 
@@ -305,16 +309,66 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
 
     # ML defaults
     aoi = req.aoi or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
+    host_cpu = max(1, int(os.cpu_count() or 1))
+    ts_workers = int(req.ts_max_workers) if req.ts_max_workers is not None else host_cpu
+    infer_workers = int(req.infer_max_workers) if req.infer_max_workers is not None else host_cpu
+    infer_slice_threads = (
+        int(req.infer_slice_cpu_threads)
+        if req.infer_slice_cpu_threads is not None
+        else (1 if infer_workers > 1 else 0)
+    )
+    infer_model_jobs = (
+        int(req.infer_model_n_jobs)
+        if req.infer_model_n_jobs is not None
+        else (1 if infer_workers > 1 else 0)
+    )
+
     inference_steps = req.inference_steps or [
         {"name": "reproject_s1", "type": "reproject_s1", "config": {"aoi": aoi}},
         {"name": "extract_vv_vh", "type": "extract_vv_vh", "config": {"aoi": aoi}},
         {"name": "prepare_pairs", "type": "prepare_pairs", "config": {"aoi": aoi, "skip_if_exists": True}},
         {"name": "run_pairs", "type": "run_pairs", "config": {"aoi": aoi, "skip_if_exists": True}},
         {"name": "build_id_slices", "type": "build_id_slices", "config": {"aoi": aoi, "num_slices": 90, "skip_if_exists": True}},
-        {"name": "run_timeseries_array", "type": "run_timeseries_array", "config": {"aoi": aoi, "num_slices": 90}},
-        {"name": "run_inference_array", "type": "run_inference_array", "config": {"aoi": aoi, "num_slices": 90, "auto_train_if_missing": True}},
+        {
+            "name": "run_timeseries_array",
+            "type": "run_timeseries_array",
+            "config": {"aoi": aoi, "num_slices": 90, "max_workers": int(ts_workers)},
+        },
+        {
+            "name": "run_inference_array",
+            "type": "run_inference_array",
+            "config": {
+                "aoi": aoi,
+                "num_slices": 90,
+                "auto_train_if_missing": True,
+                "max_workers": int(infer_workers),
+                **({"slice_cpu_threads": int(infer_slice_threads)} if int(infer_slice_threads) > 0 else {}),
+                **({"model_n_jobs": int(infer_model_jobs)} if int(infer_model_jobs) > 0 else {}),
+            },
+        },
         {"name": "merge_inference_to_tif", "type": "merge_inference_to_tif", "config": {"aoi": aoi, "variant_tag": "xgb"}},
     ]
+
+    # If caller supplies custom inference_steps, inject default worker knobs when missing
+    # so cron/master metadata remains explicit and reproducible.
+    if req.inference_steps:
+        patched_steps: List[dict] = []
+        for st in inference_steps:
+            st_copy = dict(st or {})
+            st_type = str(st_copy.get("type") or st_copy.get("name") or "").strip()
+            st_cfg = dict(st_copy.get("config") or {})
+            if st_type == "run_timeseries_array" and "max_workers" not in st_cfg:
+                st_cfg["max_workers"] = int(ts_workers)
+            if st_type == "run_inference_array":
+                if "max_workers" not in st_cfg:
+                    st_cfg["max_workers"] = int(infer_workers)
+                if "slice_cpu_threads" not in st_cfg and int(infer_slice_threads) > 0:
+                    st_cfg["slice_cpu_threads"] = int(infer_slice_threads)
+                if "model_n_jobs" not in st_cfg and int(infer_model_jobs) > 0:
+                    st_cfg["model_n_jobs"] = int(infer_model_jobs)
+            st_copy["config"] = st_cfg
+            patched_steps.append(st_copy)
+        inference_steps = patched_steps
 
     steps: List[dict] = [
         {

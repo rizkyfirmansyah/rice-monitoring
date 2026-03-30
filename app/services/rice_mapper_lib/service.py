@@ -431,7 +431,8 @@ class RiceInferenceService:
                             indices = []
 
                 cpu_count = os.cpu_count() or 2
-                ts_default_workers = max(1, min(4, cpu_count // 2))
+                # Default to full host cores (bounded by pending slice count below).
+                ts_default_workers = max(1, int(cpu_count))
                 ts_workers = int(
                     step_cfg.get(
                         "max_workers",
@@ -559,7 +560,8 @@ class RiceInferenceService:
 
                 model_path = _resolve_model_path_for_aoi(step_cfg, p2, aoi2)
                 cpu_count = os.cpu_count() or 2
-                infer_default_workers = max(1, min(3, cpu_count // 2))
+                # Default to full host cores (bounded by pending slice count below).
+                infer_default_workers = max(1, int(cpu_count))
                 infer_workers = int(
                     step_cfg.get(
                         "max_workers",

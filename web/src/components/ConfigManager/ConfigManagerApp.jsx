@@ -7,6 +7,8 @@ import VariablesPanel from './VariablesPanel';
 
 import { API_BASE_URL, filterHiddenVars, groupedVariables, parseCsvInts, slugifyAoiNames, formatMonths, formatLogEntry, DEFAULT_DISPLAY_TIMEZONE, normalizeDisplayTimezone } from './utils';
 
+const HOST_CPU_CORES = Math.max(1, Number(globalThis?.navigator?.hardwareConcurrency || 4));
+
 const ConfigManagerApp = () => {
   const [variables, setVariables] = useState({});
   const [schema, setSchema] = useState({});
@@ -30,6 +32,10 @@ const ConfigManagerApp = () => {
     collection: ['s1', 's2', 'HLSS30', 'HLSL30', 'ECO_L2T_STARS'],
     time_bounds: null,
     cleanup_raw: true,
+    ts_max_workers: HOST_CPU_CORES,
+    infer_max_workers: HOST_CPU_CORES,
+    infer_slice_cpu_threads: 1,
+    infer_model_n_jobs: 1,
   });
   const [pipelineId, setPipelineId] = useState(null);
   const [pipeline, setPipeline] = useState(null);
