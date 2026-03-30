@@ -212,6 +212,41 @@ def run_inference_slice(
         pd.DataFrame().to_parquet(out_path)
         return str(out_path)
 
+    if "pixel_id" not in df.columns:
+        # Defensive: older/bad ts_slice shards may miss required columns.
+        # Attempt to rebuild the missing timeseries slice and reload.
+        log.warning(
+            f"[rice_mapper_lib] inference: ts slice missing 'pixel_id' "
+            f"(slice_id={int(slice_id):04d}) => attempting rebuild."
+        )
+        try:
+            from .timeseries import run_timeseries_slice
+
+            # Force rebuild: `run_timeseries_slice` skips if output exists,
+            # so remove the bad shard first.
+            try:
+                if in_path.exists():
+                    in_path.unlink()
+            except Exception:
+                pass
+
+            run_timeseries_slice(
+                paths=paths,
+                slice_idx=int(slice_id),
+                out_shards_dir=str(ts_dir),
+                keep_only_direction=keep_only_direction,
+                group_workers=1,
+                logger=log,
+            )
+            df = pd.read_parquet(in_path)
+        except Exception as e:
+            log.error(f"[rice_mapper_lib] inference: ts_slice rebuild failed: {e}")
+
+    if "pixel_id" not in df.columns:
+        # Still missing required column; write empty parquet to unblock pipelines.
+        pd.DataFrame().to_parquet(out_path)
+        return str(out_path)
+
     if keep_only_direction and "direction" in df.columns:
         df = df[df["direction"].str.lower() == str(keep_only_direction).lower()]
     if df.empty:

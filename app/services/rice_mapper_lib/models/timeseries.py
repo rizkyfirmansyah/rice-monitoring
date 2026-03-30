@@ -159,11 +159,19 @@ def _gb_apply_multi(df: pd.DataFrame, gkeys, func, *, logger: Any, max_workers: 
         return _ensure_keys_after_apply(out, gkeys)
     with ProcessPoolExecutor(max_cpus) as pool:
         results = dict(pool.map(dispatcher, groups, chunksize=max_cpus * 10))
-    for item in results:
-        for x, y in zip(gkeys, item):
-            if x not in results[item].columns:
-                results[item][x] = y
-    out = pd.concat(results.values())
+
+    # Ensure group keys are present as columns even when group name is scalar
+    # (e.g. gkeys=["pixel_id"] => group name is not a tuple).
+    for name, frame in results.items():
+        key_values = name if isinstance(name, tuple) else (name,)
+        for x, y in zip(gkeys, key_values):
+            if x not in frame.columns:
+                frame[x] = y
+
+    if results:
+        out = pd.concat(results.values())
+    else:
+        out = pd.DataFrame()
     return _ensure_keys_after_apply(out, gkeys)
 
 
