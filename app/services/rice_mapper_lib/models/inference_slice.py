@@ -11,6 +11,8 @@ import geopandas as gpd
 import joblib
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.dataset as ds
 import rasterio
 from skimage.morphology import remove_small_holes, remove_small_objects
 
@@ -18,6 +20,7 @@ from .paths import RiceMapperPaths
 from app.services import config_store
 
 std_logger = logging.getLogger(__name__)
+_MODEL_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
 
 
 def _clean_cat(s: str) -> str:
@@ -69,15 +72,24 @@ def _add_minmaxrange(df, filepath, band_prefix, data_year):
         df[out_rng] = np.nan
         return df
 
-    dat = pd.read_parquet(filepath)
-    if "pixel_id" not in dat.columns:
+    dset = ds.dataset(str(filepath), format="parquet")
+    schema_names = set(dset.schema.names or [])
+    if "pixel_id" not in schema_names:
         raise KeyError(f"{filepath} must contain 'pixel_id'.")
 
-    band_cols = [c for c in dat.columns if c.startswith(f"{band_prefix}_b")]
+    band_cols = [c for c in schema_names if c.startswith(f"{band_prefix}_b")]
     if not band_cols:
         raise RuntimeError(f"No {band_prefix}_bXX bands found in {filepath}")
 
-    dat = dat[dat["pixel_id"].isin(df["pixel_id"])].drop_duplicates("pixel_id")
+    pix_ids = pd.to_numeric(df["pixel_id"], errors="coerce").dropna().astype("int64").unique().tolist()
+    if not pix_ids:
+        df[out_min] = np.nan
+        df[out_max] = np.nan
+        df[out_rng] = np.nan
+        return df
+    cols = ["pixel_id"] + sorted(band_cols)
+    filt = ds.field("pixel_id").isin(pa.array(pix_ids))
+    dat = dset.to_table(filter=filt, columns=cols).to_pandas().drop_duplicates("pixel_id")
     if dat.empty:
         df[out_min] = np.nan
         df[out_max] = np.nan
@@ -117,6 +129,88 @@ def _derasterize(arr2d, agg):
     m = (rr >= 0) & (rr < arr2d.shape[0]) & (cc >= 0) & (cc < arr2d.shape[1])
     vals[m] = arr2d[rr[m], cc[m]]
     return vals
+
+
+def _load_model_artifact_cached(model_p: Path) -> Dict[str, Any]:
+    key = str(model_p.resolve())
+    mtime = float(model_p.stat().st_mtime)
+    cached = _MODEL_CACHE.get(key)
+    if cached and float(cached[0]) == mtime:
+        return cached[1]
+    art = joblib.load(str(model_p))
+    _MODEL_CACHE[key] = (mtime, art)
+    return art
+
+
+def _pixel_admin_cache_path(paths: RiceMapperPaths, aoi_name: str) -> Path:
+    return paths.results_dir / f"{aoi_name}_pixel_admin_lookup.parquet"
+
+
+def _build_or_load_pixel_admin_lookup(
+    *,
+    paths: RiceMapperPaths,
+    aoi_name: str,
+    dem_p: Path,
+    tpl_crs: Any,
+    transform: Any,
+    reg_shp: Path,
+    regency_field: str,
+    dist_shp: Path,
+    district_field: str,
+    dist3_shp: Path,
+    district_field_ind3: str,
+    logger: Any,
+) -> Optional[pd.DataFrame]:
+    cache_path = _pixel_admin_cache_path(paths, aoi_name)
+    required = {"pixel_id", "regency_name", "district_name", "district_name_3"}
+    if cache_path.exists():
+        try:
+            dset = ds.dataset(str(cache_path), format="parquet")
+            if required.issubset(set(dset.schema.names or [])):
+                return dset.to_table(columns=sorted(required)).to_pandas()
+        except Exception:
+            pass
+
+    if not dem_p.exists():
+        return None
+    try:
+        dem_set = ds.dataset(str(dem_p), format="parquet")
+        need = [c for c in ["pixel_id", "row", "col"] if c in set(dem_set.schema.names or [])]
+        if len(need) < 3:
+            return None
+        base = dem_set.to_table(columns=need).to_pandas().drop_duplicates("pixel_id")
+        if base.empty:
+            return None
+        rr = pd.to_numeric(base["row"], errors="coerce").fillna(-1).astype(np.int64).to_numpy()
+        cc = pd.to_numeric(base["col"], errors="coerce").fillna(-1).astype(np.int64).to_numpy()
+        xs, ys = rasterio.transform.xy(transform, rr, cc, offset="center")
+        pts = gpd.GeoDataFrame(base[["pixel_id", "row", "col"]], geometry=gpd.points_from_xy(xs, ys), crs=tpl_crs)
+
+        out = base[["pixel_id"]].copy()
+        out["regency_name"] = ""
+        out["district_name"] = ""
+        out["district_name_3"] = ""
+
+        if reg_shp.exists():
+            reg = gpd.read_file(reg_shp).to_crs(tpl_crs)
+            join = gpd.sjoin(pts, reg[[regency_field, "geometry"]], predicate="within", how="left")
+            out["regency_name"] = join[regency_field].fillna("").astype(str).values
+        if dist_shp.exists():
+            dist = gpd.read_file(dist_shp).to_crs(tpl_crs)
+            join = gpd.sjoin(pts, dist[[district_field, "geometry"]], predicate="within", how="left")
+            out["district_name"] = join[district_field].fillna("").astype(str).map(_clean_cat).values
+        if dist3_shp.exists():
+            dist3 = gpd.read_file(dist3_shp).to_crs(tpl_crs)
+            join = gpd.sjoin(pts, dist3[[district_field_ind3, "geometry"]], predicate="within", how="left")
+            out["district_name_3"] = join[district_field_ind3].fillna("").astype(str).map(_clean_cat).values
+
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        out.to_parquet(cache_path, index=False)
+        logger.info(f"[rice_mapper_lib] inference: wrote pixel-admin lookup cache {cache_path} rows={len(out)}")
+        return out
+    except Exception as e:
+        logger.warning(f"[rice_mapper_lib] inference: failed to build pixel-admin cache: {e}")
+        return None
 
 
 def run_inference_slice(
@@ -207,7 +301,9 @@ def run_inference_slice(
         pd.DataFrame().to_parquet(out_path)
         return str(out_path)
 
-    df = pd.read_parquet(in_path)
+    ts_set = ds.dataset(str(in_path), format="parquet")
+    ts_cols = [c for c in ["pixel_id", "direction", "date", "VV_sg", "VH_sg", "VVVH_linear_sg", "row", "col"] if c in set(ts_set.schema.names or [])]
+    df = ts_set.to_table(columns=ts_cols).to_pandas()
     if df.empty:
         pd.DataFrame().to_parquet(out_path)
         return str(out_path)
@@ -238,7 +334,9 @@ def run_inference_slice(
                 group_workers=1,
                 logger=log,
             )
-            df = pd.read_parquet(in_path)
+            ts_set2 = ds.dataset(str(in_path), format="parquet")
+            ts_cols2 = [c for c in ["pixel_id", "direction", "date", "VV_sg", "VH_sg", "VVVH_linear_sg", "row", "col"] if c in set(ts_set2.schema.names or [])]
+            df = ts_set2.to_table(columns=ts_cols2).to_pandas()
         except Exception as e:
             log.error(f"[rice_mapper_lib] inference: ts_slice rebuild failed: {e}")
 
@@ -282,7 +380,9 @@ def run_inference_slice(
 
     # DEM merge + categorical bins + one-hot
     if dem_p.exists():
-        dem = pd.read_parquet(dem_p).drop_duplicates("pixel_id")
+        dem_set = ds.dataset(str(dem_p), format="parquet")
+        dem_cols = [c for c in ["pixel_id", "elevation", "slope_deg", "slope_pct", "row", "col"] if c in set(dem_set.schema.names or [])]
+        dem = dem_set.to_table(columns=dem_cols).to_pandas().drop_duplicates("pixel_id")
         dem = dem.drop(columns=[c for c in ["row", "col"] if c in dem.columns])
         if "slope_pct" in dem.columns:
             if "slope_deg" not in dem.columns or dem["slope_deg"].max() <= 1.0:
@@ -298,32 +398,50 @@ def run_inference_slice(
         slope_oh = _one_hot_fixed(agg.get("slope_cat", np.nan), "slopecat", [1, 2, 3])
         agg = pd.concat([agg, elev_oh, slope_oh], axis=1)
 
-    # spatial joins
-    r = agg["row"].to_numpy()
-    c = agg["col"].to_numpy()
-    xs, ys = rasterio.transform.xy(transform, r, c, offset="center")
-    pts = gpd.GeoDataFrame(agg[["pixel_id", "row", "col"]], geometry=gpd.points_from_xy(xs, ys), crs=tpl_crs)
-
-    if reg_shp.exists():
-        reg = gpd.read_file(reg_shp).to_crs(tpl_crs)
-        join = gpd.sjoin(pts, reg[[regency_field, "geometry"]], predicate="within", how="left")
-        agg["regency_name"] = join[regency_field].fillna("").astype(str)
+    # spatial/admin lookup (cached)
+    admin_lookup = _build_or_load_pixel_admin_lookup(
+        paths=paths,
+        aoi_name=aoi_name,
+        dem_p=dem_p,
+        tpl_crs=tpl_crs,
+        transform=transform,
+        reg_shp=reg_shp,
+        regency_field=regency_field,
+        dist_shp=dist_shp,
+        district_field=district_field,
+        dist3_shp=dist3_shp,
+        district_field_ind3=district_field_ind3,
+        logger=log,
+    )
+    if admin_lookup is not None and not admin_lookup.empty:
+        agg = agg.merge(admin_lookup, on="pixel_id", how="left")
+        agg["regency_name"] = agg.get("regency_name", "").fillna("").astype(str)
+        agg["district_name"] = agg.get("district_name", "").fillna("").astype(str)
+        agg["district_name_3"] = agg.get("district_name_3", "").fillna("").astype(str)
     else:
-        agg["regency_name"] = ""
-
-    if dist_shp.exists():
-        dist = gpd.read_file(dist_shp).to_crs(tpl_crs)
-        join = gpd.sjoin(pts, dist[[district_field, "geometry"]], predicate="within", how="left")
-        agg["district_name"] = join[district_field].fillna("").astype(str).map(_clean_cat)
-    else:
-        agg["district_name"] = ""
-
-    if dist3_shp.exists():
-        dist3 = gpd.read_file(dist3_shp).to_crs(tpl_crs)
-        join3 = gpd.sjoin(pts, dist3[[district_field_ind3, "geometry"]], predicate="within", how="left")
-        agg["district_name_3"] = join3[district_field_ind3].fillna("").astype(str).map(_clean_cat)
-    else:
-        agg["district_name_3"] = ""
+        # fallback to direct spatial joins
+        r = agg["row"].to_numpy()
+        c = agg["col"].to_numpy()
+        xs, ys = rasterio.transform.xy(transform, r, c, offset="center")
+        pts = gpd.GeoDataFrame(agg[["pixel_id", "row", "col"]], geometry=gpd.points_from_xy(xs, ys), crs=tpl_crs)
+        if reg_shp.exists():
+            reg = gpd.read_file(reg_shp).to_crs(tpl_crs)
+            join = gpd.sjoin(pts, reg[[regency_field, "geometry"]], predicate="within", how="left")
+            agg["regency_name"] = join[regency_field].fillna("").astype(str)
+        else:
+            agg["regency_name"] = ""
+        if dist_shp.exists():
+            dist = gpd.read_file(dist_shp).to_crs(tpl_crs)
+            join = gpd.sjoin(pts, dist[[district_field, "geometry"]], predicate="within", how="left")
+            agg["district_name"] = join[district_field].fillna("").astype(str).map(_clean_cat)
+        else:
+            agg["district_name"] = ""
+        if dist3_shp.exists():
+            dist3 = gpd.read_file(dist3_shp).to_crs(tpl_crs)
+            join3 = gpd.sjoin(pts, dist3[[district_field_ind3, "geometry"]], predicate="within", how="left")
+            agg["district_name_3"] = join3[district_field_ind3].fillna("").astype(str).map(_clean_cat)
+        else:
+            agg["district_name_3"] = ""
 
     # NDVI/LSWI stats
     if not ndvi_p.exists():
@@ -349,7 +467,7 @@ def run_inference_slice(
             f"XGBoost model not found. Checked: {cand_str}. "
             "Provide xgb_model_path or set XGB_MODEL_PATH / BALI_OUT_XGB_MODEL."
         )
-    art = joblib.load(str(model_p))
+    art = _load_model_artifact_cached(model_p)
     model = art["model"]
     if model_n_jobs is not None and int(model_n_jobs) > 0:
         try:

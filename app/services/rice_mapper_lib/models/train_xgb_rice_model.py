@@ -42,6 +42,36 @@ def _load_parquet(path: Path) -> pd.DataFrame:
         return dset.to_table().to_pandas()
 
 
+def _dataset_schema_names(path: Path) -> List[str]:
+    if not path.exists():
+        return []
+    try:
+        dset = ds.dataset(str(path), format="parquet")
+        return list(dset.schema.names or [])
+    except Exception:
+        return []
+
+
+def _load_parquet_columns(path: Path, columns: Optional[List[str]] = None) -> pd.DataFrame:
+    if not path.exists():
+        raise FileNotFoundError(f"Parquet input not found: {path}")
+    try:
+        dset = ds.dataset(str(path), format="parquet")
+        if columns:
+            keep = [c for c in columns if c in (dset.schema.names or [])]
+            if keep:
+                return dset.to_table(columns=keep).to_pandas()
+        return dset.to_table().to_pandas()
+    except Exception:
+        # Fallback to pandas reader if Arrow dataset projection fails.
+        if columns:
+            try:
+                return pd.read_parquet(path, columns=columns)
+            except Exception:
+                pass
+        return pd.read_parquet(path)
+
+
 def _normalize_id(df: pd.DataFrame) -> str:
     for col in ("pixel_id", "grid_id", "gridid", "id"):
         if col in df.columns:
@@ -367,7 +397,8 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     # =====================================================
     # DEM merge + topo categories
     # =====================================================
-    dem = _load_parquet(dem_path)
+    dem_cols_wanted = ["pixel_id", "grid_id", "gridid", "id", "elev_cat", "slope_cat", "row", "col", "elevation", "slope_deg", "slope_pct"]
+    dem = _load_parquet_columns(dem_path, dem_cols_wanted)
     _normalize_id(dem)
     dem = dem.drop_duplicates("pixel_id")
     if "slope_pct" in dem.columns:
@@ -416,7 +447,10 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     # =====================================================
     # ADD NDVI + LSWI MIN/MAX/RANGE
     # =====================================================
-    ndvi = _load_parquet(ndvi_path)
+    ndvi_schema = _dataset_schema_names(ndvi_path)
+    ndvi_band_cols = sorted([c for c in ndvi_schema if c.startswith("ndvi_b")])
+    ndvi_id_candidates = [c for c in ["pixel_id", "grid_id", "gridid", "id"] if c in ndvi_schema]
+    ndvi = _load_parquet_columns(ndvi_path, ndvi_id_candidates + ndvi_band_cols if ndvi_schema else None)
     _normalize_id(ndvi)
     ndvi = ndvi.drop_duplicates("pixel_id")
     ndvi_cols = [c for c in ndvi.columns if c.startswith("ndvi_b")]
@@ -430,7 +464,10 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         ndvi_stats["pixel_id"] = ndvi["pixel_id"].values
         agg = agg.merge(ndvi_stats, on="pixel_id", how="left")
 
-    lswi = _load_parquet(lswi_path)
+    lswi_schema = _dataset_schema_names(lswi_path)
+    lswi_band_cols = sorted([c for c in lswi_schema if c.startswith("lswi_b")])
+    lswi_id_candidates = [c for c in ["pixel_id", "grid_id", "gridid", "id"] if c in lswi_schema]
+    lswi = _load_parquet_columns(lswi_path, lswi_id_candidates + lswi_band_cols if lswi_schema else None)
     _normalize_id(lswi)
     lswi = lswi.drop_duplicates("pixel_id")
     lswi_cols = [c for c in lswi.columns if c.startswith("lswi_b")]
