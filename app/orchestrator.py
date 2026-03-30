@@ -734,29 +734,34 @@ class PipelineOrchestrator:
             except Exception:
                 pass
 
-            # Optional Step 1b: process existing S1 zips once download completes.
+            # Optional Step 1b: process existing Sentinel zips once download completes.
             opt = str(dl_config.get("OPTION") or "").lower().strip()
             auto_process = config.get("AUTO_PROCESS")
             if auto_process is None:
                 auto_process = config.get("auto_process", True)
             if opt == "download" and bool(auto_process):
-                s1_info = result.results_by_collection.get("S1") if isinstance(result.results_by_collection, dict) else None
-                s1_entries = list((s1_info or {}).get("downloaded_entries") or [])
-                if s1_entries:
+                post_process_job_ids: Dict[str, int] = {}
+                for col in ("S1", "S2"):
+                    c_info = result.results_by_collection.get(col) if isinstance(result.results_by_collection, dict) else None
+                    c_entries = list((c_info or {}).get("downloaded_entries") or [])
+                    if not c_entries:
+                        continue
                     process_config = {
                         "BOUNDS": dl_config["BOUNDS"],
                         "TIME_BOUNDS": dl_config.get("TIME_BOUNDS"),
-                        "COLLECTION": "S1",
+                        "COLLECTION": col,
                         "OPTION": "process",
                         "OUTDIR_BASE": dl_config["OUTDIR_BASE"],
-                        "PROCESS_ENTRIES": s1_entries,
+                        "PROCESS_ENTRIES": c_entries,
                     }
                     process_job = self.create_job("sentinel_process", process_config, pipeline_id=job.pipeline_id)
                     try:
                         self.execute_sentinel_process(process_job, process_config)
-                        job.job_metadata = {**(job.job_metadata or {}), "post_process_job_id": int(process_job.id)}
+                        post_process_job_ids[col] = int(process_job.id)
                     except Exception:
                         pass
+                if post_process_job_ids:
+                    job.job_metadata = {**(job.job_metadata or {}), "post_process_job_ids": post_process_job_ids}
             
         except Exception as e:
             job.status = JobStatus.FAILED
@@ -770,7 +775,7 @@ class PipelineOrchestrator:
             self.db_session.commit()
 
     def execute_sentinel_process(self, job: Job, config: Dict[str, Any]):
-        """Process existing Sentinel-1 zip files (post-download Step 1b)."""
+        """Process existing Sentinel zip files (post-download Step 1b)."""
         self._refresh_env()
         job.status = JobStatus.RUNNING
         job.started_at = datetime.utcnow()
@@ -796,10 +801,14 @@ class PipelineOrchestrator:
 
             from app.services.hls_download import download_collections
 
+            collection = str(config.get("COLLECTION") or config.get("collection") or "S1").upper()
+            if collection not in ("S1", "S2"):
+                raise ValueError(f"sentinel_process supports only S1/S2, got: {collection}")
+
             result = download_collections(
                 bounds=bounds,
                 time_bounds=time_bounds,
-                collection="S1",
+                collection=collection,
                 outdir_base=str(outdir_base),
                 option="process",
                 skip_existing=bool(
@@ -814,7 +823,7 @@ class PipelineOrchestrator:
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
             job.job_metadata = {
-                "collection": "S1",
+                "collection": collection,
                 "type": "process_only",
                 "outdir_base": result.outdir_base,
                 "results_by_collection": result.results_by_collection,
@@ -1342,6 +1351,42 @@ class PipelineOrchestrator:
             non_hls_selected = [c for c in selected_collections_uc if c not in hls_collection_set]
             if not selected_collections_uc:
                 hls_selected = ["HLSS30", "HLSL30", "ECO_L2T_STARS"]
+
+            if "S2" in non_hls_selected:
+                try:
+                    from app.services.hls_download import download_collections
+
+                    step1_tb = step1_config.get("TIME_BOUNDS") or step1_config.get("time_bounds")
+                    step1_bounds = step1_config.get("BOUNDS") or step1_config.get("bounds") or config.get("bounds")
+                    s2_entries = None
+                    if isinstance(results_by_collection, dict):
+                        s2_info = results_by_collection.get("S2") or results_by_collection.get("s2")
+                        if isinstance(s2_info, dict):
+                            s2_entries = list(s2_info.get("downloaded_entries") or [])
+
+                    if step1_tb and step1_bounds:
+                        std_logger.info("[rs_preprocessing] S2 selected: running sentinel_toolkit S2 process parity step.")
+                        s2_process_result = download_collections(
+                            bounds=step1_bounds,
+                            time_bounds=step1_tb,
+                            collection="S2",
+                            outdir_base=str(sb),
+                            option="process",
+                            skip_existing=bool(config.get("skip_existing", True)),
+                            logger=std_logger,
+                            db_session=self.db_session,
+                            job_id=int(job.id),
+                            process_entries={"S2": s2_entries} if s2_entries else None,
+                        )
+                        std_logger.info(
+                            f"[rs_preprocessing] S2 process parity completed: files={int(s2_process_result.files_downloaded)}"
+                        )
+                    else:
+                        std_logger.warning(
+                            "[rs_preprocessing] S2 selected but missing bounds/time_bounds for process parity step; skipping S2 process."
+                        )
+                except Exception as e:
+                    std_logger.warning(f"[rs_preprocessing] S2 process parity step failed/skipped: {e}")
 
             hls_input_dirs: List[str] = []
             if isinstance(results_by_collection, dict) and hls_selected:

@@ -104,10 +104,13 @@ export default function PipelinePanel({
     if (normalized.length === 0) {
       normalized.push('S1');
     }
-    const supported = new Set(['HLSS30', 'HLSL30', 'ECO_L2T_STARS', 'S1']);
+
+    const supported = new Set(['HLSS30', 'HLSL30', 'ECO_L2T_STARS', 'S1', 'S2']);
     const willProcess = normalized.filter((c) => supported.has(c));
+    const willProcessToolkit = normalized.filter((c) => c === 'S2');
+    const willProcessRsMapper = normalized.filter((c) => c !== 'S2' && supported.has(c));
     const willSkip = normalized.filter((c) => !supported.has(c));
-    return { normalized, willProcess, willSkip };
+    return { normalized, willProcess, willProcessToolkit, willProcessRsMapper, willSkip };
   }, [pipelineRequest]);
 
   const sortedRecentPipelines = useMemo(() => {
@@ -415,7 +418,7 @@ export default function PipelinePanel({
                 </div>
               </div>
               <div className="pipeline-modal-section">
-                <strong>Will process (Step 2 supported)</strong>
+                <strong>Will process in Step 2</strong>
                 <div className="pipeline-modal-pills">
                   {step2Selection.willProcess.length > 0 ? (
                     step2Selection.willProcess.map((c) => (
@@ -427,6 +430,11 @@ export default function PipelinePanel({
                     <span className="pipeline-modal-pill muted">None</span>
                   )}
                 </div>
+                {step2Selection.willProcessToolkit.length > 0 && (
+                  <div className="pipeline-modal-subtext" style={{ marginTop: '0.35rem' }}>
+                    S2 is processed via Sentinel Toolkit parity path (not RS-mapper mosaic/indices).
+                  </div>
+                )}
               </div>
               <div className="pipeline-modal-section">
                 <strong>Will skip (not yet supported)</strong>

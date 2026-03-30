@@ -114,8 +114,8 @@ class SentinelToolkitService:
         option_norm = str(option).lower().strip()
         if option_norm not in ("fetch", "download", "process", "metadata"):
             raise ValueError(f"Unsupported option for SentinelToolkitService: {option!r}")
-        if option_norm == "process" and col != "s1":
-            raise ValueError("SentinelToolkitService process-only mode is supported for S1 only")
+        if option_norm == "process" and col not in ("s1", "s2"):
+            raise ValueError("SentinelToolkitService process-only mode is supported for S1/S2 only")
 
         years: List[int] = []
         months: List[int] = []
@@ -210,6 +210,8 @@ class SentinelToolkitService:
         def _process_zip_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
             local_zip = Path(str(entry.get("path") or ""))
             direction = str(entry.get("direction") or "").strip() or None
+            if col != "s1":
+                direction = None
             if not local_zip.exists() or local_zip.stat().st_size == 0:
                 return {"zip": str(local_zip), "status": "missing", "error": "missing_zip"}
 
@@ -263,7 +265,7 @@ class SentinelToolkitService:
                     summary["processed_tifs"] += 1
                     if tif_path:
                         produced_files.append(tif_path)
-                        _db_upsert("S1", Path(tif_path).name, Path(tif_path), extra={"source": "sentinel_toolkit_lib"}, status="downloaded")
+                        _db_upsert(col.upper(), Path(tif_path).name, Path(tif_path), extra={"source": "sentinel_toolkit_lib"}, status="downloaded")
                     # Remove the zip after successful processing (keeps disk usage down)
                     if zip_path:
                         try:
@@ -274,7 +276,7 @@ class SentinelToolkitService:
                     summary["skipped_existing"] += 1
                     if tif_path:
                         produced_files.append(tif_path)
-                        _db_upsert("S1", Path(tif_path).name, Path(tif_path), extra={"source": "sentinel_toolkit_lib"}, status="downloaded")
+                        _db_upsert(col.upper(), Path(tif_path).name, Path(tif_path), extra={"source": "sentinel_toolkit_lib"}, status="downloaded")
                 else:
                     summary["errors"].append(f"{res.get('error')}:{zip_path}")
 
@@ -1232,12 +1234,16 @@ def download_collections(
                     overlap=float(overlap),
                     logger=logger,
                 )
-                s1_entries = None
-                if col == "S1" and process_entries:
+                selected_entries = None
+                if process_entries:
                     if isinstance(process_entries, dict):
-                        s1_entries = process_entries.get("S1") or process_entries.get("s1")
+                        selected_entries = (
+                            process_entries.get(col)
+                            or process_entries.get(str(col).lower())
+                            or process_entries.get(str(col).upper())
+                        )
                     elif isinstance(process_entries, list):
-                        s1_entries = process_entries
+                        selected_entries = process_entries
                 res = svc.run(
                     collection=col,
                     bounds=bounds,
@@ -1245,7 +1251,7 @@ def download_collections(
                     option=option,
                     db_session=session,
                     job_id=job_id,
-                    process_entries=s1_entries,
+                    process_entries=selected_entries,
                 )
                 entry = {
                     "outdir": res.outdir,
