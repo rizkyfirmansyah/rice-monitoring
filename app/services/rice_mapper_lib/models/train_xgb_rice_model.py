@@ -367,8 +367,9 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     # =====================================================
     # DEM merge + topo categories
     # =====================================================
-    dem = _load_parquet(dem_path).drop_duplicates("pixel_id")
+    dem = _load_parquet(dem_path)
     _normalize_id(dem)
+    dem = dem.drop_duplicates("pixel_id")
     if "slope_pct" in dem.columns:
         if "slope_deg" not in dem.columns or pd.to_numeric(dem["slope_deg"], errors="coerce").max() <= 1.0:
             dem["slope_deg"] = pd.to_numeric(dem["slope_pct"], errors="coerce") * 100.0
@@ -415,8 +416,9 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     # =====================================================
     # ADD NDVI + LSWI MIN/MAX/RANGE
     # =====================================================
-    ndvi = _load_parquet(ndvi_path).drop_duplicates("pixel_id")
+    ndvi = _load_parquet(ndvi_path)
     _normalize_id(ndvi)
+    ndvi = ndvi.drop_duplicates("pixel_id")
     ndvi_cols = [c for c in ndvi.columns if c.startswith("ndvi_b")]
     if ndvi_cols:
         ndvi_vals = ndvi[ndvi_cols].to_numpy(dtype="float32")
@@ -428,8 +430,9 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         ndvi_stats["pixel_id"] = ndvi["pixel_id"].values
         agg = agg.merge(ndvi_stats, on="pixel_id", how="left")
 
-    lswi = _load_parquet(lswi_path).drop_duplicates("pixel_id")
+    lswi = _load_parquet(lswi_path)
     _normalize_id(lswi)
+    lswi = lswi.drop_duplicates("pixel_id")
     lswi_cols = [c for c in lswi.columns if c.startswith("lswi_b")]
     if lswi_cols:
         lswi_vals = lswi[lswi_cols].to_numpy(dtype="float32")
