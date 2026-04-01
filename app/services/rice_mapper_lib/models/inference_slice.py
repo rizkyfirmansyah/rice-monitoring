@@ -61,6 +61,13 @@ def _to_datetime_mixed(series: pd.Series, *, utc: bool = True) -> pd.Series:
         return pd.to_datetime(series, utc=utc, errors="coerce")
 
 
+def _resolve_id_column(names: set[str]) -> Optional[str]:
+    for col in ("pixel_id", "grid_id", "gridid", "id"):
+        if col in names:
+            return col
+    return None
+
+
 def _add_minmaxrange(df, filepath, band_prefix, data_year):
     out_min = f"{band_prefix}_{data_year}_min"
     out_max = f"{band_prefix}_{data_year}_max"
@@ -74,12 +81,19 @@ def _add_minmaxrange(df, filepath, band_prefix, data_year):
 
     dset = ds.dataset(str(filepath), format="parquet")
     schema_names = set(dset.schema.names or [])
-    if "pixel_id" not in schema_names:
-        raise KeyError(f"{filepath} must contain 'pixel_id'.")
+    id_col = _resolve_id_column(schema_names)
+    if id_col is None:
+        df[out_min] = np.nan
+        df[out_max] = np.nan
+        df[out_rng] = np.nan
+        return df
 
     band_cols = [c for c in schema_names if c.startswith(f"{band_prefix}_b")]
     if not band_cols:
-        raise RuntimeError(f"No {band_prefix}_bXX bands found in {filepath}")
+        df[out_min] = np.nan
+        df[out_max] = np.nan
+        df[out_rng] = np.nan
+        return df
 
     pix_ids = pd.to_numeric(df["pixel_id"], errors="coerce").dropna().astype("int64").unique().tolist()
     if not pix_ids:
@@ -87,9 +101,15 @@ def _add_minmaxrange(df, filepath, band_prefix, data_year):
         df[out_max] = np.nan
         df[out_rng] = np.nan
         return df
-    cols = ["pixel_id"] + sorted(band_cols)
-    filt = ds.field("pixel_id").isin(pa.array(pix_ids))
-    dat = dset.to_table(filter=filt, columns=cols).to_pandas().drop_duplicates("pixel_id")
+    cols = [id_col] + sorted(band_cols)
+    filt = ds.field(id_col).isin(pa.array(pix_ids))
+    dat = dset.to_table(filter=filt, columns=cols).to_pandas()
+    if id_col != "pixel_id":
+        dat = dat.rename(columns={id_col: "pixel_id"})
+    dat["pixel_id"] = pd.to_numeric(dat["pixel_id"], errors="coerce")
+    dat = dat.dropna(subset=["pixel_id"]).copy()
+    dat["pixel_id"] = dat["pixel_id"].astype("int64")
+    dat = dat.drop_duplicates("pixel_id")
     if dat.empty:
         df[out_min] = np.nan
         df[out_max] = np.nan
@@ -381,22 +401,33 @@ def run_inference_slice(
     # DEM merge + categorical bins + one-hot
     if dem_p.exists():
         dem_set = ds.dataset(str(dem_p), format="parquet")
-        dem_cols = [c for c in ["pixel_id", "elevation", "slope_deg", "slope_pct", "row", "col"] if c in set(dem_set.schema.names or [])]
-        dem = dem_set.to_table(columns=dem_cols).to_pandas().drop_duplicates("pixel_id")
-        dem = dem.drop(columns=[c for c in ["row", "col"] if c in dem.columns])
-        if "slope_pct" in dem.columns:
-            if "slope_deg" not in dem.columns or dem["slope_deg"].max() <= 1.0:
-                dem["slope_deg"] = dem["slope_pct"] * 100.0
-        if "elevation" in dem.columns:
-            e = dem["elevation"].astype("float64")
-            dem["elev_cat"] = np.select([(e <= 500), (e <= 1000)], [1, 2], default=3).astype("float32")
-        if "slope_deg" in dem.columns:
-            sp = dem["slope_deg"].astype("float64")
-            dem["slope_cat"] = np.select([(sp <= 5), (sp <= 15)], [1, 2], default=3).astype("float32")
-        agg = agg.merge(dem, on="pixel_id", how="left")
-        elev_oh = _one_hot_fixed(agg.get("elev_cat", np.nan), "elevcat", [1, 2, 3])
-        slope_oh = _one_hot_fixed(agg.get("slope_cat", np.nan), "slopecat", [1, 2, 3])
-        agg = pd.concat([agg, elev_oh, slope_oh], axis=1)
+        dem_schema = set(dem_set.schema.names or [])
+        dem_id_col = _resolve_id_column(dem_schema)
+        if dem_id_col is None:
+            log.warning(f"[rice_mapper_lib] inference: DEM parquet has no id column; skipping DEM merge: {dem_p}")
+        else:
+            dem_cols = [c for c in [dem_id_col, "elevation", "slope_deg", "slope_pct", "row", "col"] if c in dem_schema]
+            dem = dem_set.to_table(columns=dem_cols).to_pandas()
+            if dem_id_col != "pixel_id":
+                dem = dem.rename(columns={dem_id_col: "pixel_id"})
+            dem["pixel_id"] = pd.to_numeric(dem["pixel_id"], errors="coerce")
+            dem = dem.dropna(subset=["pixel_id"]).copy()
+            dem["pixel_id"] = dem["pixel_id"].astype("int64")
+            dem = dem.drop_duplicates("pixel_id")
+            dem = dem.drop(columns=[c for c in ["row", "col"] if c in dem.columns])
+            if "slope_pct" in dem.columns:
+                if "slope_deg" not in dem.columns or dem["slope_deg"].max() <= 1.0:
+                    dem["slope_deg"] = dem["slope_pct"] * 100.0
+            if "elevation" in dem.columns:
+                e = dem["elevation"].astype("float64")
+                dem["elev_cat"] = np.select([(e <= 500), (e <= 1000)], [1, 2], default=3).astype("float32")
+            if "slope_deg" in dem.columns:
+                sp = dem["slope_deg"].astype("float64")
+                dem["slope_cat"] = np.select([(sp <= 5), (sp <= 15)], [1, 2], default=3).astype("float32")
+            agg = agg.merge(dem, on="pixel_id", how="left")
+            elev_oh = _one_hot_fixed(agg.get("elev_cat", np.nan), "elevcat", [1, 2, 3])
+            slope_oh = _one_hot_fixed(agg.get("slope_cat", np.nan), "slopecat", [1, 2, 3])
+            agg = pd.concat([agg, elev_oh, slope_oh], axis=1)
 
     # spatial/admin lookup (cached)
     admin_lookup = _build_or_load_pixel_admin_lookup(
