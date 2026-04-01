@@ -81,6 +81,13 @@ def _normalize_id(df: pd.DataFrame) -> str:
     raise KeyError("No pixel_id/grid_id column found in training data.")
 
 
+def _joined_left_id_col(df: pd.DataFrame) -> str:
+    for c in ("pixel_id", "pixel_id_left"):
+        if c in df.columns:
+            return c
+    raise KeyError("Joined dataframe missing pixel_id/pixel_id_left.")
+
+
 def _resolve_label(df: pd.DataFrame, label_col: str) -> str:
     if label_col in df.columns:
         return label_col
@@ -520,8 +527,10 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         how="left",
         predicate="within",
     )
+    join_id_col = _joined_left_id_col(gdf_join)
     subprov_df = (
-        gdf_join[["pixel_id", subprov_field]]
+        gdf_join[[join_id_col, subprov_field]]
+        .rename(columns={join_id_col: "pixel_id"})
         .rename(columns={subprov_field: "subprov_name"})
         .drop_duplicates("pixel_id")
     )
@@ -541,8 +550,10 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         how="left",
         predicate="within",
     )
+    dist_join_id_col = _joined_left_id_col(dist_join)
     district_df = (
-        dist_join[["pixel_id", district_field]]
+        dist_join[[dist_join_id_col, district_field]]
+        .rename(columns={dist_join_id_col: "pixel_id"})
         .rename(columns={district_field: "district_name"})
         .drop_duplicates("pixel_id")
     )
@@ -564,8 +575,10 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
                 how="left",
                 predicate="within",
             )
+            dist_join_ind3_id_col = _joined_left_id_col(dist_join_ind3)
             district_df_ind3 = (
-                dist_join_ind3[["pixel_id", district_field_ind3]]
+                dist_join_ind3[[dist_join_ind3_id_col, district_field_ind3]]
+                .rename(columns={dist_join_ind3_id_col: "pixel_id"})
                 .rename(columns={district_field_ind3: "district_name_3"})
                 .drop_duplicates("pixel_id")
             )
