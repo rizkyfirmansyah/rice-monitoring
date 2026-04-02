@@ -9,6 +9,11 @@ from typing import Any, Dict, List, Optional
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from .models.model_signature import (
+    build_training_signature,
+    compute_model_key,
+    keyed_model_path,
+)
 from .models import (
     RiceMapperPaths,
     merge_inference_shards_to_tifs,
@@ -39,6 +44,11 @@ class RiceMapperRunConfig:
     bali_base_dir: str = "/app/data"
     aoi: Optional[str] = None  # single AOI name for inference/training
     extra_env: Optional[Dict[str, str]] = None
+    # Pinned from prior rice_training job metadata / orchestrator resolution (Step 3).
+    pinned_xgb_model_path: Optional[str] = None
+    # Effective training params fingerprint (orchestrator builds from Step 1/2 + AOI).
+    training_signature: Optional[Dict[str, Any]] = None
+    model_key: Optional[str] = None  # if set, must match training_signature hash from orchestrator
 
 
 class RiceTrainingService:
@@ -61,21 +71,64 @@ class RiceTrainingService:
 
         label_col = config_store.get_str("TRAIN_LABEL_COL", "label")
         max_rows = config_store.get_int("TRAIN_MAX_ROWS", 0) or None
+        data_year = int(config_store.get_int("DATA_YEAR", 2024))
+
+        if cfg.training_signature is not None:
+            sig = dict(cfg.training_signature)
+        else:
+            sig = build_training_signature(
+                aoi_names=[aoi],
+                data_year=data_year,
+                rs_preprocessing_config=None,
+                label_col=label_col,
+                extra=None,
+            )
+        model_key = str(cfg.model_key).strip() if cfg.model_key else compute_model_key(sig)
+        keyed_path = keyed_model_path(paths.results_dir, paths.aoi_slug, model_key)
+        keyed_path.parent.mkdir(parents=True, exist_ok=True)
 
         s1_pixels = config_store.get_str("TRAIN_S1_PIXELS_PARQUET", "")
         ndvi = config_store.get_str("TRAIN_NDVI_PARQUET", "")
         lswi = config_store.get_str("TRAIN_LSWI_PARQUET", "")
         dem = config_store.get_str("TRAIN_DEM_PARQUET", "")
-        model_out = config_store.get_str("XGB_MODEL_PATH", "") or config_store.get_str("BALI_OUT_XGB_MODEL", "")
-        # If a model already exists, skip retraining and reuse it directly.
-        default_model = paths.results_dir / "models_v4" / f"xgb_rice_model_{paths.aoi_slug}.joblib"
+        model_out_env = config_store.get_str("XGB_MODEL_PATH", "") or config_store.get_str("BALI_OUT_XGB_MODEL", "")
+
+        default_unkeyed = paths.results_dir / "models_v4" / f"xgb_rice_model_{paths.aoi_slug}.joblib"
         legacy_model = paths.results_dir / "model" / "xgb_rice_model.joblib"
-        existing_candidates = [Path(model_out)] if model_out else [default_model, legacy_model]
-        existing_model = next((p for p in existing_candidates if p.exists()), None)
-        if existing_model is not None:
+
+        def _reuse_payload(path: Path) -> Dict[str, Any]:
+            return {
+                "model_path": str(path),
+                "model_key": model_key,
+                "training_signature": sig,
+                "skipped_training": True,
+            }
+
+        # 1) Explicit env model path (operator override)
+        if model_out_env and str(model_out_env).strip():
+            p = Path(str(model_out_env).strip())
+            if p.exists():
+                if self.logger:
+                    self.logger.info(f"[rice_mapper_lib] training: reuse env model path {p}")
+                return _reuse_payload(p)
+
+        # 2) Keyed artifact for this signature
+        if keyed_path.exists():
             if self.logger:
-                self.logger.info(f"[rice_mapper_lib] training: reuse existing model {existing_model}")
-            return {"model_path": str(existing_model), "skipped_training": True}
+                self.logger.info(f"[rice_mapper_lib] training: reuse keyed model {keyed_path}")
+            return _reuse_payload(keyed_path)
+
+        # 3) Legacy unkeyed AOI default (backward compatibility)
+        if default_unkeyed.exists():
+            if self.logger:
+                self.logger.info(f"[rice_mapper_lib] training: reuse unkeyed AOI model {default_unkeyed}")
+            return _reuse_payload(default_unkeyed)
+
+        # 4) Single global legacy file (last resort before training)
+        if legacy_model.exists():
+            if self.logger:
+                self.logger.info(f"[rice_mapper_lib] training: reuse legacy global model {legacy_model}")
+            return _reuse_payload(legacy_model)
 
         params_raw = config_store.get_str("TRAIN_XGB_PARAMS", "")
         xgb_params = None
@@ -129,13 +182,15 @@ class RiceTrainingService:
             lswi_parquet=lswi or None,
             dem_parquet=dem or None,
             label_col=label_col,
-            model_out=model_out or None,
+            model_out=str(keyed_path),
             max_rows=max_rows,
             xgb_params=xgb_params,
         )
         out = train_xgb_rice_model(cfg=train_cfg, logger=self.logger)
         if s1_build_info is not None:
             out["s1_training_build"] = s1_build_info
+        out["model_key"] = model_key
+        out["training_signature"] = sig
         return out
 
 
@@ -208,33 +263,52 @@ class RiceInferenceService:
 
         def _resolve_model_path_for_aoi(step_cfg: Dict[str, Any], p2: RiceMapperPaths, aoi2: str) -> str:
             """
-            Resolve model path with optional fallbacks:
-            1) explicit/env/default candidates
-            2) optional any-AOI fallback
-            3) optional auto-train on missing model
+            Resolve model path (keyed first when orchestrator supplies model_key):
+            1) step xgb_model_path
+            2) cfg.pinned_xgb_model_path (prior rice_training job / disk)
+            3) keyed models_v4/xgb_rice_model_{aoi}_{model_key}.joblib
+            4) env XGB_MODEL_PATH / BALI_OUT_XGB_MODEL
+            5) unkeyed models_v4/xgb_rice_model_{aoi}.joblib
+            6) optional any-AOI glob (prefers filename ending with _{model_key}.joblib if set)
+            7) auto_train_if_missing (uses cfg.training_signature / cfg.model_key)
+            8) legacy results/model/xgb_rice_model.joblib (last resort)
             """
-            raw_candidates = [
-                step_cfg.get("xgb_model_path"),
+            tried: List[str] = []
+
+            def _hit(p: Path) -> Optional[str]:
+                tried.append(str(p))
+                return str(p) if p.exists() else None
+
+            sp = step_cfg.get("xgb_model_path")
+            if sp and str(sp).strip():
+                r = _hit(Path(str(sp).strip()))
+                if r:
+                    return r
+
+            pin = cfg.pinned_xgb_model_path
+            if pin and str(pin).strip():
+                r = _hit(Path(str(pin).strip()))
+                if r:
+                    return r
+
+            mk = str(cfg.model_key).strip() if cfg.model_key else ""
+            if mk:
+                r = _hit(keyed_model_path(p2.results_dir, p2.aoi_slug, mk))
+                if r:
+                    return r
+
+            for ev in (
                 config_store.get_str("XGB_MODEL_PATH", ""),
                 config_store.get_str("BALI_OUT_XGB_MODEL", ""),
-                str(p2.results_dir / "models_v4" / f"xgb_rice_model_{p2.aoi_slug}.joblib"),
-                str(p2.results_dir / "model" / "xgb_rice_model.joblib"),  # legacy fallback
-            ]
-            candidates: List[Path] = []
-            seen = set()
-            for c in raw_candidates:
-                if not c or not str(c).strip():
-                    continue
-                p = Path(str(c))
-                k = str(p)
-                if k in seen:
-                    continue
-                seen.add(k)
-                candidates.append(p)
+            ):
+                if ev and str(ev).strip():
+                    r = _hit(Path(str(ev).strip()))
+                    if r:
+                        return r
 
-            for p in candidates:
-                if p.exists():
-                    return str(p)
+            r = _hit(p2.results_dir / "models_v4" / f"xgb_rice_model_{p2.aoi_slug}.joblib")
+            if r:
+                return r
 
             allow_any_aoi = bool(
                 step_cfg.get(
@@ -245,14 +319,23 @@ class RiceInferenceService:
             if allow_any_aoi:
                 model_dir = p2.results_dir / "models_v4"
                 if model_dir.exists():
-                    any_models = sorted(model_dir.glob("xgb_rice_model_*.joblib"), key=lambda x: x.stat().st_mtime, reverse=True)
-                    if any_models:
+                    globs = sorted(model_dir.glob("xgb_rice_model_*.joblib"), key=lambda x: x.stat().st_mtime, reverse=True)
+                    if mk:
+                        suff = f"_{mk}.joblib"
+                        pref = [p for p in globs if p.name.endswith(suff)]
+                        if pref:
+                            if self.logger:
+                                self.logger.warning(
+                                    f"[rice_mapper_lib] inference: using any-AOI keyed fallback {pref[0].name}"
+                                )
+                            return str(pref[0])
+                    if globs:
                         if self.logger:
                             self.logger.warning(
                                 f"[rice_mapper_lib] inference: AOI model missing for {p2.aoi_slug}; "
-                                f"using fallback model {any_models[0].name}"
+                                f"using fallback model {globs[0].name}"
                             )
-                        return str(any_models[0])
+                        return str(globs[0])
 
             auto_train = bool(
                 step_cfg.get(
@@ -272,16 +355,27 @@ class RiceInferenceService:
                         bali_base_dir=base,
                         aoi=aoi2,
                         extra_env=cfg.extra_env,
+                        training_signature=cfg.training_signature,
+                        model_key=str(cfg.model_key).strip() if cfg.model_key else None,
                     )
                 )
                 trained_model = Path(str(tout.get("model_path", "")).strip()) if tout else None
                 if trained_model and trained_model.exists():
                     return str(trained_model)
 
-            checked = ", ".join(str(p) for p in candidates)
+            r = _hit(p2.results_dir / "model" / "xgb_rice_model.joblib")
+            if r:
+                if self.logger:
+                    self.logger.warning(
+                        "[rice_mapper_lib] inference: using legacy global model "
+                        "results/model/xgb_rice_model.joblib (last resort)."
+                    )
+                return r
+
+            checked = ", ".join(tried[:24]) + ("..." if len(tried) > 24 else "")
             raise FileNotFoundError(
-                f"XGBoost model not found for AOI '{p2.aoi_slug}'. Checked: {checked}. "
-                "Provide xgb_model_path, set XGB_MODEL_PATH/BALI_OUT_XGB_MODEL, "
+                f"XGBoost model not found for AOI '{p2.aoi_slug}'. Tried (sample): {checked}. "
+                "Provide xgb_model_path, run rice_training for this signature, set env model path, "
                 "or enable auto_train_if_missing/allow_any_aoi_model_fallback."
             )
 

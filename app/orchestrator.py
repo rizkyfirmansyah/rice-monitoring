@@ -271,10 +271,23 @@ class PipelineOrchestrator:
     def _resolve_related_job(self, *, current_job: Job, explicit_job_id: Any, job_type: str) -> Optional[Job]:
         """
         Resolve an upstream job by explicit ID first, then by current pipeline relation.
+
+        explicit_job_id may be a Job.id *or* a PipelineExecution.id (UI often sends pipeline_* ids);
+        in the latter case we pick the latest job of job_type in that pipeline.
         """
+        jt = str(job_type)
         try:
             if explicit_job_id is not None:
-                src = self.db_session.query(Job).filter(Job.id == int(explicit_job_id)).first()
+                iid = int(explicit_job_id)
+                src = self.db_session.query(Job).filter(Job.id == iid, Job.job_type == jt).first()
+                if src:
+                    return src
+                src = (
+                    self.db_session.query(Job)
+                    .filter(Job.pipeline_id == iid, Job.job_type == jt)
+                    .order_by(Job.completed_at.desc(), Job.id.desc())
+                    .first()
+                )
                 if src:
                     return src
         except Exception:
@@ -285,13 +298,135 @@ class PipelineOrchestrator:
                     self.db_session.query(Job)
                     .filter(
                         Job.pipeline_id == int(current_job.pipeline_id),
-                        Job.job_type == str(job_type),
+                        Job.job_type == jt,
                     )
                     .order_by(Job.completed_at.desc(), Job.id.desc())
                     .first()
                 )
         except Exception:
             pass
+        return None
+
+    @staticmethod
+    def _normalize_rice_job_pin_aliases(config: Dict[str, Any]) -> None:
+        """
+        Accept step2_job_id | rs_preprocessing_job_id | STEP2_JOB_ID and
+        training_job_id | rice_training_job_id; mirror keys for APIs/clients.
+        """
+        if not isinstance(config, dict):
+            return
+        s2 = config.get("step2_job_id")
+        if s2 is None:
+            s2 = config.get("rs_preprocessing_job_id")
+        if s2 is None:
+            s2 = config.get("STEP2_JOB_ID")
+        if s2 is not None:
+            config["step2_job_id"] = s2
+            config.setdefault("rs_preprocessing_job_id", s2)
+            config.setdefault("STEP2_JOB_ID", s2)
+        tid = config.get("training_job_id")
+        if tid is None:
+            tid = config.get("rice_training_job_id")
+        if tid is not None:
+            config["training_job_id"] = tid
+            config.setdefault("rice_training_job_id", tid)
+
+    @staticmethod
+    def _primary_aoi_for_rice_step(config: Dict[str, Any], steps: Any, fallback: str = "Tabanan") -> str:
+        a = config.get("aoi")
+        if a:
+            if isinstance(a, list) and a:
+                s0 = str(a[0]).strip()
+                return s0 or fallback
+            s = str(a).strip()
+            if s:
+                return s.split(",")[0].strip() or fallback
+        if isinstance(steps, list):
+            for st in steps:
+                if not isinstance(st, dict):
+                    continue
+                sc = st.get("config")
+                if not isinstance(sc, dict):
+                    continue
+                ax = sc.get("aoi")
+                if ax:
+                    if isinstance(ax, list) and ax:
+                        return str(ax[0]).strip() or fallback
+                    return str(ax).split(",")[0].strip() or fallback
+        return fallback
+
+    def _rs_preprocessing_config_subset(self, step2_job: Optional[Job]) -> Dict[str, Any]:
+        if not step2_job:
+            return {}
+        merged: Dict[str, Any] = {}
+        if isinstance(step2_job.config, dict):
+            merged.update(step2_job.config)
+        md = step2_job.job_metadata if isinstance(step2_job.job_metadata, dict) else {}
+        rc = md.get("resolved_config")
+        if isinstance(rc, dict):
+            merged = {**merged, **rc}
+        keys = (
+            "year",
+            "years",
+            "months",
+            "YEARS",
+            "MONTHS",
+            "sensor",
+            "index",
+            "collections",
+            "option",
+            "bounds",
+            "time_bounds",
+            "workdir",
+            "path",
+        )
+        return {k: merged[k] for k in keys if k in merged and merged[k] is not None}
+
+    def _resolve_pinned_model_for_inference(
+        self,
+        *,
+        job: Job,
+        config: Dict[str, Any],
+        model_key: str,
+        keyed_path_str: str,
+    ) -> Optional[str]:
+        for k in ("xgb_model_path", "pinned_xgb_model_path"):
+            v = config.get(k)
+            if v and str(v).strip() and Path(str(v).strip()).exists():
+                return str(v).strip()
+        tid = config.get("training_job_id") or config.get("rice_training_job_id")
+        if tid is not None:
+            try:
+                tj = self.db_session.query(Job).filter(Job.id == int(tid)).first()
+            except Exception:
+                tj = None
+            if tj and tj.status == JobStatus.COMPLETED:
+                md = tj.job_metadata if isinstance(tj.job_metadata, dict) else {}
+                mp = md.get("model_path")
+                tmk = md.get("model_key")
+                if mp and Path(str(mp)).exists():
+                    if tmk is None or str(tmk) == str(model_key):
+                        return str(mp)
+        pid = job.pipeline_id
+        if pid is not None:
+            rows = (
+                self.db_session.query(Job)
+                .filter(
+                    Job.pipeline_id == int(pid),
+                    Job.job_type == "rice_training",
+                    Job.status == JobStatus.COMPLETED,
+                )
+                .order_by(Job.id.desc())
+                .all()
+            )
+            for rj in rows:
+                md = rj.job_metadata if isinstance(rj.job_metadata, dict) else {}
+                if str(md.get("model_key") or "") == str(model_key):
+                    mp = md.get("model_path")
+                    if mp and Path(str(mp)).exists():
+                        return str(mp)
+        if keyed_path_str and Path(keyed_path_str).exists():
+            return keyed_path_str
         return None
 
     @staticmethod
@@ -997,6 +1132,9 @@ class PipelineOrchestrator:
         self._refresh_env()
         job.status = JobStatus.RUNNING
         job.started_at = datetime.utcnow()
+        config = self._resolve_step_config(job=job, step_type="rice_training", config=config or {})
+        self._normalize_rice_job_pin_aliases(config)
+        job.config = dict(config)
         self.db_session.commit()
         
         std_logger = None
@@ -1018,25 +1156,91 @@ class PipelineOrchestrator:
             std_logger.info(f"Starting rice training job {job.id}")
             
             from app.services.rice_mapper_lib import RiceTrainingService, RiceMapperRunConfig
+            from app.services.rice_mapper_lib.models.model_signature import (
+                build_training_signature,
+                compute_model_key,
+                keyed_model_path,
+            )
+            from app.services.rice_mapper_lib.models.paths import RiceMapperPaths
 
             aoi = config.get("aoi", "Tabanan")
             if isinstance(aoi, list):
-                aoi = ",".join(aoi) if aoi else "Tabanan"
+                aoi = str(aoi[0]).strip() if aoi else "Tabanan"
+            elif isinstance(aoi, str) and "," in aoi:
+                aoi = aoi.split(",")[0].strip() or "Tabanan"
             elif not aoi:
                 aoi = "Tabanan"
+
+            step2_job = self._resolve_related_job(
+                current_job=job,
+                explicit_job_id=config.get("step2_job_id")
+                or config.get("rs_preprocessing_job_id")
+                or config.get("STEP2_JOB_ID"),
+                job_type="rs_preprocessing",
+            )
+            rs_sub = self._rs_preprocessing_config_subset(step2_job)
+            dy = config.get("data_year")
+            if dy is None:
+                data_year = int(config_store.get_int("DATA_YEAR", 2024))
+            else:
+                data_year = int(dy)
+            label_col = str(config.get("label_col") or config_store.get_str("TRAIN_LABEL_COL", "label"))
+            extra = config.get("training_signature_extra")
+            if not isinstance(extra, dict):
+                extra = {}
+            sig = build_training_signature(
+                aoi_names=[str(aoi).strip()],
+                data_year=int(data_year),
+                rs_preprocessing_config=rs_sub or None,
+                label_col=label_col,
+                extra=extra if extra else None,
+            )
+            model_key = compute_model_key(sig)
+            _paths = RiceMapperPaths(base_dir=str(Path(settings.BALI_BASE_DIR)), aoi_names=[aoi])
+            keyed_str = str(keyed_model_path(_paths.results_dir, _paths.aoi_slug, model_key))
+            if std_logger:
+                std_logger.info(
+                    f"[rice_mapper] training model_key={model_key} keyed_path={keyed_str} "
+                    f"(step2_job={getattr(step2_job, 'id', None)})"
+                )
 
             svc = RiceTrainingService(logger=std_logger)
             run_cfg = RiceMapperRunConfig(
                 bali_base_dir=str(Path(settings.BALI_BASE_DIR)),
                 aoi=str(aoi),
                 extra_env={k: str(v) for k, v in (env_vars or {}).items()},
+                training_signature=sig,
+                model_key=model_key,
             )
             out = svc.run(cfg=run_cfg)
 
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
-            job.job_metadata = {"aoi": aoi, "outputs": out}
+            job.job_metadata = self._with_resolution_metadata(
+                {
+                    "aoi": aoi,
+                    "model_path": out.get("model_path"),
+                    "model_key": out.get("model_key", model_key),
+                    "training_signature": out.get("training_signature", sig),
+                    "keyed_model_path": keyed_str,
+                    "outputs": out,
+                },
+                config,
+            )
             std_logger.info(f"Completed rice training job {job.id}")
+            mp = out.get("model_path")
+            if mp:
+                try:
+                    self._record_artifacts(
+                        pipeline_id=job.pipeline_id,
+                        job_id=int(job.id),
+                        step_type="rice_training",
+                        paths=[str(mp)],
+                        artifact_type="file",
+                        extra={"model_key": out.get("model_key", model_key)},
+                    )
+                except Exception:
+                    pass
             
         except Exception as e:
             job.status = JobStatus.FAILED
@@ -1055,6 +1259,7 @@ class PipelineOrchestrator:
         job.status = JobStatus.RUNNING
         job.started_at = datetime.utcnow()
         config = self._resolve_step_config(job=job, step_type="rice_inference", config=config or {})
+        self._normalize_rice_job_pin_aliases(config)
         job.config = dict(config)
         self.db_session.commit()
         
@@ -1115,6 +1320,51 @@ class PipelineOrchestrator:
             if pinned_year is not None and "DATA_YEAR" not in os.environ:
                 os.environ["DATA_YEAR"] = str(int(pinned_year))
 
+            from app.services.rice_mapper_lib.models.model_signature import (
+                build_training_signature,
+                compute_model_key,
+                keyed_model_path,
+            )
+            from app.services.rice_mapper_lib.models.paths import RiceMapperPaths
+
+            primary_aoi = self._primary_aoi_for_rice_step(config, steps)
+            step2_job_inf = self._resolve_related_job(
+                current_job=job,
+                explicit_job_id=config.get("step2_job_id")
+                or config.get("rs_preprocessing_job_id")
+                or config.get("STEP2_JOB_ID"),
+                job_type="rs_preprocessing",
+            )
+            data_year_sig = int(pinned_year) if pinned_year is not None else int(
+                config.get("data_year") or config_store.get_int("DATA_YEAR", 2024)
+            )
+            label_col_inf = str(config.get("label_col") or config_store.get_str("TRAIN_LABEL_COL", "label"))
+            extra_inf = config.get("training_signature_extra")
+            if not isinstance(extra_inf, dict):
+                extra_inf = {}
+            rs_sub_inf = self._rs_preprocessing_config_subset(step2_job_inf)
+            sig_inf = build_training_signature(
+                aoi_names=[primary_aoi],
+                data_year=int(data_year_sig),
+                rs_preprocessing_config=rs_sub_inf or None,
+                label_col=label_col_inf,
+                extra=extra_inf if extra_inf else None,
+            )
+            model_key_inf = compute_model_key(sig_inf)
+            _paths_inf = RiceMapperPaths(base_dir=str(Path(settings.BALI_BASE_DIR)), aoi_names=[primary_aoi])
+            keyed_path_str_inf = str(keyed_model_path(_paths_inf.results_dir, _paths_inf.aoi_slug, model_key_inf))
+            pinned_model = self._resolve_pinned_model_for_inference(
+                job=job,
+                config=config,
+                model_key=model_key_inf,
+                keyed_path_str=keyed_path_str_inf,
+            )
+            if std_logger:
+                std_logger.info(
+                    f"Step 3 model_key={model_key_inf} keyed_path={keyed_path_str_inf} "
+                    f"pinned_model={pinned_model} step2_job={getattr(step2_job_inf, 'id', None)}"
+                )
+
             if isinstance(steps, list) and steps:
                 for step in steps:
                     if not isinstance(step, dict):
@@ -1134,12 +1384,17 @@ class PipelineOrchestrator:
                     if stype in ("run_inference_slice", "inference", "run_inference_array"):
                         if pinned_year is not None and scfg.get("data_year") is None:
                             scfg["data_year"] = int(pinned_year)
+                        if pinned_model and not scfg.get("xgb_model_path"):
+                            scfg["xgb_model_path"] = pinned_model
 
             svc = RiceInferenceService(logger=std_logger)
             run_cfg = RiceMapperRunConfig(
                 bali_base_dir=str(Path(settings.BALI_BASE_DIR)),
-                aoi=None,
+                aoi=primary_aoi,
                 extra_env={k: str(v) for k, v in (env_vars or {}).items()},
+                pinned_xgb_model_path=pinned_model,
+                training_signature=sig_inf,
+                model_key=model_key_inf,
             )
             out = svc.run(cfg=run_cfg, steps=list(steps) if isinstance(steps, list) else [])
 
@@ -1152,6 +1407,11 @@ class PipelineOrchestrator:
                     "step1_job_id": int(step1_job.id) if step1_job else None,
                     "pinned_s1_input_dir": pinned_s1_input_dir,
                     "pinned_year": int(pinned_year) if pinned_year is not None else None,
+                    "primary_aoi": primary_aoi,
+                    "model_key": model_key_inf,
+                    "training_signature": sig_inf,
+                    "pinned_xgb_model_path": pinned_model,
+                    "keyed_model_path": keyed_path_str_inf,
                 },
                 config,
             )
@@ -2033,7 +2293,7 @@ class PipelineOrchestrator:
                     if step1_jid and not step_config.get("step1_job_id"):
                         step_config["step1_job_id"] = step1_jid
 
-                if step_type == "rice_inference":
+                if step_type == "rice_training":
                     step1_result = (
                         results.get("sentinel_download") or results.get("sentinel_process") or {}
                     )
@@ -2044,6 +2304,29 @@ class PipelineOrchestrator:
                         step_config["step1_job_id"] = step1_jid
                     if step2_jid and not step_config.get("step2_job_id"):
                         step_config["step2_job_id"] = step2_jid
+                        step_config.setdefault("rs_preprocessing_job_id", step2_jid)
+                        step_config.setdefault("STEP2_JOB_ID", step2_jid)
+                    self._normalize_rice_job_pin_aliases(step_config)
+
+                if step_type == "rice_inference":
+                    step1_result = (
+                        results.get("sentinel_download") or results.get("sentinel_process") or {}
+                    )
+                    step2_result = results.get("rs_preprocessing") or {}
+                    step_train_result = results.get("rice_training") or {}
+                    step1_jid = step1_result.get("job_id")
+                    step2_jid = step2_result.get("job_id")
+                    train_jid = step_train_result.get("job_id")
+                    if step1_jid and not step_config.get("step1_job_id"):
+                        step_config["step1_job_id"] = step1_jid
+                    if step2_jid and not step_config.get("step2_job_id"):
+                        step_config["step2_job_id"] = step2_jid
+                        step_config.setdefault("rs_preprocessing_job_id", step2_jid)
+                        step_config.setdefault("STEP2_JOB_ID", step2_jid)
+                    if train_jid and not step_config.get("training_job_id") and not step_config.get("rice_training_job_id"):
+                        step_config["training_job_id"] = train_jid
+                        step_config.setdefault("rice_training_job_id", train_jid)
+                    self._normalize_rice_job_pin_aliases(step_config)
 
                 if step_type == "geoserver_publish":
                     step1_result = (
@@ -2060,6 +2343,7 @@ class PipelineOrchestrator:
                         step_config["step2_job_id"] = step2_jid
                     if step3_jid and not step_config.get("step3_job_id"):
                         step_config["step3_job_id"] = step3_jid
+                    self._normalize_rice_job_pin_aliases(step_config)
 
                 if step_type in ("sentinel_download", "sentinel_process", "rs_preprocessing", "rice_training", "rice_inference", "geoserver_publish"):
                     # Primary path: enqueue to dedicated RQ queue and wait for terminal status.
