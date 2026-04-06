@@ -50,16 +50,35 @@ def _load_s1_training_parquet(path: Path, row_limit: Optional[int], log: Any) ->
     """
     if not path.exists():
         raise FileNotFoundError(f"Parquet input not found: {path}")
+    if log:
+        log.info(
+            f"[rice_mapper_lib] train_xgb: opening S1 parquet dataset path={path} "
+            f"row_cap={row_limit or 'unlimited'}"
+        )
     if not row_limit or row_limit <= 0:
-        return _load_parquet(path)
+        df = _load_parquet(path)
+        if log:
+            log.info(f"[rice_mapper_lib] train_xgb: loaded full S1 rows={len(df)} from {path}")
+        return df
     try:
         dset = ds.dataset(str(path), format="parquet")
+        if log:
+            names = list(dset.schema.names or [])
+            log.info(
+                f"[rice_mapper_lib] train_xgb: S1 dataset schema fields={len(names)} "
+                f"sample={names[:10]}"
+            )
         batches: List[pa.RecordBatch] = []
         n = 0
         scanner = dset.scanner(batch_size=65536)
-        for batch in scanner.to_batches():
+        for i, batch in enumerate(scanner.to_batches(), start=1):
             batches.append(batch)
             n += batch.num_rows
+            if log and (i % 10 == 0):
+                log.info(
+                    f"[rice_mapper_lib] train_xgb: S1 scan progress "
+                    f"batches={i} rows={n}/{row_limit}"
+                )
             if n >= row_limit:
                 break
         if not batches:
@@ -398,7 +417,8 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     # =====================================================
     # LOAD & PREPARE SENTINEL-1
     # =====================================================
-    load_cap = config_store.get_int("TRAIN_S1_LOAD_ROW_CAP", 0) or None
+    default_load_cap = config_store.get_int("TRAIN_MAX_ROWS", 300000) or 300000
+    load_cap = config_store.get_int("TRAIN_S1_LOAD_ROW_CAP", int(default_load_cap)) or None
     log.info(
         f"[rice_mapper_lib] train_xgb: loading S1 from {s1_path} "
         f"(TRAIN_S1_LOAD_ROW_CAP={load_cap or 'unlimited'})"
