@@ -11,6 +11,7 @@ import geopandas as gpd
 import joblib
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pyarrow.dataset as ds
 import rasterio
 import rasterio.mask as rio_mask
@@ -40,6 +41,45 @@ def _load_parquet(path: Path) -> pd.DataFrame:
     except Exception:
         dset = ds.dataset(str(path), format="parquet")
         return dset.to_table().to_pandas()
+
+
+def _load_s1_training_parquet(path: Path, row_limit: Optional[int], log: Any) -> pd.DataFrame:
+    """
+    Load S1 pixel parquet or hive dataset. When row_limit is set, scan only enough
+    row groups to reach the cap so huge inference datasets do not OOM the worker.
+    """
+    if not path.exists():
+        raise FileNotFoundError(f"Parquet input not found: {path}")
+    if not row_limit or row_limit <= 0:
+        return _load_parquet(path)
+    try:
+        dset = ds.dataset(str(path), format="parquet")
+        batches: List[pa.RecordBatch] = []
+        n = 0
+        scanner = dset.scanner(batch_size=65536)
+        for batch in scanner.to_batches():
+            batches.append(batch)
+            n += batch.num_rows
+            if n >= row_limit:
+                break
+        if not batches:
+            return pd.DataFrame()
+        tab = pa.Table.from_batches(batches)
+        if tab.num_rows > row_limit:
+            tab = tab.slice(0, row_limit)
+        if log:
+            log.info(
+                f"[rice_mapper_lib] train_xgb: S1 scan row_cap={row_limit} -> rows={tab.num_rows} from {path}"
+            )
+        return tab.to_pandas()
+    except Exception as e:
+        if log:
+            log.warning(
+                f"[rice_mapper_lib] train_xgb: row-capped S1 load failed ({e}); "
+                "trying full read then head() (may use large memory)."
+            )
+        df = _load_parquet(path)
+        return df.iloc[: min(row_limit, len(df))].copy()
 
 
 def _dataset_schema_names(path: Path) -> List[str]:
@@ -358,7 +398,12 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     # =====================================================
     # LOAD & PREPARE SENTINEL-1
     # =====================================================
-    df_raw = _load_parquet(s1_path)
+    load_cap = config_store.get_int("TRAIN_S1_LOAD_ROW_CAP", 0) or None
+    log.info(
+        f"[rice_mapper_lib] train_xgb: loading S1 from {s1_path} "
+        f"(TRAIN_S1_LOAD_ROW_CAP={load_cap or 'unlimited'})"
+    )
+    df_raw = _load_s1_training_parquet(s1_path, load_cap, log)
     try:
         _normalize_id(df_raw)
     except KeyError as e:
@@ -374,6 +419,10 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     if {"VV", "VH"}.issubset(df_raw.columns):
         df_raw["VVVH_linear"] = 10.0 ** ((df_raw["VV"] - df_raw["VH"]) / 10.0)
     num_cols = [c for c in ["VV", "VH", "VVVH_linear"] if c in df_raw.columns]
+    log.info(
+        f"[rice_mapper_lib] train_xgb: S1 after filter rows={len(df_raw)} "
+        f"unique_pixels={int(df_raw['pixel_id'].nunique())}"
+    )
 
     # =====================================================
     # STEP 1/2/3: 12D median, interpolation, SG smoothing
@@ -420,6 +469,7 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
                 b[c.replace("_12d", "_sg")] = _sg_smooth_series(b.set_index("date")[c]).values
         smooth_frames.append(b)
     df_sg = pd.concat(smooth_frames, ignore_index=True) if smooth_frames else df_12d_interp.copy()
+    log.info(f"[rice_mapper_lib] train_xgb: after 12d resample + SG smoothing rows={len(df_sg)}")
 
     # =====================================================
     # DEM merge + topo categories
@@ -620,6 +670,7 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     topo_cols = [c for c in ["pixel_id", "subprov_name", "district_name", "district_name_3"] if c in topo.columns]
     topo = pd.concat([topo[topo_cols], elev_dum, slope_dum, subprov_dum], axis=1)
     agg = agg.merge(topo, on="pixel_id", how="left")
+    log.info(f"[rice_mapper_lib] train_xgb: feature table rows={len(agg)} (with topo/one-hot)")
 
     # =====================================================
     # LABEL + TRAIN/TEST SPLIT
@@ -775,6 +826,10 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     if cfg.xgb_params:
         params.update(cfg.xgb_params)
 
+    log.info(
+        f"[rice_mapper_lib] train_xgb: fitting XGBoost train_rows={len(train_df)} "
+        f"test_rows={len(test_df)} features={len(feature_cols)}"
+    )
     model = XGBClassifier(**params)
     model.fit(X_train.astype("float32"), y_train, sample_weight=sample_weight)
 

@@ -7,7 +7,7 @@ import os
 from zoneinfo import ZoneInfo
 from sqlalchemy.orm import Session
 
-from app.database import LogEntry, LogLevel
+from app.database import LogEntry, LogLevel, SessionLocal
 
 
 def _db_log_timezone() -> ZoneInfo:
@@ -37,18 +37,34 @@ def _epoch_to_local_naive(epoch_seconds: float) -> datetime:
 
 
 class PostgreSQLHandler(logging.Handler):
-    """Custom logging handler that writes to PostgreSQL"""
-    
+    """
+    Writes log lines to PostgreSQL.
+
+    Uses a fresh DB session per emit when SessionLocal is available so long-running
+    jobs (e.g. rice_mapper training) do not hold a single connection open across
+    minutes of CPU work — avoiding idle timeouts and \"connection lost\" noise.
+    """
+
     def __init__(self, db_session: Session, module_name: str = "unknown", job_id: Optional[int] = None):
         super().__init__()
         self.db_session = db_session
         self.module_name = module_name
         self.job_id = job_id
-        
+
     def emit(self, record: logging.LogRecord):
         """Emit a log record to PostgreSQL"""
+        session: Optional[Session] = None
+        own_session = False
         try:
-            # Map Python logging levels to our LogLevel enum
+            if SessionLocal is not None:
+                session = SessionLocal()
+                own_session = True
+            else:
+                session = self.db_session
+            if session is None:
+                print("Failed to write log to PostgreSQL: no database session")
+                return
+
             level_map = {
                 logging.DEBUG: LogLevel.DEBUG,
                 logging.INFO: LogLevel.INFO,
@@ -56,7 +72,7 @@ class PostgreSQLHandler(logging.Handler):
                 logging.ERROR: LogLevel.ERROR,
                 logging.CRITICAL: LogLevel.CRITICAL,
             }
-            
+
             log_entry = LogEntry(
                 job_id=self.job_id,
                 timestamp=_epoch_to_local_naive(record.created),
@@ -64,8 +80,9 @@ class PostgreSQLHandler(logging.Handler):
                 module=self.module_name,
                 logger_name=record.name,
                 message=record.getMessage(),
-            # record.exc_info is a (type, value, traceback) tuple; format_exception expects them unpacked
-            exception=''.join(traceback.format_exception(*record.exc_info)) if record.exc_info else None,
+                exception="".join(traceback.format_exception(*record.exc_info))
+                if record.exc_info
+                else None,
                 extra_data={
                     "filename": record.filename,
                     "lineno": record.lineno,
@@ -73,19 +90,24 @@ class PostgreSQLHandler(logging.Handler):
                     "pathname": record.pathname,
                     "process": record.process,
                     "thread": record.thread,
-                }
+                },
             )
-            self.db_session.add(log_entry)
-            self.db_session.commit()
+            session.add(log_entry)
+            session.commit()
         except Exception as e:
-            # Rollback on error and fallback to console
             try:
-                self.db_session.rollback()
+                if session is not None:
+                    session.rollback()
             except Exception:
                 pass
-            # Fallback to console logging
             print(f"Failed to write log to PostgreSQL: {e}")
             self.handleError(record)
+        finally:
+            if own_session and session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    pass
 
 
 def setup_logging(
