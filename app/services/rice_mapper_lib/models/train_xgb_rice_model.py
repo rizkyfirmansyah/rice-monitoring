@@ -43,10 +43,18 @@ def _load_parquet(path: Path) -> pd.DataFrame:
         return dset.to_table().to_pandas()
 
 
-def _load_s1_training_parquet(path: Path, row_limit: Optional[int], log: Any) -> pd.DataFrame:
+def _load_s1_training_parquet(
+    path: Path,
+    row_limit: Optional[int],
+    log: Any,
+    *,
+    keep_only_direction: Optional[str] = None,
+) -> pd.DataFrame:
     """
     Load S1 pixel parquet or hive dataset. When row_limit is set, scan only enough
-    row groups to reach the cap so huge inference datasets do not OOM the worker.
+    rows to reach the cap so huge datasets do not OOM the worker.
+    If keep_only_direction is provided, row limiting is applied *after* that filter
+    so the sample is not accidentally all ascending rows.
     """
     if not path.exists():
         raise FileNotFoundError(f"Parquet input not found: {path}")
@@ -57,6 +65,9 @@ def _load_s1_training_parquet(path: Path, row_limit: Optional[int], log: Any) ->
         )
     if not row_limit or row_limit <= 0:
         df = _load_parquet(path)
+        if keep_only_direction and "direction" in df.columns:
+            want = str(keep_only_direction).strip().lower()
+            df = df[df["direction"].astype(str).str.strip().str.lower().eq(want)].copy()
         if log:
             log.info(f"[rice_mapper_lib] train_xgb: loaded full S1 rows={len(df)} from {path}")
         return df
@@ -68,12 +79,18 @@ def _load_s1_training_parquet(path: Path, row_limit: Optional[int], log: Any) ->
                 f"[rice_mapper_lib] train_xgb: S1 dataset schema fields={len(names)} "
                 f"sample={names[:10]}"
             )
-        batches: List[pa.RecordBatch] = []
+        frames: List[pd.DataFrame] = []
         n = 0
         scanner = dset.scanner(batch_size=65536)
         for i, batch in enumerate(scanner.to_batches(), start=1):
-            batches.append(batch)
-            n += batch.num_rows
+            dfb = batch.to_pandas()
+            if keep_only_direction and "direction" in dfb.columns:
+                want = str(keep_only_direction).strip().lower()
+                dfb = dfb[dfb["direction"].astype(str).str.strip().str.lower().eq(want)]
+            if dfb.empty:
+                continue
+            frames.append(dfb)
+            n += len(dfb)
             if log and (i % 10 == 0):
                 log.info(
                     f"[rice_mapper_lib] train_xgb: S1 scan progress "
@@ -81,16 +98,16 @@ def _load_s1_training_parquet(path: Path, row_limit: Optional[int], log: Any) ->
                 )
             if n >= row_limit:
                 break
-        if not batches:
+        if not frames:
             return pd.DataFrame()
-        tab = pa.Table.from_batches(batches)
-        if tab.num_rows > row_limit:
-            tab = tab.slice(0, row_limit)
+        df = pd.concat(frames, ignore_index=True)
+        if len(df) > row_limit:
+            df = df.iloc[:row_limit].copy()
         if log:
             log.info(
-                f"[rice_mapper_lib] train_xgb: S1 scan row_cap={row_limit} -> rows={tab.num_rows} from {path}"
+                f"[rice_mapper_lib] train_xgb: S1 scan row_cap={row_limit} -> rows={len(df)} from {path}"
             )
-        return tab.to_pandas()
+        return df
     except Exception as e:
         if log:
             log.warning(
@@ -423,7 +440,12 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         f"[rice_mapper_lib] train_xgb: loading S1 from {s1_path} "
         f"(TRAIN_S1_LOAD_ROW_CAP={load_cap or 'unlimited'})"
     )
-    df_raw = _load_s1_training_parquet(s1_path, load_cap, log)
+    df_raw = _load_s1_training_parquet(
+        s1_path,
+        load_cap,
+        log,
+        keep_only_direction="descending",
+    )
     try:
         _normalize_id(df_raw)
     except KeyError as e:
@@ -433,6 +455,11 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         ) from e
     if "direction" in df_raw.columns:
         df_raw = df_raw[df_raw["direction"].astype(str).str.lower().eq("descending")].copy()
+    if df_raw.empty:
+        raise RuntimeError(
+            f"S1 training dataset is empty after direction filter (path={s1_path}). "
+            "Increase TRAIN_S1_LOAD_ROW_CAP or verify descending-direction records exist."
+        )
     if "date" not in df_raw.columns:
         raise KeyError(f"S1 parquet missing required 'date' column: {s1_path}")
     df_raw["date"] = _to_datetime_mixed(df_raw["date"], utc=True).dt.tz_convert(None)
