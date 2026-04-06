@@ -157,6 +157,13 @@ class RiceTrainingService:
                 return False
             return False
 
+        def _parquet_has_any_label_col(p: Path) -> bool:
+            # Training requires one of these columns to derive y.
+            for c in ("label", "class", "rice", "is_rice", "target", "y"):
+                if _parquet_has_col(p, c):
+                    return True
+            return False
+
         infer_s1_ds = paths.results_dir / f"s1_pixels_{paths.aoi_slug}_ds"
         legacy_s1_parquet = paths.data_dir / "s1_pixels_by_gridid.parquet"
 
@@ -193,6 +200,15 @@ class RiceTrainingService:
         if s1_pixels_path.exists():
             if not _parquet_has_col(s1_pixels_path, "pixel_id"):
                 s1_needs_rebuild = True
+            # Inference dataset (run_pairs output) is typically unlabeled. If chosen as training
+            # source, force a labeled rebuild from AOI label rasters + VV/VH stacks.
+            if not _parquet_has_any_label_col(s1_pixels_path):
+                s1_needs_rebuild = True
+                if self.logger:
+                    self.logger.info(
+                        f"[rice_mapper_lib] training: S1 input {s1_pixels_path} has no label/class column; "
+                        "rebuilding labeled training parquet."
+                    )
 
         # build_s1_training_data always writes a single file; never target a partitioned dataset directory.
         s1_build_out = (
