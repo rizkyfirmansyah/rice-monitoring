@@ -99,7 +99,9 @@ def _load_s1_training_parquet(
             if n >= row_limit:
                 break
         if not frames:
-            return pd.DataFrame()
+            # Preserve schema columns so downstream validation errors stay accurate
+            # (e.g. empty-after-direction-filter instead of missing pixel_id).
+            return pd.DataFrame(columns=list(dset.schema.names or []))
         df = pd.concat(frames, ignore_index=True)
         if len(df) > row_limit:
             df = df.iloc[:row_limit].copy()
