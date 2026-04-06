@@ -409,12 +409,37 @@ class RiceInferenceService:
                         f"[rice_mapper_lib] inference: model missing for AOI={aoi2}; "
                         "running training automatically (auto_train_if_missing=true)."
                     )
+                # Safeguard nested auto-train (inside inference worker): keep training bounded by
+                # default unless operator explicitly provides env overrides.
+                nested_env = dict(cfg.extra_env or {})
+                auto_train_max_rows = int(
+                    step_cfg.get(
+                        "auto_train_max_rows",
+                        config_store.get_int("AUTO_TRAIN_MAX_ROWS", 200000),
+                    )
+                )
+                auto_train_s1_cap = int(
+                    step_cfg.get(
+                        "auto_train_s1_load_row_cap",
+                        config_store.get_int("AUTO_TRAIN_S1_LOAD_ROW_CAP", auto_train_max_rows),
+                    )
+                )
+                if auto_train_max_rows > 0 and not str(nested_env.get("TRAIN_MAX_ROWS", "")).strip():
+                    nested_env["TRAIN_MAX_ROWS"] = str(auto_train_max_rows)
+                if auto_train_s1_cap > 0 and not str(nested_env.get("TRAIN_S1_LOAD_ROW_CAP", "")).strip():
+                    nested_env["TRAIN_S1_LOAD_ROW_CAP"] = str(auto_train_s1_cap)
+                if self.logger:
+                    self.logger.info(
+                        "[rice_mapper_lib] inference: auto-train safeguards "
+                        f"TRAIN_MAX_ROWS={nested_env.get('TRAIN_MAX_ROWS')} "
+                        f"TRAIN_S1_LOAD_ROW_CAP={nested_env.get('TRAIN_S1_LOAD_ROW_CAP')}"
+                    )
                 tsvc = RiceTrainingService(logger=self.logger)
                 tout = tsvc.run(
                     cfg=RiceMapperRunConfig(
                         bali_base_dir=base,
                         aoi=aoi2,
-                        extra_env=cfg.extra_env,
+                        extra_env=nested_env,
                         training_signature=cfg.training_signature,
                         model_key=str(cfg.model_key).strip() if cfg.model_key else None,
                     )
