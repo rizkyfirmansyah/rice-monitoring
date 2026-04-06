@@ -33,6 +33,27 @@ def _clean_cat(s: str) -> str:
     return s.strip("_")
 
 
+def _alias_unknown_direction_to_descending(df: pd.DataFrame, log: Any) -> pd.DataFrame:
+    """
+    build_s1_training uses direction='unknown' when job summary CSVs are missing.
+    Inference run_pairs uses 'descending'. Treat unknown/blank as descending for training.
+    """
+    if df.empty or "direction" not in df.columns:
+        return df
+    s = df["direction"].astype(str).str.strip().str.lower()
+    unk = df["direction"].isna() | s.isin(("", "unknown", "nan"))
+    if not unk.any():
+        return df
+    if log:
+        log.info(
+            f"[rice_mapper_lib] train_xgb: treating {int(unk.sum())} rows with unknown/blank "
+            "direction as 'descending' for filter/sample"
+        )
+    out = df.copy()
+    out.loc[unk, "direction"] = "descending"
+    return out
+
+
 def _load_parquet(path: Path) -> pd.DataFrame:
     if not path.exists():
         raise FileNotFoundError(f"Parquet input not found: {path}")
@@ -65,6 +86,7 @@ def _load_s1_training_parquet(
         )
     if not row_limit or row_limit <= 0:
         df = _load_parquet(path)
+        df = _alias_unknown_direction_to_descending(df, log)
         if keep_only_direction and "direction" in df.columns:
             want = str(keep_only_direction).strip().lower()
             df = df[df["direction"].astype(str).str.strip().str.lower().eq(want)].copy()
@@ -84,6 +106,7 @@ def _load_s1_training_parquet(
         scanner = dset.scanner(batch_size=65536)
         for i, batch in enumerate(scanner.to_batches(), start=1):
             dfb = batch.to_pandas()
+            dfb = _alias_unknown_direction_to_descending(dfb, None)
             if keep_only_direction and "direction" in dfb.columns:
                 want = str(keep_only_direction).strip().lower()
                 dfb = dfb[dfb["direction"].astype(str).str.strip().str.lower().eq(want)]
@@ -117,6 +140,10 @@ def _load_s1_training_parquet(
                 "trying full read then head() (may use large memory)."
             )
         df = _load_parquet(path)
+        df = _alias_unknown_direction_to_descending(df, log)
+        if keep_only_direction and "direction" in df.columns:
+            want = str(keep_only_direction).strip().lower()
+            df = df[df["direction"].astype(str).str.strip().str.lower().eq(want)].copy()
         return df.iloc[: min(row_limit, len(df))].copy()
 
 
@@ -435,6 +462,9 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
 
     # =====================================================
     # LOAD & PREPARE SENTINEL-1
+    # Policy: use descending-pass S1 only (matches inference run_pairs). Rows with
+    # missing/unknown direction are coerced to descending so job-CSV gaps do not
+    # empty the training set; ascending data is never mixed in.
     # =====================================================
     default_load_cap = config_store.get_int("TRAIN_MAX_ROWS", 300000) or 300000
     load_cap = config_store.get_int("TRAIN_S1_LOAD_ROW_CAP", int(default_load_cap)) or None
@@ -455,6 +485,7 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
             f"S1 training parquet at {s1_path} has no pixel_id/grid_id/gridid/id column "
             f"(or could not be read as a Parquet dataset). Underlying error: {e}"
         ) from e
+    df_raw = _alias_unknown_direction_to_descending(df_raw, log)
     if "direction" in df_raw.columns:
         df_raw = df_raw[df_raw["direction"].astype(str).str.lower().eq("descending")].copy()
     if df_raw.empty:

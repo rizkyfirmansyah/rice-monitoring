@@ -58,14 +58,17 @@ def _build_direction_map(job_csvs: Sequence[Path], file_col: str, dir_col: str, 
         except Exception as e:
             log.warning(f"[rice_mapper_lib] build_s1_training: failed to read {p}: {e}")
     if not frames:
-        log.warning("[rice_mapper_lib] build_s1_training: no job summary CSV loaded; direction='unknown'.")
+        log.warning(
+            "[rice_mapper_lib] build_s1_training: no job summary CSV loaded; "
+            "pair direction defaults to 'descending' (matches run_pairs / typical S1 stack)."
+        )
         return {}
 
     jobs = pd.concat(frames, ignore_index=True)
     if file_col not in jobs.columns or dir_col not in jobs.columns:
         log.warning(
             f"[rice_mapper_lib] build_s1_training: missing columns in job summary; expected {file_col}/{dir_col}. "
-            "direction='unknown'."
+            "pair direction defaults to 'descending'."
         )
         return {}
 
@@ -400,7 +403,7 @@ def build_s1_training_data(*, cfg: BuildS1TrainingConfig, logger: Optional[Any] 
                     "VH": vh_vals,
                     "class": labels,
                     "pair_key": key,
-                    "direction": direction_map.get(key, "unknown"),
+                    "direction": direction_map.get(key, "descending"),
                 }
                 if cfg.include_diff:
                     rec["VV_minus_VH"] = vv_vals - vh_vals
