@@ -78,6 +78,13 @@ def _normalize_id(df: pd.DataFrame) -> str:
             if col != "pixel_id":
                 df.rename(columns={col: "pixel_id"}, inplace=True)
             return "pixel_id"
+    lower = {str(c).lower(): c for c in df.columns}
+    for key in ("pixel_id", "grid_id", "gridid", "id"):
+        if key in lower:
+            src = lower[key]
+            if src != "pixel_id":
+                df.rename(columns={src: "pixel_id"}, inplace=True)
+            return "pixel_id"
     raise KeyError("No pixel_id/grid_id column found in training data.")
 
 
@@ -304,9 +311,16 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
             return False
         try:
             dset = ds.dataset(str(p), format="parquet")
-            return col in (dset.schema.names or [])
+            names = set(dset.schema.names or [])
+            if col in names:
+                return True
+            frags = list(dset.get_fragments())
+            if frags:
+                phys = frags[0].physical_schema
+                return col in set(phys.names or [])
         except Exception:
             return False
+        return False
 
     # If legacy training NDVI/LSWI parquets exist but are schema-incompatible
     # (e.g. missing `pixel_id`), prefer current inference-format parquets.
@@ -345,7 +359,13 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     # LOAD & PREPARE SENTINEL-1
     # =====================================================
     df_raw = _load_parquet(s1_path)
-    _normalize_id(df_raw)
+    try:
+        _normalize_id(df_raw)
+    except KeyError as e:
+        raise KeyError(
+            f"S1 training parquet at {s1_path} has no pixel_id/grid_id/gridid/id column "
+            f"(or could not be read as a Parquet dataset). Underlying error: {e}"
+        ) from e
     if "direction" in df_raw.columns:
         df_raw = df_raw[df_raw["direction"].astype(str).str.lower().eq("descending")].copy()
     if "date" not in df_raw.columns:

@@ -138,42 +138,86 @@ class RiceTrainingService:
             except Exception:
                 xgb_params = None
 
-        s1_pixels_path = Path(s1_pixels) if (s1_pixels and str(s1_pixels).strip()) else (paths.data_dir / "s1_pixels_by_gridid.parquet")
-        auto_build_s1 = bool(config_store.get_bool("AUTO_BUILD_S1_TRAINING_IF_MISSING", True))
-        s1_build_info = None
-
         def _parquet_has_col(p: Path, col: str) -> bool:
             if not p.exists():
                 return False
             try:
-                import pyarrow.dataset as ds  # local import
-                dset = ds.dataset(str(p), format="parquet")
-                return col in (dset.schema.names or [])
+                import pyarrow.dataset as pas_ds  # local import
+
+                dset = pas_ds.dataset(str(p), format="parquet")
+                names = set(dset.schema.names or [])
+                if col in names:
+                    return True
+                # Hive-partitioned datasets: top-level schema may only list partition fields.
+                frags = list(dset.get_fragments())
+                if frags:
+                    phys = frags[0].physical_schema
+                    return col in set(phys.names or [])
             except Exception:
                 return False
+            return False
 
-        s1_needs_rebuild = (not s1_pixels_path.exists())
+        infer_s1_ds = paths.results_dir / f"s1_pixels_{paths.aoi_slug}_ds"
+        legacy_s1_parquet = paths.data_dir / "s1_pixels_by_gridid.parquet"
+
+        if s1_pixels and str(s1_pixels).strip():
+            explicit = Path(str(s1_pixels).strip())
+            if (
+                explicit.exists()
+                and not _parquet_has_col(explicit, "pixel_id")
+                and _parquet_has_col(infer_s1_ds, "pixel_id")
+            ):
+                s1_pixels_path = infer_s1_ds
+                if self.logger:
+                    self.logger.warning(
+                        f"[rice_mapper_lib] training: TRAIN_S1_PIXELS_PARQUET={explicit} has no 'pixel_id' column "
+                        f"in Parquet schema; using inference dataset {infer_s1_ds} instead."
+                    )
+            else:
+                s1_pixels_path = explicit
+        elif _parquet_has_col(infer_s1_ds, "pixel_id"):
+            # Prefer the same Parquet dataset Step 5 (run_pairs) writes for inference, so auto-train
+            # does not read a stale data/s1_pixels_by_gridid.parquet that lacks pixel_id.
+            s1_pixels_path = infer_s1_ds
+            if self.logger:
+                self.logger.info(
+                    f"[rice_mapper_lib] training: S1 input {s1_pixels_path} (inference-aligned dataset)."
+                )
+        else:
+            s1_pixels_path = legacy_s1_parquet
+
+        auto_build_s1 = bool(config_store.get_bool("AUTO_BUILD_S1_TRAINING_IF_MISSING", True))
+        s1_build_info = None
+
+        s1_needs_rebuild = not s1_pixels_path.exists()
         if s1_pixels_path.exists():
-            # Some older/corrupted shards may exist but miss required columns.
             if not _parquet_has_col(s1_pixels_path, "pixel_id"):
                 s1_needs_rebuild = True
+
+        # build_s1_training_data always writes a single file; never target a partitioned dataset directory.
+        s1_build_out = (
+            s1_pixels_path
+            if s1_pixels_path.suffix.lower() == ".parquet"
+            else legacy_s1_parquet
+        )
 
         if s1_needs_rebuild and auto_build_s1:
             if self.logger:
                 self.logger.info(
-                    f"[rice_mapper_lib] training: missing S1 training parquet ({s1_pixels_path}); "
+                    f"[rice_mapper_lib] training: missing or invalid S1 training input ({s1_pixels_path}); "
                     "building from labeled AOI rasters + VV/VH stacks."
                 )
             s1_build_info = build_s1_training_data(
                 cfg=BuildS1TrainingConfig(
                     paths=paths,
-                    out_parquet=str(s1_pixels_path),
+                    out_parquet=str(s1_build_out),
                     include_diff=bool(config_store.get_bool("BALI_INCLUDE_DIFF", True)),
                     erode_pixels=int(config_store.get_int("BALI_ERODE_PIXELS", 1)),
                     preview_n=int(config_store.get_int("BALI_PREVIEW_N", 10000)),
                 ),
                 logger=self.logger,
             )
+            s1_pixels_path = Path(str(s1_build_info.get("output_parquet") or s1_build_out))
 
         train_cfg = TrainXGBConfig(
             paths=paths,
