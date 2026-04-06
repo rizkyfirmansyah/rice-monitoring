@@ -458,9 +458,34 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     if "direction" in df_raw.columns:
         df_raw = df_raw[df_raw["direction"].astype(str).str.lower().eq("descending")].copy()
     if df_raw.empty:
+        # Capped sampling can miss descending records (ordering is file-dependent).
+        # Retry once without direction filter to keep auto-train moving.
+        log.warning(
+            "[rice_mapper_lib] train_xgb: no descending rows in capped S1 sample; "
+            "retrying without direction filter."
+        )
+        df_raw = _load_s1_training_parquet(
+            s1_path,
+            load_cap,
+            log,
+            keep_only_direction=None,
+        )
+    if df_raw.empty:
         raise RuntimeError(
-            f"S1 training dataset is empty after direction filter (path={s1_path}). "
-            "Increase TRAIN_S1_LOAD_ROW_CAP or verify descending-direction records exist."
+            f"S1 training dataset is empty for path={s1_path}. "
+            "Increase TRAIN_S1_LOAD_ROW_CAP or verify training parquet contents."
+        )
+    if "direction" in df_raw.columns:
+        direction_counts = (
+            df_raw["direction"]
+            .astype(str)
+            .str.strip()
+            .str.lower()
+            .value_counts()
+            .to_dict()
+        )
+        log.info(
+            f"[rice_mapper_lib] train_xgb: using direction distribution {direction_counts}"
         )
     if "date" not in df_raw.columns:
         raise KeyError(f"S1 parquet missing required 'date' column: {s1_path}")
