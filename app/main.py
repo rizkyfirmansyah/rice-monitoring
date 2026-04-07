@@ -187,6 +187,7 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
             upstream_candidates.append(base)
 
     excluded_request_headers = {
+        "host",
         "content-length",
         "transfer-encoding",
         "connection",
@@ -205,9 +206,10 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
     # Help GeoServer generate links/forms for the public-facing URL (not internal Docker DNS).
     host = request.headers.get("host", "")
     if host:
-        forward_headers["Host"] = host
         forward_headers["X-Forwarded-Host"] = host
     forward_headers["X-Forwarded-Proto"] = request.url.scheme
+    if request.url.port:
+        forward_headers["X-Forwarded-Port"] = str(request.url.port)
     forward_headers["X-Forwarded-Prefix"] = "/geoserver"
 
     body = await request.body()
