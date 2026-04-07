@@ -371,6 +371,12 @@ def run_inference_slice(
         pd.DataFrame().to_parquet(out_path)
         return str(out_path)
 
+    log.info(
+        f"[rice_mapper_lib] inference: slice {int(slice_id):04d} "
+        f"ts_rows={len(df)} unique_pixels={int(df['pixel_id'].nunique())} "
+        "(DEM/admin/predict next; can take minutes per slice)"
+    )
+
     if "date" in df.columns:
         df["date"] = _to_datetime_mixed(df["date"], utc=True).dt.tz_convert(None)
 

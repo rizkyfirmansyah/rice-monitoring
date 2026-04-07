@@ -750,6 +750,9 @@ class RiceInferenceService:
                 infer_workers = max(1, min(infer_workers, max(1, len(indices))))
 
                 infer_dir = Path(step_cfg.get("out_dir") or (p2.results_dir / f"{p2.aoi_slug}_infer_shards"))
+                ts_dir_resolved = Path(
+                    step_cfg.get("ts_shards_dir") or (p2.results_dir / f"{p2.aoi_slug}_ts_12d_sg_shards")
+                )
                 pending_indices: List[int] = []
                 outputs: List[str] = []
                 for idx in indices:
@@ -775,6 +778,9 @@ class RiceInferenceService:
                         f"[rice_mapper_lib] run_inference_array: pending={len(pending_indices)} "
                         f"existing={len(outputs)} max_workers={infer_workers} "
                         f"slice_cpu_threads={infer_slice_threads} model_n_jobs={infer_model_n_jobs}"
+                    )
+                    self.logger.info(
+                        f"[rice_mapper_lib] run_inference_array: ts_dir={ts_dir_resolved} out_dir={infer_dir}"
                     )
                     with ThreadPoolExecutor(max_workers=infer_workers) as ex:
                         fut_to_idx = {
@@ -812,6 +818,10 @@ class RiceInferenceService:
                                 outp = fut.result()
                                 if outp:
                                     outputs.append(str(outp))
+                                    self.logger.info(
+                                        f"[rice_mapper_lib] run_inference_array: completed slice={int(idx):04d} "
+                                        f"out={outp}"
+                                    )
                             except Exception as e:
                                 raise RuntimeError(
                                     f"Rice inference step failed: run_inference_array at slice {idx}: {e}"
