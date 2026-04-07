@@ -177,6 +177,10 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
     # This avoids getting "stuck" on /geoserver/j_spring_security_check.
     if request.method.upper() == "GET" and path == "j_spring_security_check":
         return RedirectResponse(url="/geoserver/web/", status_code=302)
+    # Some login pages may post to /web/j_spring_security_check when action is relative.
+    # Normalize this to the actual GeoServer auth endpoint.
+    if request.method.upper() == "POST" and path == "web/j_spring_security_check":
+        path = "j_spring_security_check"
 
     upstream_candidates: List[str] = []
     for candidate in [
@@ -297,13 +301,13 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
                 f"{public_geoserver_base}/web/wicket/",
             )
             html = html.replace(
-                'action="/geoserver/j_spring_security_check"',
                 'action="j_spring_security_check"',
+                'action="/geoserver/j_spring_security_check"',
             )
             # Normalize any absolute login targets back to relative endpoint.
             html = re.sub(
                 r'action="https?://[^"]*/geoserver/j_spring_security_check"',
-                'action="j_spring_security_check"',
+                'action="/geoserver/j_spring_security_check"',
                 html,
             )
             response_content = html.encode("utf-8")
