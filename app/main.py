@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 from pathlib import Path
 from datetime import timedelta
+import logging
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -16,6 +17,8 @@ from apscheduler.triggers.interval import IntervalTrigger
 from app.database import Base, engine, get_db, SessionLocal, Job, PipelineExecution, LogEntry, JobStatus, ConfigVar
 from app.orchestrator import PipelineOrchestrator
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 # Create tables on startup
 Base.metadata.create_all(bind=engine)
@@ -170,14 +173,18 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
     """
     import httpx
 
-    upstream_base = (
-        settings.GEOSERVER_INTERNAL_URL
-        or settings.GEOSERVER_URL
-        or "http://geoserver:8080/geoserver"
-    ).rstrip("/")
-    upstream_url = f"{upstream_base}/{path}" if path else upstream_base
-    if request.url.query:
-        upstream_url = f"{upstream_url}?{request.url.query}"
+    upstream_candidates: List[str] = []
+    for candidate in [
+        settings.GEOSERVER_INTERNAL_URL,
+        settings.GEOSERVER_URL,
+        "http://geoserver:8080/geoserver",
+        "http://localhost:8080/geoserver",
+    ]:
+        if not candidate:
+            continue
+        base = str(candidate).rstrip("/")
+        if base not in upstream_candidates:
+            upstream_candidates.append(base)
 
     excluded_request_headers = {
         "content-length",
@@ -204,16 +211,29 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
     forward_headers["X-Forwarded-Prefix"] = "/geoserver"
 
     body = await request.body()
-    try:
-        async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
-            upstream_response = await client.request(
-                method=request.method,
-                url=upstream_url,
-                headers=forward_headers,
-                content=body,
-            )
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"GeoServer upstream error: {exc}")
+    last_error: Optional[str] = None
+    upstream_response = None
+    async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
+        for upstream_base in upstream_candidates:
+            upstream_url = f"{upstream_base}/{path}" if path else upstream_base
+            if request.url.query:
+                upstream_url = f"{upstream_url}?{request.url.query}"
+            try:
+                upstream_response = await client.request(
+                    method=request.method,
+                    url=upstream_url,
+                    headers=forward_headers,
+                    content=body,
+                )
+                break
+            except httpx.RequestError as exc:
+                last_error = f"{upstream_base} -> {exc}"
+                logger.warning("GeoServer upstream request failed: %s", last_error)
+                continue
+
+    if upstream_response is None:
+        detail = last_error or "Unknown upstream connection error"
+        raise HTTPException(status_code=502, detail=f"GeoServer upstream unreachable: {detail}")
 
     excluded_response_headers = {"content-length", "transfer-encoding", "connection"}
     response_headers = {
