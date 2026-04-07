@@ -17,11 +17,6 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 
 os.environ["CPL_ZIP_ENCODING"] = "UTF-8"
 
-global GPT_EXE
-
-GPT_EXE = config["GPT_EXE"]
-assert Path(GPT_EXE).is_file(), "GPT installation is not valid"
-
 
 def process_with_snap(input_file: str, out_file: str, **kwargs) -> int:
     """_summary_
@@ -34,6 +29,11 @@ def process_with_snap(input_file: str, out_file: str, **kwargs) -> int:
         NotImplementedError: _description_
     """
 
+    gpt_exe = str(config.get("GPT_EXE", "")).strip()
+    if not gpt_exe or not Path(gpt_exe).is_file():
+        logging.error("GPT installation is not valid; set GPT_EXE to a valid SNAP gpt binary path.")
+        return 1
+
     WORKFLOW = write_workflow(
         inp_data_file=input_file, out_data_file=out_file, **kwargs
     )
@@ -43,7 +43,7 @@ def process_with_snap(input_file: str, out_file: str, **kwargs) -> int:
 
     try:
         proc = subp.Popen(
-            shlex.split(f"""{GPT_EXE} {out_tmp_file}"""),
+            shlex.split(f"""{gpt_exe} {out_tmp_file}"""),
             stderr=subp.PIPE,
             stdout=subp.PIPE,
         )

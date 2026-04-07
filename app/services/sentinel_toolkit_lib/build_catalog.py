@@ -55,11 +55,6 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 
 os.environ["CPL_ZIP_ENCODING"] = "UTF-8"
 
-global GPT_EXE
-
-GPT_EXE = config["GPT_EXE"]
-assert Path(GPT_EXE).is_file(), "GPT installation is not valid"
-
 MEMORY_INFO = psutil.disk_usage("/")
 AVAILABLE_MEMORY = MEMORY_INFO.free
 

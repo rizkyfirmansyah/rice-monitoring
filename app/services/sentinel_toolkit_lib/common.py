@@ -30,12 +30,6 @@ from siphon.catalog import CatalogRef, TDSCatalog
 
 from .config.config import config
 
-global GPT_EXE
-
-GPT_EXE = config["GPT_EXE"]
-
-assert Path(GPT_EXE).is_file(), "GPT installation is not valid"
-
 
 def delete_file(filename: str):
     if Path(filename).exists():
