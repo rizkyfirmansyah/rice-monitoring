@@ -328,8 +328,12 @@ const ConfigManagerApp = () => {
     }
   };
 
-  const loadInferenceOutputs = async () => {
+  const loadInferenceOutputs = async ({ showToast = false } = {}) => {
     try {
+      if (showToast) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        setMessage({ type: 'info', text: 'Refreshing outputs, pipeline status, and processing logs...' });
+      }
       const apiUrl = API_BASE_URL || '';
       const resp = await axios.get(`${apiUrl}/api/results/inference`, { timeout: 15000 });
       setInferenceOutputs(resp.data || { exists: false, base_dir: '', items: [] });
@@ -461,8 +465,20 @@ const ConfigManagerApp = () => {
       } catch (e) {
         console.error('Failed to refresh pipeline statuses:', e);
       }
+      if (showToast) {
+        setMessage({ type: 'success', text: 'Refresh completed: outputs, pipeline status, and processing logs updated.' });
+        setTimeout(() => setMessage({ type: '', text: '' }), 2500);
+      }
     } catch (e) {
       console.error('Failed to load inference outputs:', e);
+      if (showToast) {
+        const errorMsg = e.response
+          ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+          : e.code === 'ECONNABORTED'
+          ? 'Request timeout. Please try again.'
+          : `Network error: ${e.message}. Make sure the API server is running.`;
+        setMessage({ type: 'error', text: `Refresh failed: ${errorMsg}` });
+      }
     }
   };
 
@@ -969,7 +985,7 @@ const ConfigManagerApp = () => {
             inferenceOutputs={inferenceOutputs}
             deletingOutputs={deletingOutputs}
             onDeleteInferenceOutputs={deleteInferenceOutputs}
-            onRefreshOutputs={loadInferenceOutputs}
+            onRefreshOutputs={() => loadInferenceOutputs({ showToast: true })}
             pipelineRequest={pipelineRequest}
             setPipelineRequest={setPipelineRequest}
             districts={districts}
