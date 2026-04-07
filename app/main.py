@@ -221,7 +221,10 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
 
     last_error: Optional[str] = None
     upstream_response = None
-    async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
+    # Do not auto-follow redirects at proxy level.
+    # Let the browser receive 30x responses so URL/state stays correct
+    # (e.g., after POST /j_spring_security_check -> /geoserver/web/...).
+    async with httpx.AsyncClient(timeout=120.0, follow_redirects=False) as client:
         for upstream_base in upstream_candidates:
             for candidate_path in path_candidates:
                 upstream_url = f"{upstream_base}/{candidate_path}" if candidate_path else upstream_base
@@ -300,6 +303,18 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
     set_cookie = response_headers.get("set-cookie")
     if set_cookie:
         response_headers["set-cookie"] = set_cookie.replace("Path=/geoserver/web", "Path=/geoserver")
+
+    # Rewrite upstream redirect locations to public proxied URL.
+    location = response_headers.get("location")
+    if location:
+        public_geoserver_base = f"{request.url.scheme}://{request.headers.get('host', '')}/geoserver"
+        public_geoserver_base = public_geoserver_base.rstrip("/")
+        normalized_location = location
+        for internal_base in upstream_candidates:
+            normalized_location = normalized_location.replace(internal_base, public_geoserver_base)
+        if normalized_location.startswith("/geoserver/"):
+            normalized_location = f"{request.url.scheme}://{request.headers.get('host', '')}{normalized_location}"
+        response_headers["location"] = normalized_location
 
     return Response(
         content=response_content,
