@@ -1,7 +1,7 @@
 """
 prepare_pairs.py logic for rice_mapper_lib.
 
-Builds results/pairs_index.csv by matching VV/VH GeoTIFFs into date pairs.
+Builds AOI-scoped results/pairs_index_<AOI>.csv by matching VV/VH GeoTIFFs into date pairs.
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ class PreparePairsConfig:
 
 def prepare_pairs(*, cfg: PreparePairsConfig, logger: Optional[Any] = None) -> Dict[str, Any]:
     """
-    Match VV and VH into pair rows and write pairs_index.csv.
+    Match VV and VH into pair rows and write pairs_index_<AOI>.csv.
 
     Output columns:
       index,pair_key,date,vv_path,vh_path
@@ -75,11 +75,10 @@ def prepare_pairs(*, cfg: PreparePairsConfig, logger: Optional[Any] = None) -> D
     )
     vv_dir = Path(cfg.vv_dir) if cfg.vv_dir else Path(config_store.get_str("BALI_VV_DIR", str(s1_dir / "VV")))
     vh_dir = Path(cfg.vh_dir) if cfg.vh_dir else Path(config_store.get_str("BALI_VH_DIR", str(s1_dir / "VH")))
-    out_csv = (
-        Path(cfg.out_pairs_csv)
-        if cfg.out_pairs_csv
-        else Path(config_store.get_str("BALI_PAIRS_CSV", str(paths.results_dir / "pairs_index.csv")))
-    )
+    out_csv = Path(cfg.out_pairs_csv) if cfg.out_pairs_csv else None
+    if out_csv is None:
+        env_pairs = config_store.get_str("BALI_PAIRS_CSV", "")
+        out_csv = Path(env_pairs) if env_pairs.strip() else paths.pairs_index_csv
 
     if bool(cfg.skip_if_exists) and out_csv.exists():
         try:

@@ -291,16 +291,24 @@ def build_s1_training_data(*, cfg: BuildS1TrainingConfig, logger: Optional[Any] 
         dir_col=cfg.job_dir_col or config_store.get_str("BALI_JOB_DIR_COL", "direction"),
         logger=log,
     )
-    pairs_csv = (
-        Path(cfg.pairs_csv)
-        if cfg.pairs_csv
-        else Path(config_store.get_str("BALI_PAIRS_CSV", str(paths.results_dir / "pairs_index.csv")))
-    )
+    if cfg.pairs_csv:
+        pairs_csv = Path(cfg.pairs_csv)
+    else:
+        env_pairs = config_store.get_str("BALI_PAIRS_CSV", "")
+        if env_pairs.strip():
+            pairs_csv = Path(env_pairs)
+        else:
+            pairs_csv = paths.pairs_index_csv
+            if not pairs_csv.exists():
+                legacy_pairs = paths.results_dir / "pairs_index.csv"
+                if legacy_pairs.exists():
+                    pairs_csv = legacy_pairs
     source_mode = "pairs_sampling"
     try:
         pairs = _make_pairs(vv_dir, vh_dir)
     except Exception:
-        # Server flow fallback: use previously generated pairs_index.csv with absolute vv/vh paths.
+        # Server flow fallback: use previously generated pairs_index_<AOI>.csv (or legacy pairs_index.csv)
+        # with absolute vv/vh paths.
         pairs = _make_pairs_from_csv(pairs_csv)
         if not pairs:
             source_mode = "existing_dataset_join"

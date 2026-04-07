@@ -265,8 +265,8 @@ class RiceInferenceService:
        - NDVI/LSWI: optional, via main_ndvi.py / main_lswi.py when scripts exist
     2. reproject_s1: regrid raw S1 to template → S1A/<year>_utm_grid_template/*.tif
     3. extract_vv_vh: split regridded S1 bands to VV/VH → S1A/<year>_utm_grid_template/{VV,VH}/*.tif
-    4. prepare_pairs: match VV/VH files into results/pairs_index.csv
-    5. run_pairs: iterate rows in results/pairs_index.csv and extract per-pixel VV/VH
+    4. prepare_pairs: match VV/VH files into results/pairs_index_<AOI>.csv
+    5. run_pairs: iterate rows in results/pairs_index_<AOI>.csv and extract per-pixel VV/VH
        for AOI → results/s1_pixels_{AOI}_ds/
     6. build_id_slices: build pixel ID slices → results/id_slices_{AOI}/
     7. timeseries: 12-day interpolated + smoothed time series → results/{AOI}_ts_12d_sg_shards/

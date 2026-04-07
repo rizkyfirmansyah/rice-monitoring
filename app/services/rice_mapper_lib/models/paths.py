@@ -145,6 +145,11 @@ class RiceMapperPaths:
         return self.results_dir / f"{self.aoi_slug}_infer_shards"
 
     @property
+    def pairs_index_csv(self) -> Path:
+        """AOI-scoped VV/VH pair index CSV."""
+        return self.results_dir / f"pairs_index_{self.aoi_slug}.csv"
+
+    @property
     def inference_out_dir(self) -> Path:
         """merge_inference_to_tif output directory (final GeoTIFFs)."""
         return self.results_dir / "inference"

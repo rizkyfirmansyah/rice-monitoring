@@ -2,7 +2,7 @@
 run_one_pairs.py logic as a reusable module for rice_mapper_lib.
 
 Reference behavior mirrors wri-rice-mapper run_one_pairs.py:
-- Read one row from pairs_index.csv by index.
+- Read one row from pairs_index_<AOI>.csv by index.
 - Rasterize selected AOI(s) on template.
 - Sample VV/VH pixels for that pair.
 - Write Parquet dataset partitioned by date_str.
@@ -120,7 +120,7 @@ class RunOnePairsConfig:
 
 def run_one_pairs(*, cfg: RunOnePairsConfig, logger: Optional[Any] = None) -> Dict[str, Any]:
     """
-    For one pair index from pairs_index.csv, extract AOI pixels and append into parquet dataset.
+    For one pair index from pairs_index_<AOI>.csv, extract AOI pixels and append into parquet dataset.
 
     Output:
       results/s1_pixels_<AOI_SLUG>_ds/date_str=YYYY-MM-DD/*.parquet
@@ -152,11 +152,18 @@ def run_one_pairs(*, cfg: RunOnePairsConfig, logger: Optional[Any] = None) -> Di
     )
     subprov_field = cfg.subprov_field or config_store.get_str("BALI_SUBPROV_FIELD", "district")
 
-    pairs_csv = (
-        Path(cfg.pairs_csv)
-        if cfg.pairs_csv
-        else Path(config_store.get_str("BALI_PAIRS_CSV", str(paths.results_dir / "pairs_index.csv")))
-    )
+    if cfg.pairs_csv:
+        pairs_csv = Path(cfg.pairs_csv)
+    else:
+        env_pairs = config_store.get_str("BALI_PAIRS_CSV", "")
+        if env_pairs.strip():
+            pairs_csv = Path(env_pairs)
+        else:
+            pairs_csv = paths.results_dir / f"pairs_index_{aoi_slug}.csv"
+            if not pairs_csv.exists():
+                legacy_pairs = paths.results_dir / "pairs_index.csv"
+                if legacy_pairs.exists():
+                    pairs_csv = legacy_pairs
     out_dataset_dir = (
         Path(cfg.out_dataset_dir)
         if cfg.out_dataset_dir
@@ -248,10 +255,23 @@ def run_pairs_from_index_csv(
 ) -> Dict[str, Any]:
     """
     Equivalent to run_pairs.sh:
-      for idx in tail -n +2 pairs_index.csv | cut -d, -f1; do run_one_pairs --index idx; done
+      for idx in tail -n +2 pairs_index_<AOI>.csv | cut -d, -f1; do run_one_pairs --index idx; done
     """
     log = logger or std_logger
-    p_csv = Path(pairs_csv) if pairs_csv else Path(config_store.get_str("BALI_PAIRS_CSV", str(paths.results_dir / "pairs_index.csv")))
+    if pairs_csv:
+        p_csv = Path(pairs_csv)
+    else:
+        env_pairs = config_store.get_str("BALI_PAIRS_CSV", "")
+        if env_pairs.strip():
+            p_csv = Path(env_pairs)
+        else:
+            names = aoi_names or [str(s).strip() for s in (paths.aoi_names or ["Tabanan"]) if str(s).strip()]
+            aoi_slug = _slug(names)
+            p_csv = paths.results_dir / f"pairs_index_{aoi_slug}.csv"
+            if not p_csv.exists():
+                legacy_pairs = paths.results_dir / "pairs_index.csv"
+                if legacy_pairs.exists():
+                    p_csv = legacy_pairs
     if not p_csv.exists():
         raise FileNotFoundError(f"Pairs CSV not found: {p_csv}")
 
