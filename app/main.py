@@ -2,7 +2,7 @@
 from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
@@ -173,6 +173,11 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
     """
     import httpx
 
+    # Browser refresh on login-post endpoint should land back on GeoServer Web UI.
+    # This avoids getting "stuck" on /geoserver/j_spring_security_check.
+    if request.method.upper() == "GET" and path == "j_spring_security_check":
+        return RedirectResponse(url="/geoserver/web/", status_code=302)
+
     upstream_candidates: List[str] = []
     for candidate in [
         settings.GEOSERVER_INTERNAL_URL,
@@ -291,8 +296,8 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
                 f"{public_geoserver_base}/web/wicket/",
             )
             html = html.replace(
-                'action="j_spring_security_check"',
                 'action="/geoserver/j_spring_security_check"',
+                'action="j_spring_security_check"',
             )
             response_content = html.encode("utf-8")
         except Exception:
