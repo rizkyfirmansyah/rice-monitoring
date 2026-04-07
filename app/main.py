@@ -213,25 +213,42 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
     forward_headers["X-Forwarded-Prefix"] = "/geoserver"
 
     body = await request.body()
+    path_candidates = [path]
+    # GeoServer Web UI sometimes emits relative Wicket assets that resolve to
+    # /geoserver/wicket/... while upstream expects /geoserver/web/wicket/...
+    if path.startswith("wicket/"):
+        path_candidates.append(f"web/{path}")
+
     last_error: Optional[str] = None
     upstream_response = None
     async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
         for upstream_base in upstream_candidates:
-            upstream_url = f"{upstream_base}/{path}" if path else upstream_base
-            if request.url.query:
-                upstream_url = f"{upstream_url}?{request.url.query}"
-            try:
-                upstream_response = await client.request(
-                    method=request.method,
-                    url=upstream_url,
-                    headers=forward_headers,
-                    content=body,
-                )
+            for candidate_path in path_candidates:
+                upstream_url = f"{upstream_base}/{candidate_path}" if candidate_path else upstream_base
+                if request.url.query:
+                    upstream_url = f"{upstream_url}?{request.url.query}"
+                try:
+                    resp = await client.request(
+                        method=request.method,
+                        url=upstream_url,
+                        headers=forward_headers,
+                        content=body,
+                    )
+                    # If the first wicket path returns 404, try /web/wicket fallback.
+                    if (
+                        resp.status_code == 404
+                        and candidate_path == path
+                        and path.startswith("wicket/")
+                    ):
+                        continue
+                    upstream_response = resp
+                    break
+                except httpx.RequestError as exc:
+                    last_error = f"{upstream_base} -> {exc}"
+                    logger.warning("GeoServer upstream request failed: %s", last_error)
+                    continue
+            if upstream_response is not None:
                 break
-            except httpx.RequestError as exc:
-                last_error = f"{upstream_base} -> {exc}"
-                logger.warning("GeoServer upstream request failed: %s", last_error)
-                continue
 
     if upstream_response is None:
         detail = last_error or "Unknown upstream connection error"
