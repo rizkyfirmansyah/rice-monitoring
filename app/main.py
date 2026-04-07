@@ -278,6 +278,7 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
         if public_geoserver_base.endswith("/"):
             public_geoserver_base = public_geoserver_base.rstrip("/")
         try:
+            import re
             html = upstream_response.text
             for internal_base in upstream_candidates:
                 html = html.replace(internal_base, public_geoserver_base)
@@ -298,6 +299,12 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
             html = html.replace(
                 'action="/geoserver/j_spring_security_check"',
                 'action="j_spring_security_check"',
+            )
+            # Normalize any absolute login targets back to relative endpoint.
+            html = re.sub(
+                r'action="https?://[^"]*/geoserver/j_spring_security_check"',
+                'action="j_spring_security_check"',
+                html,
             )
             response_content = html.encode("utf-8")
         except Exception:
@@ -320,6 +327,14 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
         if normalized_location.startswith("/geoserver/"):
             normalized_location = f"{request.url.scheme}://{request.headers.get('host', '')}{normalized_location}"
         response_headers["location"] = normalized_location
+
+    # Some deployments emit strict form-action policy that can conflict with
+    # rewritten/proxied login actions. Ensure form submissions to our host are allowed.
+    csp = response_headers.get("content-security-policy")
+    if csp and "form-action" in csp:
+        public_origin = f"{request.url.scheme}://{request.headers.get('host', '')}"
+        csp = csp.replace("form-action 'self'", f"form-action 'self' {public_origin}")
+        response_headers["content-security-policy"] = csp
 
     return Response(
         content=response_content,
