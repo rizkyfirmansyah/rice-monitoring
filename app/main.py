@@ -1,15 +1,14 @@
 """FastAPI application main entry point"""
-from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks, Request, Response
+from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
 from datetime import datetime
 from pathlib import Path
 from datetime import timedelta
-import logging
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -17,8 +16,6 @@ from apscheduler.triggers.interval import IntervalTrigger
 from app.database import Base, engine, get_db, SessionLocal, Job, PipelineExecution, LogEntry, JobStatus, ConfigVar
 from app.orchestrator import PipelineOrchestrator
 from app.config import settings
-
-logger = logging.getLogger(__name__)
 
 # Create tables on startup
 Base.metadata.create_all(bind=engine)
@@ -153,237 +150,6 @@ def _seed_config_vars_from_env_if_empty() -> None:
 def _startup_load_config_vars():
     _seed_config_vars_from_env_if_empty()
     _load_config_vars_from_db_into_environ()
-
-
-@app.api_route(
-    "/geoserver",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-    include_in_schema=False,
-)
-@app.api_route(
-    "/geoserver/{path:path}",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-    include_in_schema=False,
-)
-async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
-    """
-    Reverse-proxy GeoServer through this API service.
-
-    This makes `http(s)://<api-host>/geoserver` work even when port 8080 is not publicly exposed.
-    """
-    import httpx
-
-    # Browser refresh on login-post endpoint should land back on GeoServer Web UI.
-    # This avoids getting "stuck" on /geoserver/j_spring_security_check.
-    if request.method.upper() == "GET" and path == "j_spring_security_check":
-        return RedirectResponse(url="/geoserver/web/", status_code=302)
-    # Some login pages may post to /web/j_spring_security_check when action is relative.
-    # Normalize this to the actual GeoServer auth endpoint.
-    if request.method.upper() == "POST" and path == "web/j_spring_security_check":
-        path = "j_spring_security_check"
-    # Wicket callback/interface URLs are often one-time and can return 400 on refresh/bookmark.
-    # Redirect to a stable bookmarkable URL by removing transient callback params.
-    if request.method.upper() == "GET" and path.startswith("web/wicket/bookmarkable/"):
-        import re
-        from urllib.parse import parse_qsl, urlencode
-
-        raw_query = request.url.query or ""
-        if raw_query:
-            pairs = parse_qsl(raw_query, keep_blank_values=True)
-            cleaned_pairs = []
-            dropped = False
-            for k, v in pairs:
-                is_wicket_callback = bool(re.match(r"^\d+-\d+\..*", k)) or k == "wicket:interface"
-                if is_wicket_callback:
-                    dropped = True
-                    continue
-                cleaned_pairs.append((k, v))
-            if dropped:
-                qs = urlencode(cleaned_pairs, doseq=True)
-                stable_url = f"/geoserver/{path}"
-                if qs:
-                    stable_url = f"{stable_url}?{qs}"
-                return RedirectResponse(url=stable_url, status_code=302)
-
-    upstream_candidates: List[str] = []
-    for candidate in [
-        settings.GEOSERVER_INTERNAL_URL,
-        settings.GEOSERVER_URL,
-        "http://geoserver:8080/geoserver",
-        "http://localhost:8080/geoserver",
-    ]:
-        if not candidate:
-            continue
-        base = str(candidate).rstrip("/")
-        if base not in upstream_candidates:
-            upstream_candidates.append(base)
-
-    excluded_request_headers = {
-        "host",
-        "content-length",
-        "transfer-encoding",
-        "connection",
-        "keep-alive",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "te",
-        "trailers",
-        "upgrade",
-    }
-    forward_headers = {
-        k: v
-        for k, v in request.headers.items()
-        if k.lower() not in excluded_request_headers
-    }
-    # Help GeoServer generate links/forms for the public-facing URL (not internal Docker DNS).
-    host = request.headers.get("host", "")
-    if host:
-        forward_headers["X-Forwarded-Host"] = host
-    forward_headers["X-Forwarded-Proto"] = request.url.scheme
-    if request.url.port:
-        forward_headers["X-Forwarded-Port"] = str(request.url.port)
-    forward_headers["X-Forwarded-Prefix"] = "/geoserver"
-
-    body = await request.body()
-    path_candidates = [path]
-    # GeoServer Web UI sometimes emits relative Wicket assets that resolve to
-    # /geoserver/wicket/... while upstream expects /geoserver/web/wicket/...
-    if path.startswith("wicket/"):
-        path_candidates.append(f"web/{path}")
-
-    last_error: Optional[str] = None
-    upstream_response = None
-    # Do not auto-follow redirects at proxy level.
-    # Let the browser receive 30x responses so URL/state stays correct
-    # (e.g., after POST /j_spring_security_check -> /geoserver/web/...).
-    async with httpx.AsyncClient(timeout=120.0, follow_redirects=False) as client:
-        for upstream_base in upstream_candidates:
-            for candidate_path in path_candidates:
-                upstream_url = f"{upstream_base}/{candidate_path}" if candidate_path else upstream_base
-                if request.url.query:
-                    upstream_url = f"{upstream_url}?{request.url.query}"
-                try:
-                    request_headers = dict(forward_headers)
-                    # Wicket AJAX header may arrive HTML-escaped (&amp;) when proxied pages
-                    # contain encoded base URLs; normalize for upstream Wicket parser.
-                    wicket_baseurl_key = None
-                    for hk in request_headers.keys():
-                        if hk.lower() == "wicket-ajax-baseurl":
-                            wicket_baseurl_key = hk
-                            break
-                    if wicket_baseurl_key:
-                        request_headers[wicket_baseurl_key] = str(request_headers[wicket_baseurl_key]).replace("&amp;", "&")
-                    resp = await client.request(
-                        method=request.method,
-                        url=upstream_url,
-                        headers=request_headers,
-                        content=body,
-                    )
-                    # If the first wicket path returns 404, try /web/wicket fallback.
-                    if (
-                        resp.status_code == 404
-                        and candidate_path == path
-                        and path.startswith("wicket/")
-                    ):
-                        continue
-                    upstream_response = resp
-                    break
-                except httpx.RequestError as exc:
-                    last_error = f"{upstream_base} -> {exc}"
-                    logger.warning("GeoServer upstream request failed: %s", last_error)
-                    continue
-            if upstream_response is not None:
-                break
-
-    if upstream_response is None:
-        detail = last_error or "Unknown upstream connection error"
-        raise HTTPException(status_code=502, detail=f"GeoServer upstream unreachable: {detail}")
-
-    excluded_response_headers = {"content-length", "transfer-encoding", "connection"}
-    response_headers = {
-        k: v
-        for k, v in upstream_response.headers.items()
-        if k.lower() not in excluded_response_headers
-    }
-    response_content = upstream_response.content
-
-    # GeoServer may emit absolute internal URLs in HTML (e.g. form action),
-    # which causes mixed-content/CSP failures behind HTTPS reverse proxies.
-    content_type = upstream_response.headers.get("content-type", "")
-    if "text/html" in content_type.lower():
-        public_geoserver_base = f"{request.url.scheme}://{request.headers.get('host', '')}/geoserver"
-        if public_geoserver_base.endswith("/"):
-            public_geoserver_base = public_geoserver_base.rstrip("/")
-        try:
-            import re
-            html = upstream_response.text
-            for internal_base in upstream_candidates:
-                html = html.replace(internal_base, public_geoserver_base)
-            # Extra safety for common internal host:port patterns.
-            html = html.replace(
-                "http://geoserver:8080/geoserver",
-                public_geoserver_base,
-            )
-            html = html.replace(
-                "http://localhost:8080/geoserver",
-                public_geoserver_base,
-            )
-            # Keep Web UI resources under /web/* so JSESSIONID Path remains consistent.
-            html = html.replace(
-                f"{public_geoserver_base}/wicket/",
-                f"{public_geoserver_base}/web/wicket/",
-            )
-            html = html.replace(
-                'action="j_spring_security_check"',
-                'action="/geoserver/j_spring_security_check"',
-            )
-            # Normalize any absolute login targets back to relative endpoint.
-            html = re.sub(
-                r'action="https?://[^"]*/geoserver/j_spring_security_check"',
-                'action="/geoserver/j_spring_security_check"',
-                html,
-            )
-            response_content = html.encode("utf-8")
-        except Exception:
-            # If rewriting fails, fall back to the original upstream content.
-            response_content = upstream_response.content
-
-    # Normalize cookie path so authenticated session works across /geoserver/* routes.
-    set_cookie = response_headers.get("set-cookie")
-    if set_cookie:
-        response_headers["set-cookie"] = set_cookie.replace("Path=/geoserver/web", "Path=/geoserver")
-
-    # Rewrite upstream redirect locations to public proxied URL.
-    location = response_headers.get("location")
-    if location:
-        public_geoserver_base = f"{request.url.scheme}://{request.headers.get('host', '')}/geoserver"
-        public_geoserver_base = public_geoserver_base.rstrip("/")
-        normalized_location = location
-        for internal_base in upstream_candidates:
-            normalized_location = normalized_location.replace(internal_base, public_geoserver_base)
-        if normalized_location.startswith("/geoserver/"):
-            normalized_location = f"{request.url.scheme}://{request.headers.get('host', '')}{normalized_location}"
-        response_headers["location"] = normalized_location
-
-    # Some deployments emit strict form-action policy that can conflict with
-    # rewritten/proxied login actions. Ensure form submissions to our host are allowed.
-    csp = response_headers.get("content-security-policy")
-    if csp and "form-action" in csp:
-        public_origin = f"{request.url.scheme}://{request.headers.get('host', '')}"
-        csp = csp.replace("form-action 'self'", f"form-action 'self' {public_origin}")
-        response_headers["content-security-policy"] = csp
-
-    # GeoServer Wicket admin UI uses dynamic inline style/script fragments in AJAX responses.
-    # Through this proxy path, strict nonce-based CSP can break those interactions (400 + blocked style/script).
-    # We relax CSP for proxied GeoServer responses to keep admin UI functional.
-    response_headers.pop("content-security-policy", None)
-    response_headers.pop("content-security-policy-report-only", None)
-
-    return Response(
-        content=response_content,
-        status_code=upstream_response.status_code,
-        headers=response_headers,
-    )
 
 
 # Pydantic models for request/response
