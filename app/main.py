@@ -282,10 +282,24 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
                 "http://localhost:8080/geoserver",
                 public_geoserver_base,
             )
+            # Keep Web UI resources under /web/* so JSESSIONID Path remains consistent.
+            html = html.replace(
+                f"{public_geoserver_base}/wicket/",
+                f"{public_geoserver_base}/web/wicket/",
+            )
+            html = html.replace(
+                'action="j_spring_security_check"',
+                'action="/geoserver/j_spring_security_check"',
+            )
             response_content = html.encode("utf-8")
         except Exception:
             # If rewriting fails, fall back to the original upstream content.
             response_content = upstream_response.content
+
+    # Normalize cookie path so authenticated session works across /geoserver/* routes.
+    set_cookie = response_headers.get("set-cookie")
+    if set_cookie:
+        response_headers["set-cookie"] = set_cookie.replace("Path=/geoserver/web", "Path=/geoserver")
 
     return Response(
         content=response_content,
