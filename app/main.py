@@ -264,12 +264,15 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
                     upstream_url = f"{upstream_url}?{request.url.query}"
                 try:
                     request_headers = dict(forward_headers)
-                    # GeoServer CSRF checks on admin POSTs can reject proxied requests when
-                    # browser Origin/Referer host differs from internal upstream host.
-                    # Normalize to upstream host for state-changing methods.
-                    if request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
-                        request_headers["Origin"] = upstream_base
-                        request_headers["Referer"] = f"{upstream_base}/web/"
+                    # Wicket AJAX header may arrive HTML-escaped (&amp;) when proxied pages
+                    # contain encoded base URLs; normalize for upstream Wicket parser.
+                    wicket_baseurl_key = None
+                    for hk in request_headers.keys():
+                        if hk.lower() == "wicket-ajax-baseurl":
+                            wicket_baseurl_key = hk
+                            break
+                    if wicket_baseurl_key:
+                        request_headers[wicket_baseurl_key] = str(request_headers[wicket_baseurl_key]).replace("&amp;", "&")
                     resp = await client.request(
                         method=request.method,
                         url=upstream_url,
