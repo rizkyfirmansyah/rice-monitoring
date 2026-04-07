@@ -1,5 +1,5 @@
 """FastAPI application main entry point"""
-from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks
+from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
@@ -150,6 +150,76 @@ def _seed_config_vars_from_env_if_empty() -> None:
 def _startup_load_config_vars():
     _seed_config_vars_from_env_if_empty()
     _load_config_vars_from_db_into_environ()
+
+
+@app.api_route(
+    "/geoserver",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    include_in_schema=False,
+)
+@app.api_route(
+    "/geoserver/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    include_in_schema=False,
+)
+async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
+    """
+    Reverse-proxy GeoServer through this API service.
+
+    This makes `http(s)://<api-host>/geoserver` work even when port 8080 is not publicly exposed.
+    """
+    import httpx
+
+    upstream_base = (
+        settings.GEOSERVER_INTERNAL_URL
+        or settings.GEOSERVER_URL
+        or "http://geoserver:8080/geoserver"
+    ).rstrip("/")
+    upstream_url = f"{upstream_base}/{path}" if path else upstream_base
+    if request.url.query:
+        upstream_url = f"{upstream_url}?{request.url.query}"
+
+    excluded_request_headers = {
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "upgrade",
+    }
+    forward_headers = {
+        k: v
+        for k, v in request.headers.items()
+        if k.lower() not in excluded_request_headers
+    }
+
+    body = await request.body()
+    try:
+        async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
+            upstream_response = await client.request(
+                method=request.method,
+                url=upstream_url,
+                headers=forward_headers,
+                content=body,
+            )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"GeoServer upstream error: {exc}")
+
+    excluded_response_headers = {"content-length", "transfer-encoding", "connection"}
+    response_headers = {
+        k: v
+        for k, v in upstream_response.headers.items()
+        if k.lower() not in excluded_response_headers
+    }
+    return Response(
+        content=upstream_response.content,
+        status_code=upstream_response.status_code,
+        headers=response_headers,
+    )
 
 
 # Pydantic models for request/response
