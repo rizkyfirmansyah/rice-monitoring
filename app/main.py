@@ -181,6 +181,29 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
     # Normalize this to the actual GeoServer auth endpoint.
     if request.method.upper() == "POST" and path == "web/j_spring_security_check":
         path = "j_spring_security_check"
+    # Wicket callback/interface URLs are often one-time and can return 400 on refresh/bookmark.
+    # Redirect to a stable bookmarkable URL by removing transient callback params.
+    if request.method.upper() == "GET" and path.startswith("web/wicket/bookmarkable/"):
+        import re
+        from urllib.parse import parse_qsl, urlencode
+
+        raw_query = request.url.query or ""
+        if raw_query:
+            pairs = parse_qsl(raw_query, keep_blank_values=True)
+            cleaned_pairs = []
+            dropped = False
+            for k, v in pairs:
+                is_wicket_callback = bool(re.match(r"^\d+-\d+\..*", k)) or k == "wicket:interface"
+                if is_wicket_callback:
+                    dropped = True
+                    continue
+                cleaned_pairs.append((k, v))
+            if dropped:
+                qs = urlencode(cleaned_pairs, doseq=True)
+                stable_url = f"/geoserver/{path}"
+                if qs:
+                    stable_url = f"{stable_url}?{qs}"
+                return RedirectResponse(url=stable_url, status_code=302)
 
     upstream_candidates: List[str] = []
     for candidate in [
@@ -339,6 +362,12 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
         public_origin = f"{request.url.scheme}://{request.headers.get('host', '')}"
         csp = csp.replace("form-action 'self'", f"form-action 'self' {public_origin}")
         response_headers["content-security-policy"] = csp
+
+    # GeoServer Wicket admin UI uses dynamic inline style/script fragments in AJAX responses.
+    # Through this proxy path, strict nonce-based CSP can break those interactions (400 + blocked style/script).
+    # We relax CSP for proxied GeoServer responses to keep admin UI functional.
+    response_headers.pop("content-security-policy", None)
+    response_headers.pop("content-security-policy-report-only", None)
 
     return Response(
         content=response_content,
