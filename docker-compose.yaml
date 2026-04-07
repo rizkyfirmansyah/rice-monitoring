@@ -150,7 +150,9 @@ services:
       retries: 3
 
   geoserver:
-    image: oscarfonts/geoserver:latest
+    # https://github.com/geoserver/docker
+    # browse the available version here https://repo.osgeo.org/#browse/browse:geoserver-docker:v2%2Fgeoserver%2Ftags%2F2.28-latest
+    image: docker.osgeo.org/geoserver:2.28-latest
     ports:
       - "${GEOSERVER_PORT:-8080}:8080"
     environment:
