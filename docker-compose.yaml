@@ -1,4 +1,19 @@
 services:
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "${NGINX_PORT:-80}:80"
+    volumes:
+      - ./deploy/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      api:
+        condition: service_started
+      geoserver:
+        condition: service_started
+    networks:
+      - rice-monitoring
+    restart: unless-stopped
+
   # PostgreSQL Database with PostGIS
   postgres:
     build:
@@ -69,8 +84,8 @@ services:
     #         - driver: nvidia
     #           count: all
     #           capabilities: [gpu]
-    ports:
-      - "${API_PORT:-8000}:8000"
+    expose:
+      - "8000"
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-rice_admin}:${POSTGRES_PASSWORD:-rice_password}@postgres:5432/${POSTGRES_DB:-rice_monitoring}
       - REDIS_HOST=${REDIS_HOST:-redis}
@@ -86,7 +101,7 @@ services:
       # - INTERNAL is used by the API container to call GeoServer REST.
       # - PUBLIC is used by the browser/UI for clickable links.
       - GEOSERVER_INTERNAL_URL=${GEOSERVER_INTERNAL_URL:-http://geoserver:8080/geoserver}
-      - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-http://localhost:${GEOSERVER_PORT:-8080}/geoserver}
+      - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-http://localhost:${NGINX_PORT:-80}/geoserver}
       # Backward compatible single URL (kept for older code/clients)
       - GEOSERVER_URL=${GEOSERVER_INTERNAL_URL:-http://geoserver:8080/geoserver}
       - GEOSERVER_USERNAME=${GEOSERVER_USERNAME:-admin}
@@ -153,8 +168,8 @@ services:
     # https://github.com/geoserver/docker
     # browse the available version here https://repo.osgeo.org/#browse/browse:geoserver-docker:v2%2Fgeoserver%2Ftags%2F2.28-latest
     image: docker.osgeo.org/geoserver:2.28-latest
-    ports:
-      - "${GEOSERVER_PORT:-8080}:8080"
+    expose:
+      - "8080"
     environment:
       - GEOSERVER_ADMIN_USER=${GEOSERVER_USERNAME:-admin}
       - GEOSERVER_ADMIN_PASSWORD=${GEOSERVER_PASSWORD:-geoserver}
