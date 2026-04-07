@@ -243,8 +243,35 @@ async def geoserver_reverse_proxy(request: Request, path: str = "") -> Response:
         for k, v in upstream_response.headers.items()
         if k.lower() not in excluded_response_headers
     }
+    response_content = upstream_response.content
+
+    # GeoServer may emit absolute internal URLs in HTML (e.g. form action),
+    # which causes mixed-content/CSP failures behind HTTPS reverse proxies.
+    content_type = upstream_response.headers.get("content-type", "")
+    if "text/html" in content_type.lower():
+        public_geoserver_base = f"{request.url.scheme}://{request.headers.get('host', '')}/geoserver"
+        if public_geoserver_base.endswith("/"):
+            public_geoserver_base = public_geoserver_base.rstrip("/")
+        try:
+            html = upstream_response.text
+            for internal_base in upstream_candidates:
+                html = html.replace(internal_base, public_geoserver_base)
+            # Extra safety for common internal host:port patterns.
+            html = html.replace(
+                "http://geoserver:8080/geoserver",
+                public_geoserver_base,
+            )
+            html = html.replace(
+                "http://localhost:8080/geoserver",
+                public_geoserver_base,
+            )
+            response_content = html.encode("utf-8")
+        except Exception:
+            # If rewriting fails, fall back to the original upstream content.
+            response_content = upstream_response.content
+
     return Response(
-        content=upstream_response.content,
+        content=response_content,
         status_code=upstream_response.status_code,
         headers=response_headers,
     )
