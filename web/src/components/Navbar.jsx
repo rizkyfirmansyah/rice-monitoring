@@ -5,6 +5,7 @@ import "./Navbar.css";
 
 const Navbar = () => {
   const navigate = useNavigate();
+  const geoserverWebUrl = `${window.location.origin}/geoserver/web/`;
 
   const handleLogout = () => {
     logout();
@@ -28,6 +29,15 @@ const Navbar = () => {
         <li>
           <a href="/redoc" target="_blank" rel="noopener noreferrer">
             API Docs (ReDoc)
+          </a>
+        </li>
+        <li>
+          <a
+            href={geoserverWebUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GeoServer
           </a>
         </li>
         <li>
