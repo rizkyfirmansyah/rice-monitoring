@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -182,6 +183,7 @@ def _build_or_load_pixel_admin_lookup(
     logger: Any,
 ) -> Optional[pd.DataFrame]:
     cache_path = _pixel_admin_cache_path(paths, aoi_name)
+    lock_path = cache_path.with_suffix(cache_path.suffix + ".lock")
     required = {"pixel_id", "regency_name", "district_name", "district_name_3"}
     if cache_path.exists():
         try:
@@ -190,6 +192,45 @@ def _build_or_load_pixel_admin_lookup(
                 return dset.to_table(columns=sorted(required)).to_pandas()
         except Exception:
             pass
+
+    # Ensure only one worker builds admin cache. Others wait and then reuse it.
+    lock_fd = None
+    have_lock = False
+    try:
+        lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        have_lock = True
+        os.write(lock_fd, str(os.getpid()).encode("utf-8"))
+        logger.info(f"[rice_mapper_lib] inference: building pixel-admin cache {cache_path}")
+    except FileExistsError:
+        have_lock = False
+
+    if not have_lock:
+        wait_s = int(config_store.get_int("PIXEL_ADMIN_CACHE_WAIT_SECONDS", 180))
+        started = time.time()
+        last_log = 0.0
+        while time.time() - started < wait_s:
+            if cache_path.exists():
+                try:
+                    dset = ds.dataset(str(cache_path), format="parquet")
+                    if required.issubset(set(dset.schema.names or [])):
+                        logger.info(
+                            f"[rice_mapper_lib] inference: reusing pixel-admin cache {cache_path}"
+                        )
+                        return dset.to_table(columns=sorted(required)).to_pandas()
+                except Exception:
+                    pass
+            now = time.time()
+            if now - last_log >= 10:
+                logger.info(
+                    f"[rice_mapper_lib] inference: waiting for pixel-admin cache build {cache_path}"
+                )
+                last_log = now
+            time.sleep(2.0)
+        logger.warning(
+            "[rice_mapper_lib] inference: cache wait timeout; proceeding without shared cache "
+            "(slice-level spatial join fallback)."
+        )
+        return None
 
     if not dem_p.exists():
         return None
@@ -231,6 +272,17 @@ def _build_or_load_pixel_admin_lookup(
     except Exception as e:
         logger.warning(f"[rice_mapper_lib] inference: failed to build pixel-admin cache: {e}")
         return None
+    finally:
+        if lock_fd is not None:
+            try:
+                os.close(lock_fd)
+            except Exception:
+                pass
+        if have_lock:
+            try:
+                lock_path.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def run_inference_slice(
