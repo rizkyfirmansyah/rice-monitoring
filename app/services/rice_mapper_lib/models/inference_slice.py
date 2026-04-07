@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import time
+import io
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -21,7 +22,7 @@ from .paths import RiceMapperPaths
 from app.services import config_store
 
 std_logger = logging.getLogger(__name__)
-_MODEL_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
+_MODEL_CACHE: Dict[str, tuple[float, bytes]] = {}
 
 
 def _clean_cat(s: str) -> str:
@@ -153,14 +154,22 @@ def _derasterize(arr2d, agg):
 
 
 def _load_model_artifact_cached(model_p: Path) -> Dict[str, Any]:
+    """
+    Return a fresh model artifact object per call.
+
+    XGBoost sklearn estimators are not safe to share across concurrent threads for
+    predict/proba calls in some versions. We cache serialized bytes by mtime, then
+    deserialize into a new object for each slice worker.
+    """
     key = str(model_p.resolve())
     mtime = float(model_p.stat().st_mtime)
     cached = _MODEL_CACHE.get(key)
     if cached and float(cached[0]) == mtime:
-        return cached[1]
-    art = joblib.load(str(model_p))
-    _MODEL_CACHE[key] = (mtime, art)
-    return art
+        return joblib.load(io.BytesIO(cached[1]))
+    with open(model_p, "rb") as f:
+        blob = f.read()
+    _MODEL_CACHE[key] = (mtime, blob)
+    return joblib.load(io.BytesIO(blob))
 
 
 def _pixel_admin_cache_path(paths: RiceMapperPaths, aoi_name: str) -> Path:
