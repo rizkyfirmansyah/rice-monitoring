@@ -129,6 +129,11 @@ services:
       # Ensure HOME is set for .netrc location
       - HOME=/root
       - SSH_SERVER_CONN=${SSH_SERVER_CONN:-0}
+      # Copernicus Data Space (S1/S2 OData when Thredds is skipped) — must match api / host .env
+      - CDSE_USERNAME=${CDSE_USERNAME:-}
+      - CDSE_PASSWORD=${CDSE_PASSWORD:-}
+      - CDSE_CLIENT_ID=${CDSE_CLIENT_ID:-}
+      - CDSE_CLIENT_SECRET=${CDSE_CLIENT_SECRET:-}
     command: ["python", "worker.py", "--queue", "sentinel_download"]
     volumes:
       - ./app:/app/app
