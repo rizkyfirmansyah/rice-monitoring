@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import os
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -31,6 +32,12 @@ _cdse_missing_creds_lock = threading.Lock()
 _cdse_missing_creds_warned = False
 _cdse_openeo_warn_lock = threading.Lock()
 _cdse_openeo_warned = False
+_cdse_odata_lock = threading.Lock()
+_cdse_odata_token: Optional[str] = None
+_cdse_odata_token_expiry_epoch: float = 0.0
+_cdse_odata_block_until_epoch: float = 0.0
+_cdse_openeo_semaphore = threading.Semaphore(1)
+_cdse_openeo_block_until_epoch: float = 0.0
 
 @dataclass(frozen=True)
 class HLSDownloadResult:
@@ -654,6 +661,7 @@ def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Option
 def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: Optional[Any] = None) -> bool:
     """Download via CDSE OData catalogue endpoint (catalogue.dataspace.copernicus.eu)."""
     import urllib.parse
+    global _cdse_odata_token, _cdse_odata_token_expiry_epoch, _cdse_odata_block_until_epoch
 
     try:
         import requests
@@ -678,7 +686,19 @@ def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: 
         return False
 
     token = None
-    if username and password:
+    now = time.time()
+    with _cdse_odata_lock:
+        if _cdse_odata_token and now < _cdse_odata_token_expiry_epoch:
+            token = _cdse_odata_token
+        elif now < _cdse_odata_block_until_epoch:
+            if logger:
+                rem = int(max(1, _cdse_odata_block_until_epoch - now))
+                logger.warning(
+                    f"CDSE OData auth temporarily cooling down after prior failures (retry in ~{rem}s)."
+                )
+            return False
+
+    if not token and username and password:
         if logger:
             logger.info(
                 f"CDSE OData auth attempt: username_set={bool(str(username).strip())} "
@@ -694,11 +714,20 @@ def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: 
             token_resp = requests.post(token_url, data=token_data, timeout=30)
             if token_resp.status_code == 200:
                 token = token_resp.json().get("access_token")
-            elif logger:
-                logger.warning(
-                    f"CDSE OData token failed: {token_resp.status_code}. "
-                    "Credentials may be invalid/expired or account not permitted for CDSE password grant."
-                )
+                with _cdse_odata_lock:
+                    _cdse_odata_token = token
+                    # Password-grant tokens are typically short-lived; keep cache conservative.
+                    _cdse_odata_token_expiry_epoch = time.time() + 300
+                    _cdse_odata_block_until_epoch = 0.0
+            else:
+                if logger:
+                    logger.warning(
+                        f"CDSE OData token failed: {token_resp.status_code}. "
+                        "Credentials may be invalid/expired or account not permitted for CDSE password grant."
+                    )
+                if token_resp.status_code in (401, 403, 429):
+                    with _cdse_odata_lock:
+                        _cdse_odata_block_until_epoch = time.time() + 30
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
             pass
     if not token:
@@ -775,6 +804,7 @@ def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: 
 
 def _fetch_sentinel_from_cdse_openeo(product_name: str, local_path: str, logger: Optional[Any] = None) -> bool:
     """
+    global _cdse_openeo_block_until_epoch
     Download a Sentinel product via openEO (openeo.dataspace.copernicus.eu).
 
     Parses the product name to extract date, then searches the CDSE OData catalogue
@@ -829,7 +859,15 @@ def _fetch_sentinel_from_cdse_openeo(product_name: str, local_path: str, logger:
 
     west, south, east, north = bbox
 
+    now = time.time()
+    if now < _cdse_openeo_block_until_epoch:
+        if logger:
+            rem = int(max(1, _cdse_openeo_block_until_epoch - now))
+            logger.warning(f"openEO temporarily disabled due to prior 402/429 errors (retry in ~{rem}s).")
+        return False
+
     try:
+        _cdse_openeo_semaphore.acquire()
         connection = openeo.connect("openeo.dataspace.copernicus.eu")
         connection.authenticate_oidc_client_credentials(
             client_id=client_id,
@@ -838,6 +876,10 @@ def _fetch_sentinel_from_cdse_openeo(product_name: str, local_path: str, logger:
     except Exception as e:
         if logger:
             logger.warning(f"openEO auth failed: {e}")
+        try:
+            _cdse_openeo_semaphore.release()
+        except Exception:
+            pass
         return False
 
     try:
@@ -860,7 +902,26 @@ def _fetch_sentinel_from_cdse_openeo(product_name: str, local_path: str, logger:
         if logger:
             logger.info(f"[openEO] Downloading {collection_id} for {product_date} bbox=[{west},{south},{east},{north}]")
 
-        datacube.download(tmp, format="GTiff")
+        attempts = max(1, int(config_store.get_int("OPENEO_MAX_RETRIES", 3)))
+        ok_dl = False
+        last_err: Optional[Exception] = None
+        for i in range(attempts):
+            try:
+                datacube.download(tmp, format="GTiff")
+                ok_dl = True
+                break
+            except Exception as e:
+                last_err = e
+                msg = str(e)
+                if ("429" in msg) or ("max connections reached" in msg.lower()) or ("Too Many Requests" in msg):
+                    wait_s = max(2, int(config_store.get_int("OPENEO_RETRY_WAIT_SECONDS", 5)))
+                    if logger:
+                        logger.warning(f"openEO rate limited (attempt {i+1}/{attempts}); retrying in {wait_s}s")
+                    time.sleep(wait_s)
+                    continue
+                raise
+        if not ok_dl and last_err is not None:
+            raise last_err
 
         if Path(tmp).exists() and Path(tmp).stat().st_size > 0:
             # openEO produces a GeoTIFF; rename to .tif if caller expects .zip
@@ -877,11 +938,26 @@ def _fetch_sentinel_from_cdse_openeo(product_name: str, local_path: str, logger:
     except Exception as e:
         if logger:
             logger.warning(f"openEO download failed: {e}")
+        msg = str(e)
+        if ("402" in msg) or ("PaymentRequired" in msg):
+            # Avoid hammering paid endpoint when quota is exhausted.
+            _cdse_openeo_block_until_epoch = time.time() + max(
+                300, int(config_store.get_int("OPENEO_COOLDOWN_SECONDS_ON_402", 3600))
+            )
+        elif ("429" in msg) or ("max connections reached" in msg.lower()) or ("Too Many Requests" in msg):
+            _cdse_openeo_block_until_epoch = time.time() + max(
+                30, int(config_store.get_int("OPENEO_COOLDOWN_SECONDS_ON_429", 120))
+            )
         try:
             Path(f"{local_path}.part.openeo.*").unlink(missing_ok=True)
         except Exception:
             pass
         return False
+    finally:
+        try:
+            _cdse_openeo_semaphore.release()
+        except Exception:
+            pass
 
 
 def _openeo_get_product_bbox(
