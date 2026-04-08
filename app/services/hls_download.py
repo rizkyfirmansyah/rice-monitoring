@@ -78,6 +78,23 @@ def _months_in_range(start_yyyy_mm_dd: str, end_yyyy_mm_dd: str) -> List[Tuple[i
     return months
 
 
+def _looks_like_http_url(path_or_url: str) -> bool:
+    t = str(path_or_url or "").strip().lower()
+    return t.startswith("http://") or t.startswith("https://")
+
+
+def _local_sentinel_product_path(collection: str, year_dir: Path, catalog_name: str) -> Path:
+    """
+    On-disk path for a Sentinel product. CDSE/SARA catalogue entries often use a .SAFE Name while
+    the OData download is a zip archive; SNAP GRD processing expects a .zip path for S1.
+    """
+    name = Path(str(catalog_name)).name
+    c = str(collection).lower()
+    if c == "s1" and name.lower().endswith(".safe"):
+        return year_dir / (Path(name).stem + ".zip")
+    return year_dir / name
+
+
 class SentinelToolkitService:
     """
     Notes:
@@ -401,7 +418,7 @@ class SentinelToolkitService:
                         local_name = Path(filename).name if filename else Path(full_path).name
                         if not local_name:
                             continue
-                        local_zip = year_dir / local_name
+                        local_zip = _local_sentinel_product_path(col, year_dir, local_name)
                         if local_zip in seen_local_zip:
                             continue
                         local_tif = year_dir / (Path(local_name).stem + ".tif")
@@ -428,8 +445,19 @@ class SentinelToolkitService:
 
                         def _download_one(task: Tuple[str, Path, str, str]) -> Tuple[bool, str, Path, str, str]:
                             fp, lz, ln, dr = task
-                            ok = fetch_file(fp, str(lz))
-                            if not ok:
+                            if _looks_like_http_url(fp):
+                                ok = fetch_file(fp, str(lz))
+                                if not ok:
+                                    if self.logger:
+                                        self.logger.info(
+                                            f"[sentinel_toolkit_lib] Primary download failed, trying CDSE fallback for {ln}"
+                                        )
+                                    ok = _fetch_sentinel_from_cdse(ln, str(lz), logger=self.logger)
+                            else:
+                                if self.logger:
+                                    self.logger.debug(
+                                        f"[sentinel_toolkit_lib] No HTTP URL for {ln}; downloading via CDSE"
+                                    )
                                 ok = _fetch_sentinel_from_cdse(ln, str(lz), logger=self.logger)
                             return (ok, fp, lz, ln, dr)
 
@@ -457,7 +485,7 @@ class SentinelToolkitService:
                     if not local_name:
                         continue
 
-                    local_zip = year_dir / local_name
+                    local_zip = _local_sentinel_product_path(col, year_dir, local_name)
                     local_tif = year_dir / (Path(local_name).stem + ".tif")
 
                     # DB-driven skip: if we already have the final artifact recorded, and it's present on disk,
@@ -497,11 +525,18 @@ class SentinelToolkitService:
 
                     # Download if needed
                     if not local_zip.exists() and not local_tif.exists():
-                        ok = fetch_file(full_path, str(local_zip))
-                        if not ok:
+                        if _looks_like_http_url(full_path):
+                            ok = fetch_file(full_path, str(local_zip))
+                            if not ok:
+                                if self.logger:
+                                    self.logger.info(
+                                        f"[sentinel_toolkit_lib] Primary download failed, trying CDSE fallback for {local_name}"
+                                    )
+                                ok = _fetch_sentinel_from_cdse(local_name, str(local_zip), logger=self.logger)
+                        else:
                             if self.logger:
-                                self.logger.info(
-                                    f"[sentinel_toolkit_lib] Primary download failed, trying CDSE fallback for {local_name}"
+                                self.logger.debug(
+                                    f"[sentinel_toolkit_lib] No HTTP URL for {local_name}; downloading via CDSE"
                                 )
                             ok = _fetch_sentinel_from_cdse(local_name, str(local_zip), logger=self.logger)
                         if not ok:
