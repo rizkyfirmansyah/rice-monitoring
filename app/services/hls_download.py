@@ -21,10 +21,14 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import os
+import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from app.services import config_store
+
+_cdse_missing_creds_lock = threading.Lock()
+_cdse_missing_creds_warned = False
 
 @dataclass(frozen=True)
 class HLSDownloadResult:
@@ -93,6 +97,14 @@ def _local_sentinel_product_path(collection: str, year_dir: Path, catalog_name: 
     if c == "s1" and name.lower().endswith(".safe"):
         return year_dir / (Path(name).stem + ".zip")
     return year_dir / name
+
+
+def _nonempty_file(path: Path) -> bool:
+    """True if path exists, is a regular file, and has size > 0."""
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
 
 
 class SentinelToolkitService:
@@ -426,15 +438,18 @@ class SentinelToolkitService:
                         final_name = local_zip.name if col == "s2" else local_tif.name
                         final_path = local_zip if col == "s2" else local_tif
                         existing_path = _db_get_existing(collection_uc, final_name)
-                        if existing_path and Path(existing_path).exists():
+                        if existing_path:
+                            ep = Path(existing_path)
+                            if _nonempty_file(ep):
+                                continue
+                        if _nonempty_file(final_path):
                             continue
-                        if final_path.exists() and final_path.stat().st_size > 0:
+                        if _nonempty_file(local_tif):
                             continue
-                        if local_tif.exists():
+                        if _nonempty_file(local_zip):
                             continue
-                        if not local_zip.exists():
-                            seen_local_zip.add(local_zip)
-                            download_tasks.append((full_path, local_zip, local_name, direction))
+                        seen_local_zip.add(local_zip)
+                        download_tasks.append((full_path, local_zip, local_name, direction))
 
                     if download_tasks:
                         workers_key = "S2_DOWNLOAD_WORKERS" if col == "s2" else "S1_DOWNLOAD_WORKERS"
@@ -463,6 +478,7 @@ class SentinelToolkitService:
 
                         with ThreadPoolExecutor(max_workers=n_workers) as executor:
                             results = list(executor.map(_download_one, download_tasks))
+                        n_fail = 0
                         for ok, full_path, local_zip, local_name, direction in results:
                             if ok:
                                 summary["downloaded_zips"] += 1
@@ -473,7 +489,18 @@ class SentinelToolkitService:
                                         f"[sentinel_toolkit_lib] Downloaded {local_name}"
                                     )
                             else:
-                                summary["errors"].append(f"download_failed:{full_path}")
+                                n_fail += 1
+                                summary["errors"].append(f"download_failed:{local_name}")
+                                if self.logger:
+                                    self.logger.debug(
+                                        f"[sentinel_toolkit_lib] Download failed for {local_name}"
+                                    )
+                        if n_fail == len(download_tasks) and n_fail > 0 and self.logger:
+                            self.logger.error(
+                                f"[sentinel_toolkit_lib] {col}: all {n_fail} downloads failed for "
+                                f"{year}-{month}. Set CDSE_USERNAME and CDSE_PASSWORD for Copernicus Data Space "
+                                "OData downloads, or CDSE_CLIENT_ID/CDSE_CLIENT_SECRET for openEO fallback."
+                            )
 
                 for _, row in rc.iterrows():
                     filename = str(row.get("filename") or "")
@@ -500,12 +527,12 @@ class SentinelToolkitService:
                         final_path = local_tif
 
                     existing_path = _db_get_existing(collection_uc, final_name)
-                    if existing_path and Path(existing_path).exists():
+                    if existing_path and _nonempty_file(Path(existing_path)):
                         summary["skipped_db"] += 1
                         produced_files.append(str(Path(existing_path)))
                         continue
                     # If file exists on disk but DB doesn't know, register and skip.
-                    if final_path.exists() and final_path.stat().st_size > 0:
+                    if _nonempty_file(final_path):
                         _db_upsert(collection_uc, final_name, final_path, extra={"source": "sentinel_toolkit_lib"})
                         if str(final_path) not in downloaded_entry_paths:
                             summary["skipped_existing"] += 1
@@ -513,7 +540,7 @@ class SentinelToolkitService:
                         continue
 
                     # If already processed, keep it.
-                    if local_tif.exists():
+                    if _nonempty_file(local_tif):
                         summary["skipped_existing"] += 1
                         _db_upsert(collection_uc, local_tif.name, local_tif, extra={"source": "sentinel_toolkit_lib"})
                         produced_files.append(str(local_tif))
@@ -523,8 +550,8 @@ class SentinelToolkitService:
                         # metadata mode does not fetch/process; just report what's there
                         continue
 
-                    # Download if needed
-                    if not local_zip.exists() and not local_tif.exists():
+                    # Download if needed (retry when zip/tif is missing or zero-byte)
+                    if not _nonempty_file(local_zip) and not _nonempty_file(local_tif):
                         if _looks_like_http_url(full_path):
                             ok = fetch_file(full_path, str(local_zip))
                             if not ok:
@@ -540,20 +567,24 @@ class SentinelToolkitService:
                                 )
                             ok = _fetch_sentinel_from_cdse(local_name, str(local_zip), logger=self.logger)
                         if not ok:
-                            summary["errors"].append(f"download_failed:{full_path}")
+                            summary["errors"].append(f"download_failed:{local_name}")
+                            if self.logger:
+                                self.logger.debug(
+                                    f"[sentinel_toolkit_lib] Download failed for {local_name}"
+                                )
                             continue
                         summary["downloaded_zips"] += 1
                         downloaded_entries.append({"path": str(local_zip), "direction": direction})
                         downloaded_entry_paths.add(str(local_zip))
 
                     # openEO fallback produces .tif directly (already processed); skip SNAP
-                    if local_tif.exists() and local_tif.stat().st_size > 0 and not local_zip.exists():
+                    if _nonempty_file(local_tif) and not _nonempty_file(local_zip):
                         summary["processed_tifs"] += 1
                         _db_upsert(collection_uc, local_tif.name, local_tif, extra={"source": "openeo"})
                         produced_files.append(str(local_tif))
                         continue
 
-                    if not local_zip.exists() or local_zip.stat().st_size == 0:
+                    if not _nonempty_file(local_zip):
                         summary["errors"].append(f"missing_zip_after_download:{local_zip}")
                         continue
 
@@ -630,6 +661,19 @@ def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: 
     token_url = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
     username = config_store.get_str("CDSE_USERNAME", "")
     password = config_store.get_str("CDSE_PASSWORD", "")
+
+    if not str(username).strip() or not str(password).strip():
+        global _cdse_missing_creds_warned
+        if logger:
+            with _cdse_missing_creds_lock:
+                if not _cdse_missing_creds_warned:
+                    _cdse_missing_creds_warned = True
+                    logger.warning(
+                        "CDSE_USERNAME/CDSE_PASSWORD are not set (or empty); Sentinel OData downloads from "
+                        "dataspace.copernicus.eu cannot run. Add them to .env or use openEO with "
+                        "CDSE_CLIENT_ID/CDSE_CLIENT_SECRET."
+                    )
+        return False
 
     token = None
     if username and password:
