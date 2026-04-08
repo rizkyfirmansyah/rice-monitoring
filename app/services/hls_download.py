@@ -476,13 +476,23 @@ class SentinelToolkitService:
                                         self.logger.info(
                                             f"[sentinel_toolkit_lib] Primary download failed, trying CDSE fallback for {ln}"
                                         )
-                                    ok = _fetch_sentinel_from_cdse(ln, str(lz), logger=self.logger)
+                                    ok = _fetch_sentinel_from_cdse(
+                                        ln,
+                                        str(lz),
+                                        logger=self.logger,
+                                        requested_bounds=bounds,
+                                    )
                             else:
                                 if self.logger:
                                     self.logger.debug(
                                         f"[sentinel_toolkit_lib] No HTTP URL for {ln}; downloading via CDSE"
                                     )
-                                ok = _fetch_sentinel_from_cdse(ln, str(lz), logger=self.logger)
+                                ok = _fetch_sentinel_from_cdse(
+                                    ln,
+                                    str(lz),
+                                    logger=self.logger,
+                                    requested_bounds=bounds,
+                                )
                             return (ok, fp, lz, ln, dr)
 
                         with ThreadPoolExecutor(max_workers=n_workers) as executor:
@@ -568,13 +578,23 @@ class SentinelToolkitService:
                                     self.logger.info(
                                         f"[sentinel_toolkit_lib] Primary download failed, trying CDSE fallback for {local_name}"
                                     )
-                                ok = _fetch_sentinel_from_cdse(local_name, str(local_zip), logger=self.logger)
+                                ok = _fetch_sentinel_from_cdse(
+                                    local_name,
+                                    str(local_zip),
+                                    logger=self.logger,
+                                    requested_bounds=bounds,
+                                )
                         else:
                             if self.logger:
                                 self.logger.debug(
                                     f"[sentinel_toolkit_lib] No HTTP URL for {local_name}; downloading via CDSE"
                                 )
-                            ok = _fetch_sentinel_from_cdse(local_name, str(local_zip), logger=self.logger)
+                            ok = _fetch_sentinel_from_cdse(
+                                local_name,
+                                str(local_zip),
+                                logger=self.logger,
+                                requested_bounds=bounds,
+                            )
                         if not ok:
                             summary["errors"].append(f"download_failed:{local_name}")
                             if self.logger:
@@ -641,7 +661,12 @@ class SentinelToolkitService:
         )
 
 
-def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Optional[Any] = None) -> bool:
+def _fetch_sentinel_from_cdse(
+    product_name: str,
+    local_path: str,
+    logger: Optional[Any] = None,
+    requested_bounds: Optional[Any] = None,
+) -> bool:
     """
     Fallback: download Sentinel product from Copernicus Data Space Ecosystem (CDSE)
     when primary (Earthdata/URS + Copernicus catalogue) fails.
@@ -655,7 +680,12 @@ def _fetch_sentinel_from_cdse(product_name: str, local_path: str, logger: Option
     ok = _fetch_sentinel_from_cdse_odata(product_name, local_path, logger=logger)
     if ok:
         return True
-    return _fetch_sentinel_from_cdse_openeo(product_name, local_path, logger=logger)
+    return _fetch_sentinel_from_cdse_openeo(
+        product_name,
+        local_path,
+        logger=logger,
+        requested_bounds=requested_bounds,
+    )
 
 
 def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: Optional[Any] = None) -> bool:
@@ -802,9 +832,13 @@ def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: 
         return False
 
 
-def _fetch_sentinel_from_cdse_openeo(product_name: str, local_path: str, logger: Optional[Any] = None) -> bool:
+def _fetch_sentinel_from_cdse_openeo(
+    product_name: str,
+    local_path: str,
+    logger: Optional[Any] = None,
+    requested_bounds: Optional[Any] = None,
+) -> bool:
     """
-    global _cdse_openeo_block_until_epoch
     Download a Sentinel product via openEO (openeo.dataspace.copernicus.eu).
 
     Parses the product name to extract date, then searches the CDSE OData catalogue
@@ -815,6 +849,7 @@ def _fetch_sentinel_from_cdse_openeo(product_name: str, local_path: str, logger:
     Ref: https://documentation.dataspace.copernicus.eu/APIs/openEO/Python_Client/Python.html
     Ref: https://open-eo.github.io/openeo-python-client/auth.html#authenticate-oidc-client-credentials
     """
+    global _cdse_openeo_block_until_epoch
     try:
         import openeo
     except ImportError:
@@ -858,6 +893,17 @@ def _fetch_sentinel_from_cdse_openeo(product_name: str, local_path: str, logger:
         return False
 
     west, south, east, north = bbox
+    # Restrict openEO request to current AOI bounds when available, to avoid large
+    # product-footprint jobs that can get cancelled by backend runtime limits.
+    if requested_bounds is not None:
+        try:
+            rw, rs, re, rn = _parse_bbox(requested_bounds)
+            iw, ie = max(west, rw), min(east, re)
+            is_, in_ = max(south, rs), min(north, rn)
+            if iw < ie and is_ < in_:
+                west, south, east, north = iw, is_, ie, in_
+        except Exception:
+            pass
 
     now = time.time()
     if now < _cdse_openeo_block_until_epoch:
