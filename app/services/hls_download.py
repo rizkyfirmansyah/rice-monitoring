@@ -1083,6 +1083,31 @@ def _parse_time_bounds(time_bounds: Any) -> Tuple[str, str]:
     return start_date, end_date
 
 
+def _hls_year_segments_from_time_bounds(time_bounds: Any) -> List[Tuple[str, str, int]]:
+    """
+    Split TIME_BOUNDS into one (start_iso, end_iso, calendar_year) row per year touched.
+    Dates are inclusive YYYY-MM-DD strings so downloads can target outdir/<YYYY>/ directly.
+    """
+    start_date, end_date = _parse_time_bounds(time_bounds)
+    s = datetime.strptime(start_date, "%Y-%m-%d").date()
+    e = datetime.strptime(end_date, "%Y-%m-%d").date()
+    if s > e:
+        return []
+    segments: List[Tuple[str, str, int]] = []
+    y = s.year
+    while True:
+        year_start = date(y, 1, 1)
+        year_end_day = date(y, 12, 31)
+        seg_lo = max(s, year_start)
+        seg_hi = min(e, year_end_day)
+        if seg_lo <= seg_hi:
+            segments.append((seg_lo.isoformat(), seg_hi.isoformat(), y))
+        if seg_hi >= e:
+            break
+        y += 1
+    return segments
+
+
 def _split_iso_date_range(start_date: str, end_date: str, chunk_days: int) -> List[Tuple[str, str]]:
     """Split [start_date, end_date] (inclusive) into windows of at most chunk_days days."""
     s = datetime.strptime(start_date, "%Y-%m-%d").date()
@@ -1416,8 +1441,7 @@ def download_collections(
         try:
             if col in ("HLSS30", "HLSL30", "ECO_L2T_STARS"):
                 target_root = out_base / _collection_dir_name(col)
-                tmp_dir = target_root / "_tmp"
-                tmp_dir.mkdir(parents=True, exist_ok=True)
+                target_root.mkdir(parents=True, exist_ok=True)
                 existing_filenames: set[str] = set()
                 existing_files: List[str] = []
 
@@ -1457,28 +1481,46 @@ def download_collections(
                     }
                     return col, entry, list(existing_files), 0, 0
 
-                res = download_hls(
-                    bounds=bounds,
-                    time_bounds=time_bounds,
-                    collection=col,
-                    outdir=str(tmp_dir),
-                    logger=logger,
-                    existing_filenames=existing_filenames or None,
-                )
-                organized = _organize_by_year(res.downloaded_files, target_root)
-                try:
-                    if tmp_dir.exists() and not any(tmp_dir.iterdir()):
-                        tmp_dir.rmdir()
-                except Exception:
-                    pass
+                year_segments = _hls_year_segments_from_time_bounds(time_bounds)
+                if not year_segments:
+                    entry = {
+                        "outdir": str(target_root),
+                        "granules_found": 0,
+                        "files_downloaded": 0,
+                        "downloaded_files": [],
+                        "time_bounds": list(time_bounds) if time_bounds else [],
+                        "bbox": list(bounds) if isinstance(bounds, (list, tuple)) else [],
+                    }
+                    return col, entry, [], 0, 0
 
+                all_downloaded: List[str] = []
+                total_granules = 0
+                total_files_dl = 0
+                for seg_start, seg_end, y in year_segments:
+                    year_dir = target_root / str(y)
+                    year_dir.mkdir(parents=True, exist_ok=True)
+                    res = download_hls(
+                        bounds=bounds,
+                        time_bounds=[seg_start, seg_end],
+                        collection=col,
+                        outdir=str(year_dir),
+                        logger=logger,
+                        existing_filenames=existing_filenames or None,
+                    )
+                    total_granules += int(res.granules_found or 0)
+                    total_files_dl += int(res.files_downloaded or 0)
+                    all_downloaded.extend(res.downloaded_files or [])
+
+                organized = _organize_by_year(all_downloaded, target_root)
+
+                full_start, full_end = _parse_time_bounds(time_bounds)
                 entry = {
                     "outdir": str(target_root),
-                    "granules_found": res.granules_found,
-                    "files_downloaded": res.files_downloaded,
+                    "granules_found": total_granules,
+                    "files_downloaded": total_files_dl,
                     "downloaded_files": organized,
-                    "time_bounds": list(res.time_bounds),
-                    "bbox": list(res.bbox),
+                    "time_bounds": list(time_bounds) if isinstance(time_bounds, (list, tuple)) else [full_start, full_end],
+                    "bbox": list(_parse_bbox(bounds)),
                 }
 
                 if session is not None:
@@ -1514,7 +1556,7 @@ def download_collections(
                         except Exception:
                             pass
 
-                return col, entry, organized, int(res.granules_found or 0), int(res.files_downloaded or 0)
+                return col, entry, organized, int(total_granules or 0), int(total_files_dl or 0)
 
             if col in ("S1", "S2"):
                 opt_norm = str(option).lower().strip()
