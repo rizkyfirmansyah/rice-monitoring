@@ -29,6 +29,8 @@ from app.services import config_store
 
 _cdse_missing_creds_lock = threading.Lock()
 _cdse_missing_creds_warned = False
+_cdse_openeo_warn_lock = threading.Lock()
+_cdse_openeo_warned = False
 
 @dataclass(frozen=True)
 class HLSDownloadResult:
@@ -677,6 +679,11 @@ def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: 
 
     token = None
     if username and password:
+        if logger:
+            logger.info(
+                f"CDSE OData auth attempt: username_set={bool(str(username).strip())} "
+                f"password_set={bool(str(password).strip())} username_len={len(str(username).strip())}"
+            )
         token_data = {
             "client_id": "cdse-public",
             "grant_type": "password",
@@ -688,7 +695,10 @@ def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: 
             if token_resp.status_code == 200:
                 token = token_resp.json().get("access_token")
             elif logger:
-                logger.warning(f"CDSE OData token failed: {token_resp.status_code}")
+                logger.warning(
+                    f"CDSE OData token failed: {token_resp.status_code}. "
+                    "Credentials may be invalid/expired or account not permitted for CDSE password grant."
+                )
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
             pass
     if not token:
@@ -778,15 +788,19 @@ def _fetch_sentinel_from_cdse_openeo(product_name: str, local_path: str, logger:
     try:
         import openeo
     except ImportError:
+        global _cdse_openeo_warned
         if logger:
-            logger.debug("openEO package not installed, skipping openEO download")
+            with _cdse_openeo_warn_lock:
+                if not _cdse_openeo_warned:
+                    _cdse_openeo_warned = True
+                    logger.warning("openEO package not installed; CDSE openEO fallback unavailable.")
         return False
 
     client_id = config_store.get_str("CDSE_CLIENT_ID", "")
     client_secret = config_store.get_str("CDSE_CLIENT_SECRET", "")
     if not client_id or not client_secret:
         if logger:
-            logger.debug("CDSE_CLIENT_ID / CDSE_CLIENT_SECRET not set, skipping openEO download")
+            logger.warning("CDSE_CLIENT_ID / CDSE_CLIENT_SECRET not set; skipping openEO download")
         return False
 
     # Parse product name to get collection and date
