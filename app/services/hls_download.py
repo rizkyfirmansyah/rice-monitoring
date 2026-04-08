@@ -6,13 +6,16 @@ This module provides:
 - Sentinel-1/2 primary: Earthdata URS + Copernicus catalogue (catalogue.copernicus.gov.au)
   credentials via ~/.netrc (mounted in Docker as /root/.netrc)
 - Sentinel-1/2 fallback: When Thredds returns None, tries SARA (catalogue.copernicus.gov.au)
-  via ~/.netrc; downloads then use CDSE when fetch_file fails (SARA fullPath is product name).
+  via ~/.netrc; if SARA is unavailable, queries the public CDSE OData catalogue
+  (catalogue.dataspace.copernicus.eu) for product discovery (no .netrc).
+  Downloads then use CDSE when fetch_file fails (SARA/CDSE fullPath is product name).
   CDSE OData: CDSE_USERNAME + CDSE_PASSWORD (password grant, cdse-public).
   CDSE openEO: CDSE_CLIENT_ID + CDSE_CLIENT_SECRET (OIDC client credentials via openeo package).
 """
 
 from __future__ import annotations
 
+from calendar import monthrange
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -345,10 +348,25 @@ class SentinelToolkitService:
                             self.logger.debug(f"SARA fallback skipped: {e}")
                         rc = None
                 if rc is None:
+                    try:
+                        rc = get_cdse_collection(
+                            collection=col,
+                            yyyy=int(year),
+                            mm=int(month),
+                            bounds=bounds,
+                            search_method=self.search_method,
+                            logger=self.logger,
+                        )
+                    except Exception as e:
+                        if self.logger:
+                            self.logger.debug(f"CDSE catalogue fallback skipped: {e}")
+                        rc = None
+                if rc is None:
                     if self.logger:
                         self.logger.info(
                             f"[sentinel_toolkit_lib] {col}: no catalog for {year}-{month} "
-                            "(Thredds down/SSH disabled; SARA needs ~/.netrc for catalogue.copernicus.gov.au)"
+                            "(Thredds unavailable or skipped; SARA needs ~/.netrc for catalogue.copernicus.gov.au; "
+                            "CDSE OData returned no products or S1_S2_USE_CDSE_CATALOG=false.)"
                         )
                     continue
 
@@ -843,6 +861,201 @@ def _parse_bbox(bounds: Any) -> Tuple[float, float, float, float]:
     west, east = (minx, maxx) if minx <= maxx else (maxx, minx)
     south, north = (miny, maxy) if miny <= maxy else (maxy, miny)
     return west, south, east, north
+
+
+def _cdse_orbit_direction(attrs: Any) -> str:
+    if not isinstance(attrs, list):
+        return ""
+    for a in attrs:
+        if not isinstance(a, dict):
+            continue
+        if str(a.get("Name") or "") == "orbitDirection" and a.get("Value") is not None:
+            return str(a.get("Value")).strip()
+    return ""
+
+
+def _cdse_item_start_datetime(item: Dict[str, Any]) -> Optional[datetime]:
+    def _parse_iso_z(s: str) -> Optional[datetime]:
+        raw = str(s).strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        try:
+            return datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+
+    cd = item.get("ContentDate")
+    if isinstance(cd, dict) and cd.get("Start"):
+        dt = _parse_iso_z(str(cd["Start"]))
+        if dt is not None:
+            return dt
+    od = item.get("OriginDate")
+    if od:
+        return _parse_iso_z(str(od))
+    return None
+
+
+def get_cdse_collection(
+    *,
+    collection: str,
+    yyyy: int,
+    mm: int,
+    bounds: Any,
+    search_method: str = "intersect",
+    logger: Optional[Any] = None,
+) -> Optional[Any]:
+    """
+    Discover S1/S2 products via Copernicus Data Space OData (public catalogue).
+    Returns a GeoDataFrame compatible with SARA/Thredds columns used by SentinelToolkitService,
+    or None on failure / when disabled via S1_S2_USE_CDSE_CATALOG=false.
+    """
+    if not bool(config_store.get_bool("S1_S2_USE_CDSE_CATALOG", True)):
+        return None
+
+    col = str(collection).lower().strip()
+    if col not in ("s1", "s2"):
+        return None
+
+    try:
+        import geopandas as gpd
+        import requests
+        from pyproj import CRS
+        from shapely.geometry import box, shape
+    except ImportError:
+        if logger:
+            logger.debug("get_cdse_collection: geopandas/requests/shapely not available")
+        return None
+
+    try:
+        west, south, east, north = _parse_bbox(bounds)
+    except Exception as e:
+        if logger:
+            logger.debug(f"get_cdse_collection: invalid bounds: {e}")
+        return None
+
+    last_day = monthrange(int(yyyy), int(mm))[1]
+    start_z = f"{yyyy}-{mm:02d}-01T00:00:00.000Z"
+    end_z = f"{yyyy}-{mm:02d}-{last_day:02d}T23:59:59.999Z"
+
+    poly = (
+        f"POLYGON(({west} {south},{east} {south},{east} {north},{west} {north},{west} {south}))"
+    )
+    intersects = f"OData.CSC.Intersects(area=geography'SRID=4326;{poly}')"
+    date_f = f"ContentDate/Start gt {start_z} and ContentDate/Start lt {end_z}"
+
+    if col == "s1":
+        coll_f = (
+            "Collection/Name eq 'SENTINEL-1' and "
+            "Attributes/OData.CSC.StringAttribute/any(att:att/Name eq 'productType' and "
+            "att/OData.CSC.StringAttribute/Value eq 'IW_GRDH_1S')"
+        )
+    else:
+        coll_f = (
+            "Collection/Name eq 'SENTINEL-2' and "
+            "Attributes/OData.CSC.StringAttribute/any(att:att/Name eq 'productType' and "
+            "att/OData.CSC.StringAttribute/Value eq 'S2MSI2A')"
+        )
+
+    filter_str = f"{coll_f} and {intersects} and {date_f}"
+    base_url = "https://catalogue.dataspace.copernicus.eu/odata/v1/Products"
+    params = {
+        "$filter": filter_str,
+        "$top": "100",
+        "$orderby": "ContentDate/Start asc",
+        "$expand": "Attributes",
+    }
+
+    rows: List[Dict[str, Any]] = []
+    next_url: Optional[str] = None
+    try:
+        resp = requests.get(base_url, params=params, timeout=120)
+        if resp.status_code != 200:
+            if logger:
+                logger.warning(
+                    f"CDSE catalogue HTTP {resp.status_code} for {yyyy}-{mm:02d} "
+                    f"(response snippet: {resp.text[:200]!r})"
+                )
+            return None
+        data = resp.json()
+    except Exception as e:
+        if logger:
+            logger.warning(f"CDSE catalogue request failed for {yyyy}-{mm:02d}: {e}")
+        return None
+
+    def _consume_payload(payload: Dict[str, Any]) -> Optional[str]:
+        for item in payload.get("value") or []:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("Name")
+            if not name:
+                continue
+            gf = item.get("GeoFootprint")
+            if not gf:
+                continue
+            try:
+                geom = shape(gf)
+            except Exception:
+                continue
+            if geom.is_empty:
+                continue
+            dt = _cdse_item_start_datetime(item)
+            if dt is None:
+                continue
+            aoi = box(west, south, east, north)
+            try:
+                inter = aoi.intersection(geom)
+                overlap_pct = (inter.area / aoi.area) * 100.0 if aoi.area > 0 else 0.0
+            except Exception:
+                overlap_pct = 0.0
+            direction = _cdse_orbit_direction(item.get("Attributes"))
+            rows.append(
+                {
+                    "date": dt,
+                    "filename": name,
+                    "fullPath": name,
+                    "geometry": geom,
+                    "direction": direction,
+                    "overlap": float(overlap_pct),
+                }
+            )
+        return payload.get("@odata.nextLink")
+
+    next_url = _consume_payload(data)
+    page_guard = 0
+    while next_url and page_guard < 200:
+        page_guard += 1
+        try:
+            resp = requests.get(next_url, timeout=120)
+            if resp.status_code != 200:
+                break
+            payload = resp.json()
+        except Exception:
+            break
+        next_url = _consume_payload(payload)
+
+    if not rows:
+        return None
+
+    gdf = gpd.GeoDataFrame(rows, crs=CRS.from_epsg(4326), geometry="geometry")
+    gdf = gdf.sort_values(by="date").reset_index(drop=True)
+
+    sm = str(search_method or "intersect").lower().strip()
+    if sm == "dist" and len(gdf) > 1:
+        aoi = box(west, south, east, north)
+        cx, cy = aoi.centroid.x, aoi.centroid.y
+
+        def _d(idx: int) -> float:
+            c = gdf.geometry.iloc[idx].centroid
+            return float(((c.x - cx) ** 2 + (c.y - cy) ** 2) ** 0.5)
+
+        best = min(range(len(gdf)), key=_d)
+        gdf = gdf.iloc[[best]].reset_index(drop=True)
+
+    if logger:
+        logger.info(
+            f"[sentinel_toolkit_lib] {col}: using CDSE OData catalogue for {yyyy}-{mm:02d} ({len(gdf)} products)"
+        )
+    return gdf
 
 
 def _parse_time_bounds(time_bounds: Any) -> Tuple[str, str]:
