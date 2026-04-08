@@ -17,9 +17,9 @@ from __future__ import annotations
 
 from calendar import monthrange
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1083,6 +1083,98 @@ def _parse_time_bounds(time_bounds: Any) -> Tuple[str, str]:
     return start_date, end_date
 
 
+def _split_iso_date_range(start_date: str, end_date: str, chunk_days: int) -> List[Tuple[str, str]]:
+    """Split [start_date, end_date] (inclusive) into windows of at most chunk_days days."""
+    s = datetime.strptime(start_date, "%Y-%m-%d").date()
+    e = datetime.strptime(end_date, "%Y-%m-%d").date()
+    if s > e:
+        return []
+    if chunk_days <= 0:
+        return [(start_date, end_date)]
+    out: List[Tuple[str, str]] = []
+    cur = s
+    while cur <= e:
+        chunk_end = min(cur + timedelta(days=chunk_days - 1), e)
+        out.append((cur.isoformat(), chunk_end.isoformat()))
+        cur = chunk_end + timedelta(days=1)
+    return out
+
+
+def _hls_granule_filenames(g: Any) -> List[str]:
+    names: List[str] = []
+    try:
+        links = g.data_links() if hasattr(g, "data_links") else []
+    except Exception:
+        links = []
+    if not links:
+        try:
+            links = getattr(g, "links", []) or []
+        except Exception:
+            links = []
+    for link in links or []:
+        href = None
+        if isinstance(link, dict):
+            href = link.get("href")
+        elif isinstance(link, str):
+            href = link
+        if not href:
+            continue
+        try:
+            name = Path(str(href)).name
+        except Exception:
+            name = str(href).rsplit("/", 1)[-1]
+        if name:
+            names.append(name)
+    return names
+
+
+def _filter_granules_existing(
+    granules_list: List[Any], existing_filenames: Optional[set[str]]
+) -> Tuple[List[Any], int]:
+    if not existing_filenames:
+        return granules_list, 0
+    keep: List[Any] = []
+    skipped = 0
+    for g in granules_list:
+        names = _hls_granule_filenames(g)
+        if names and all(n in existing_filenames for n in names):
+            skipped += 1
+            continue
+        keep.append(g)
+    return keep, skipped
+
+
+def _format_hls_download_failure(exc: BaseException) -> str:
+    """Turn earthaccess bare Exception / chained HTTPError into an actionable message."""
+    try:
+        import requests
+
+        _HTTPError = requests.HTTPError
+    except ImportError:
+        _HTTPError = ()  # type: ignore
+
+    cur: Optional[BaseException] = exc
+    depth = 0
+    while cur is not None and depth < 12:
+        depth += 1
+        if _HTTPError and isinstance(cur, _HTTPError):
+            resp = getattr(cur, "response", None)
+            code = getattr(resp, "status_code", None) if resp is not None else None
+            if code == 403:
+                return (
+                    "NASA HLS/ECO download failed with HTTP 403 (Forbidden). "
+                    "Common causes: (1) Earthdata account lacks LP DAAC / HLS data access or required EULA not accepted "
+                    "at https://urs.earthdata.nasa.gov ; (2) pre-signed download URLs expired during a long run — "
+                    "reduce the date range or set HLS_DOWNLOAD_DATE_CHUNK_DAYS (default 7) so search+download happen "
+                    "in smaller windows; (3) wrong credentials in ~/.netrc for machine urs.earthdata.nasa.gov . "
+                    f"Underlying error: {exc!r}"
+                )
+            if code is not None:
+                return f"NASA HLS/ECO download failed with HTTP {code}. Underlying error: {exc!r}"
+        cur = cur.__cause__ or cur.__context__
+    return f"HLS/ECO download failed: {exc!r}"
+
+
 def download_hls(
     *,
     bounds: Any,
@@ -1122,58 +1214,11 @@ def download_hls(
     if auth is None:
         raise RuntimeError("earthaccess login failed (netrc). Ensure /root/.netrc is mounted with NASA Earthdata creds.")
 
-    # Search granules
-    granules = earthaccess.search_data(
-        short_name=collection,
-        temporal=(start_date, end_date),
-        bounding_box=bbox,
-    )
-    granules_list = list(granules) if not isinstance(granules, list) else granules
-    if logger:
-        logger.info(f"HLS search returned {len(granules_list)} granules")
-
-    # Best-effort skip: if we can map granules to filenames and they already exist on disk/DB, skip them.
-    if existing_filenames:
-        def _granule_filenames(g) -> List[str]:
-            names: List[str] = []
-            try:
-                links = g.data_links() if hasattr(g, "data_links") else []
-            except Exception:
-                links = []
-            if not links:
-                try:
-                    links = getattr(g, "links", []) or []
-                except Exception:
-                    links = []
-            for link in links or []:
-                href = None
-                if isinstance(link, dict):
-                    href = link.get("href")
-                elif isinstance(link, str):
-                    href = link
-                if not href:
-                    continue
-                try:
-                    name = Path(str(href)).name
-                except Exception:
-                    name = str(href).rsplit("/", 1)[-1]
-                if name:
-                    names.append(name)
-            return names
-
-        keep: List[Any] = []
-        skipped = 0
-        for g in granules_list:
-            names = _granule_filenames(g)
-            if names and all(n in existing_filenames for n in names):
-                skipped += 1
-                continue
-            keep.append(g)
-        if skipped and logger:
-            logger.info(f"HLS skip: {skipped} granules already present in storage/DB")
-        granules_list = keep
-
-    if not granules_list:
+    # Split the requested range into smaller windows so each batch does search → download soon after,
+    # reducing HTTP 403s from expired LP DAAC / CloudFront pre-signed URLs on long runs.
+    chunk_days = max(0, int(config_store.get_int("HLS_DOWNLOAD_DATE_CHUNK_DAYS", 7)))
+    windows = _split_iso_date_range(start_date, end_date, chunk_days)
+    if not windows:
         return HLSDownloadResult(
             outdir=str(out_path),
             collection=collection,
@@ -1184,9 +1229,44 @@ def download_hls(
             downloaded_files=[],
         )
 
-    # Download
-    downloaded: Sequence[str] = earthaccess.download(granules_list, str(out_path))
-    downloaded_files = [str(p) for p in downloaded] if downloaded else []
+    if logger and len(windows) > 1:
+        logger.info(
+            f"HLS date chunking: {len(windows)} windows (HLS_DOWNLOAD_DATE_CHUNK_DAYS={chunk_days}) "
+            "so downloads use fresh NASA links."
+        )
+
+    downloaded_files: List[str] = []
+    granules_to_download = 0
+    total_skipped_existing = 0
+
+    for wi, (w_start, w_end) in enumerate(windows):
+        if logger:
+            logger.info(f"HLS window {wi + 1}/{len(windows)}: {w_start} .. {w_end}")
+        earthaccess.login(strategy="netrc", persist=False)
+        granules = earthaccess.search_data(
+            short_name=collection,
+            temporal=(w_start, w_end),
+            bounding_box=bbox,
+        )
+        granules_list = list(granules) if not isinstance(granules, list) else granules
+        if logger:
+            logger.info(f"HLS search returned {len(granules_list)} granules in this window")
+
+        granules_list, skipped = _filter_granules_existing(granules_list, existing_filenames)
+        total_skipped_existing += skipped
+        if not granules_list:
+            continue
+
+        granules_to_download += len(granules_list)
+        try:
+            batch = earthaccess.download(granules_list, str(out_path))
+        except Exception as e:
+            raise RuntimeError(_format_hls_download_failure(e)) from e
+        if batch:
+            downloaded_files.extend(str(p) for p in batch)
+
+    if total_skipped_existing and logger:
+        logger.info(f"HLS skip: {total_skipped_existing} granules already present in storage/DB")
 
     if logger:
         logger.info(f"HLS downloaded {len(downloaded_files)} files into {outdir}")
@@ -1196,7 +1276,7 @@ def download_hls(
         collection=collection,
         time_bounds=(start_date, end_date),
         bbox=bbox,
-        granules_found=len(granules_list),
+        granules_found=granules_to_download,
         files_downloaded=len(downloaded_files),
         downloaded_files=downloaded_files,
     )

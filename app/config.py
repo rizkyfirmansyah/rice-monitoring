@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     S2_DOWNLOAD_WORKERS: int = 4
     # Number of parallel workers for S1 product downloads (within a month batch).
     S1_DOWNLOAD_WORKERS: int = 4
+    # HLS via earthaccess: split date range into windows of this many days (0 = single window).
+    HLS_DOWNLOAD_DATE_CHUNK_DAYS: int = 7
     
     # API Configuration
     API_HOST: str = "0.0.0.0"
