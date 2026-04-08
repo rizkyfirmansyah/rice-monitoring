@@ -333,7 +333,7 @@ class SentinelToolkitService:
 
                 # Default behavior: skip Thredds for S1/S2 and use Copernicus catalog path first
                 # This avoids frequent 404/monthly catalog gaps from Thredds in cron runs
-                skip_thredds = bool(config_store.get_bool("S1_S2_SKIP_THREDDS", True))
+                skip_thredds = bool(config_store.get_bool_env_first("S1_S2_SKIP_THREDDS", True))
                 rc = None
                 if not (col in ("s1", "s2") and skip_thredds):
                     try:

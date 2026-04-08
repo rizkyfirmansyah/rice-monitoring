@@ -125,6 +125,30 @@ def get_bool(key: str, default: bool = False) -> bool:
     return bool(default)
 
 
+def get_bool_env_first(key: str, default: bool = False) -> bool:
+    """
+    Resolution order (highest priority first):
+
+    1. **Process environment** — `os.environ[key]` when set and non-empty (e.g. from `.env` via
+       Docker `env_file` or `environment:`). This wins over Postgres and over the `default` argument.
+    2. **Config store** — `get_bool` / `refresh()` snapshot (Postgres `ConfigVar` merged with env
+       in `refresh()`, where DB overwrites env for cached keys — but this path is skipped if step 1 applied).
+    3. **`default`** — only if the key is absent from both env (step 1) and resolved store (step 2).
+
+    Use for operator flags like `S1_S2_SKIP_THREDDS` where `.env` must override UI/DB config.
+    """
+    k = str(key)
+    raw = os.environ.get(k)
+    if raw is not None and str(raw).strip() != "":
+        s = str(raw).strip().upper()
+        if s in ("1", "YES", "TRUE", "ON", "Y"):
+            return True
+        if s in ("0", "NO", "FALSE", "OFF", "N"):
+            return False
+        return bool(default)
+    return get_bool(k, default)
+
+
 
 
 
