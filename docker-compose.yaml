@@ -178,6 +178,7 @@ services:
       - geoserver_data:/var/local/geoserver
       - ./data/results/inference:/var/local/geoserver/data/inference:ro
       - ./data:/var/local/geoserver/data/rice_monitoring:ro
+      - ./deploy/geoserver/web.xml:/usr/local/tomcat/webapps/geoserver/WEB-INF/web.xml:ro
     networks:
       - rice-monitoring
     restart: unless-stopped

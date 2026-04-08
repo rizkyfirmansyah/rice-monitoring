@@ -1,4 +1,4 @@
-.PHONY: help build up down logs restart clean init-db test
+.PHONY: help build up down logs restart clean init-db test geoserver-webxml recreate-geoserver
 
 help: ## Show this help message
 	@echo 'Usage: make [target]'
@@ -9,8 +9,14 @@ help: ## Show this help message
 build: ## Build all Docker images
 	docker-compose build
 
-up: ## Start all services
+up: geoserver-webxml ## Start all services
 	docker-compose up -d
+
+geoserver-webxml: ## Render deploy/geoserver/web.xml from DOMAIN_NAME
+	python3 scripts/render_geoserver_webxml.py
+
+recreate-geoserver: geoserver-webxml ## Recreate geoserver with refreshed web.xml
+	docker-compose up -d --force-recreate geoserver
 
 down: ## Stop all services
 	docker-compose down

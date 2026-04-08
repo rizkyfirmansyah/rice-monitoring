@@ -97,3 +97,4 @@ data/results/pairs_index.csv
 
 *.ipynb
 scripts/README_PHENOLOGY.md
+deploy/geoserver/web.xml
