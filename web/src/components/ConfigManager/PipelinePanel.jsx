@@ -127,8 +127,12 @@ export default function PipelinePanel({
     () => sortedRecentPipelines.filter((p) => String(p?.status || '').toLowerCase() === 'completed'),
     [sortedRecentPipelines]
   );
+  const failedPipelines = useMemo(
+    () => sortedRecentPipelines.filter((p) => String(p?.status || '').toLowerCase() === 'failed'),
+    [sortedRecentPipelines]
+  );
   const otherPipelines = useMemo(
-    () => sortedRecentPipelines.filter((p) => !['running', 'completed'].includes(String(p?.status || '').toLowerCase())),
+    () => sortedRecentPipelines.filter((p) => !['running', 'completed', 'failed'].includes(String(p?.status || '').toLowerCase())),
     [sortedRecentPipelines]
   );
 
@@ -611,7 +615,7 @@ export default function PipelinePanel({
                 <strong>Recent pipelines</strong>
                 <span style={{ fontSize: '0.85rem', color: '#666' }}>({sortedRecentPipelines.length})</span>
                 <span style={{ fontSize: '0.85rem', color: '#666', marginLeft: '0.25rem' }}>
-                  Running: {runningPipelines.length} • Completed: {completedPipelines.length} • Other: {otherPipelines.length}
+                  Running: {runningPipelines.length} • Completed: {completedPipelines.length} • Failed: {failedPipelines.length} • Other: {otherPipelines.length}
                 </span>
               </div>
             </div>
@@ -635,6 +639,13 @@ export default function PipelinePanel({
                       </div>
                     )}
                     {completedPipelines.map(renderPipelineRow)}
+
+                    {failedPipelines.length > 0 && (
+                      <div className="pipeline-hint" style={{ margin: '0.75rem 0 0.5rem 0' }}>
+                        <strong>Failed</strong> ({failedPipelines.length})
+                      </div>
+                    )}
+                    {failedPipelines.map(renderPipelineRow)}
 
                     {otherPipelines.length > 0 && (
                       <div className="pipeline-hint" style={{ margin: '0.75rem 0 0.5rem 0' }}>
