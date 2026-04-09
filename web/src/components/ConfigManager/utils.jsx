@@ -41,7 +41,7 @@ const formatNaiveTimestampAsLocal = (value) => {
 
 // Hide runtime-managed variables from the UI.
 export const HIDDEN_PREFIXES = ['BALI_'];
-export const HIDDEN_KEYS = ['AOI_SLUG'];
+export const HIDDEN_KEYS = ['AOI_SLUG', 'GDAL_DATA', 'REDIS_USERNAME'];
 
 export const isHiddenKey = (key) => {
   if (!key) return false;
@@ -69,17 +69,12 @@ export const groupedVariables = {
     'CDSE_PASSWORD',
     'CDSE_CLIENT_ID',
     'CDSE_CLIENT_SECRET',
-    'OPENEO_MAX_RETRIES',
-    'OPENEO_RETRY_WAIT_SECONDS',
-    'OPENEO_RETRY_WAIT_SECONDS_ON_5XX',
-    'OPENEO_COOLDOWN_SECONDS_ON_429',
-    'OPENEO_COOLDOWN_SECONDS_ON_402',
   ],
   'Sentinel-1 Configuration': ['S1_INDIR', 'S1_OUTDIR'],
   'Data Processing': ['HLS_YEAR', 'DATA_YEAR', 'DATA_YEAR_INFERENCE', 'HLS_DATA_DIR', 'INTERSECTION_THRESHOLD', 'SENSOR', 'FREQUENCY', 'INDEX'],
   'Model Configuration': ['XGB_MODEL_PATH'],
   Redis: ['REDIS_HOST', 'REDIS_PORT', 'REDIS_DB', 'REDIS_PASSWORD', 'REDIS_URL'],
-  'API & Services': ['API_HOST', 'API_PORT', 'API_RELOAD', 'LOG_LEVEL'],
+  'API & Services': ['DOMAIN_NAME', 'NGINX_PORT'],
   GeoServer: [
     'GEOSERVER_URL',
     'GEOSERVER_INTERNAL_URL',

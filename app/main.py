@@ -1326,12 +1326,40 @@ def get_config():
             # Only include variables that look like our config vars
             if any(prefix in key.upper() for prefix in [
                 'WORKDIR', 'DATA', 'BALI', 'GEOSTACK', 'HLS', 'POSTGRES', 
-                'REDIS', 'API', 'RQ', 'LOG', 'SENTINEL', 'RICE', 'SUB_PROVINCE',
-                'PROVINCE', 'SENSOR', 'FREQUENCY', 'INDEX', 'MERGER', 'COG',
-                'CDSE', 'OPENEO',
-                'SBATCH', 'PYTHON', 'BASE_ENV', 'REGENCIES', 'INFERENCE', 'GEOSERVER'
+                'REDIS', 'RQ', 'LOG', 'SENTINEL', 'RICE', 'SUB_PROVINCE',
+                'PROVINCE', 'SENSOR', 'FREQUENCY', 'INDEX',
+                'CDSE', 'OPENEO', 'DOMAIN', 'NGINX',
+                'PYTHON', 'BASE_ENV', 'REGENCIES', 'INFERENCE', 'GEOSERVER'
             ]):
                 env_vars[key] = os.environ[key]
+
+    # Ensure public access keys are present in DB-backed config so UI grouping can display them
+    # even when users have only set values in .env.
+    try:
+        if SessionLocal is not None:
+            seed_defaults = {
+                "DOMAIN_NAME": "",
+                "NGINX_PORT": "80",
+            }
+            db = SessionLocal()
+            try:
+                changed = False
+                for key, fallback in seed_defaults.items():
+                    existing = db.query(ConfigVar).filter(ConfigVar.key == key).first()
+                    if existing is not None:
+                        continue
+                    seed_value = env_vars.get(key, os.environ.get(key, fallback))
+                    row = ConfigVar(key=key, value="" if seed_value is None else str(seed_value))
+                    db.add(row)
+                    env_vars[key] = "" if seed_value is None else str(seed_value)
+                    changed = True
+                if changed:
+                    db.commit()
+            finally:
+                db.close()
+    except Exception:
+        # Non-fatal; return current merged values.
+        pass
     
     return {"variables": env_vars}
 
@@ -1483,7 +1511,7 @@ def get_config_schema():
     detailed_schema = {
         # Database Configuration
         "DATABASE_URL": {
-            "description": "PostgreSQL database connection URL",
+            "description": "PostgreSQL database connection URL\n For example: postgresql://user:password@localhost:port/database_name",
             "type": "string",
             "default": current_values.get("DATABASE_URL", "postgresql://rice_admin:rice_password@localhost:5432/rice_monitoring"),
             "required": False,
@@ -1661,6 +1689,19 @@ def get_config_schema():
             "default": current_values.get("GEOSERVER_STORE_NAME", "inference_store"),
             "required": False
         },
+        "DOMAIN_NAME": {
+            "description": "Public domain name used by reverse proxy and external URLs",
+            "type": "string",
+            "default": current_values.get("DOMAIN_NAME", ""),
+            "required": False
+        },
+        "NGINX_PORT": {
+            "description": "Public listening port exposed by webserver (shown as PUBLIC_PORT in UI)",
+            "type": "integer",
+            "default": current_values.get("NGINX_PORT", "80"),
+            "required": False,
+            "display_name": "PUBLIC_PORT"
+        },
         
         # API Configuration
         "API_HOST": {
@@ -1715,7 +1756,7 @@ def get_config_schema():
             "required": False
         },
         "REDIS_URL": {
-            "description": "Full Redis URL (overrides individual Redis settings)",
+            "description": "Full Redis URL (overrides individual Redis settings)\n For example (default): redis://localhost:6379/0 \n With password: redis://user:password@localhost:port/0",
             "type": "string",
             "default": current_values.get("REDIS_URL", ""),
             "required": False,
