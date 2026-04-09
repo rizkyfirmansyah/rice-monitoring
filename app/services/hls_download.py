@@ -959,10 +959,25 @@ def _fetch_sentinel_from_cdse_openeo(
             except Exception as e:
                 last_err = e
                 msg = str(e)
-                if ("429" in msg) or ("max connections reached" in msg.lower()) or ("Too Many Requests" in msg):
-                    wait_s = max(2, int(config_store.get_int("OPENEO_RETRY_WAIT_SECONDS", 5)))
+                is_rate = ("429" in msg) or ("max connections reached" in msg.lower()) or ("Too Many Requests" in msg)
+                is_transient_backend = (
+                    ("504" in msg)
+                    or ("Gateway Timeout" in msg)
+                    or ("[500]" in msg)
+                    or ("Internal:" in msg)
+                    or ("SPARK_JOB_CANCELLED" in msg)
+                    or ("runaway job" in msg.lower())
+                )
+                if is_rate or is_transient_backend:
+                    if is_rate:
+                        wait_s = max(2, int(config_store.get_int("OPENEO_RETRY_WAIT_SECONDS", 5)))
+                    else:
+                        wait_s = max(10, int(config_store.get_int("OPENEO_RETRY_WAIT_SECONDS_ON_5XX", 30)))
                     if logger:
-                        logger.warning(f"openEO rate limited (attempt {i+1}/{attempts}); retrying in {wait_s}s")
+                        kind = "rate limited" if is_rate else "backend transient error"
+                        logger.warning(
+                            f"openEO {kind} (attempt {i+1}/{attempts}); retrying in {wait_s}s"
+                        )
                     time.sleep(wait_s)
                     continue
                 raise
