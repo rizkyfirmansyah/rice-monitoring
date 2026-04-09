@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 from pathlib import Path
 from datetime import timedelta
+import logging
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -25,6 +26,8 @@ app = FastAPI(
     description="A microservice to orchestrate Sentinel & Landsat data processing for rice paddy monitoring",
     version="2.0.0"
 )
+
+logger = logging.getLogger(__name__)
 
 app.add_middleware(
     CORSMiddleware,
@@ -150,6 +153,42 @@ def _seed_config_vars_from_env_if_empty() -> None:
 def _startup_load_config_vars():
     _seed_config_vars_from_env_if_empty()
     _load_config_vars_from_db_into_environ()
+    _initialize_geoserver_instance()
+
+
+def _initialize_geoserver_instance() -> None:
+    """
+    Best-effort GeoServer bootstrap from runtime configuration.
+
+    Only these runtime keys are used for instance initialization:
+    - GEOSERVER_WORKSPACE
+    - GEOSERVER_STORE_NAME
+    """
+    import os
+
+    try:
+        from app.services.geoserver import GeoServerClient
+
+        workspace = (
+            os.environ.get("GEOSERVER_WORKSPACE")
+            or getattr(settings, "GEOSERVER_WORKSPACE", None)
+            or "rice_monitoring"
+        )
+        store_name = (
+            os.environ.get("GEOSERVER_STORE_NAME")
+            or getattr(settings, "GEOSERVER_STORE_NAME", None)
+            or "inference_store"
+        )
+
+        client = GeoServerClient(workspace=str(workspace))
+        client.create_workspace(str(workspace))
+
+        # Optional datastore bootstrap when DB URL is available.
+        db_url = os.environ.get("DATABASE_URL") or getattr(settings, "DATABASE_URL", None)
+        if db_url and store_name:
+            client.create_postgis_datastore(str(store_name), str(db_url), schema="public")
+    except Exception as e:
+        logger.warning(f"GeoServer initialization skipped: {e}")
 
 
 # Pydantic models for request/response

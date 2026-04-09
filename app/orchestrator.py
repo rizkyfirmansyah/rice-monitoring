@@ -1939,7 +1939,11 @@ class PipelineOrchestrator:
             years = config.get("years")
             months = config.get("months")
             geoserver_postgis_publish = config.get("geoserver_postgis_publish", False)
-            geoserver_store_name = config.get("geoserver_store_name")
+            geoserver_store_name = (
+                config.get("geoserver_store_name")
+                or os.environ.get("GEOSERVER_STORE_NAME")
+                or settings.GEOSERVER_STORE_NAME
+            )
             geoserver_table_name = config.get("geoserver_table_name")
             geoserver_schema = config.get("geoserver_schema", "public")
 

@@ -244,15 +244,20 @@ def create_rice_style_sld() -> str:
 
 
 def publish_tif_as_raster(tif_path: Path, layer_name: str, 
-                          geoserver_client: GeoServerClient) -> bool:
+                          geoserver_client: GeoServerClient,
+                          store_name: Optional[str] = None) -> bool:
     """Publish TIF file directly as raster layer in GeoServer"""
     try:
         # Ensure workspace exists
         geoserver_client.create_workspace()
         
-        # Create coverage store pointing to the directory containing TIF files
-        # Each TIF needs its own store, so use layer_name as store_name
-        store_name = f"raster_{layer_name}"
+        # Use configured global store name for GeoServer publish initialization.
+        store_name = (
+            store_name
+            or os.environ.get("GEOSERVER_STORE_NAME")
+            or settings.GEOSERVER_STORE_NAME
+            or "inference_store"
+        )
         store_path = str(tif_path.parent)
         geoserver_client.create_datastore(store_name, store_type="coverage", path=store_path)
         
@@ -287,6 +292,7 @@ def publish_tif_as_vector(
     collection: Optional[str] = None,
     years: Optional[str] = None,
     months: Optional[str] = None,
+    geoserver_store_name: Optional[str] = None,
 ) -> PublishResult:
     """Convert TIF to vector and publish as vector layer in GeoServer"""
     try:
@@ -324,7 +330,12 @@ def publish_tif_as_vector(
             geoserver_client.create_workspace()
             
             # Create data store pointing to the shapefile itself (GeoServer expects a .shp URL)
-            store_name = "inference_vectors"
+            store_name = (
+                geoserver_store_name
+                or os.environ.get("GEOSERVER_STORE_NAME")
+                or settings.GEOSERVER_STORE_NAME
+                or "inference_store"
+            )
             store_path = str(output_shp)
             if geoserver_data_root:
                 try:
@@ -442,16 +453,27 @@ def process_inference_results(
                     collection,
                     years,
                     months,
+                    geoserver_store_name,
                 )
                 if output_format == "postgis" and geoserver_postgis_publish:
                     table_name = geoserver_table_name or f"{layer_name}_rice_classification"
-                    store_name = geoserver_store_name or table_name
+                    store_name = (
+                        geoserver_store_name
+                        or os.environ.get("GEOSERVER_STORE_NAME")
+                        or settings.GEOSERVER_STORE_NAME
+                        or "inference_store"
+                    )
                     db_url = os.environ.get("DATABASE_URL") or settings.DATABASE_URL
                     if db_url and geoserver_client:
                         if geoserver_client.create_postgis_datastore(store_name, db_url, schema=geoserver_schema):
                             geoserver_client.publish_vector_layer(table_name, store_name)
             else:  # raster
-                success = publish_tif_as_raster(tif_path, layer_name, geoserver_client)
+                success = publish_tif_as_raster(
+                    tif_path,
+                    layer_name,
+                    geoserver_client,
+                    geoserver_store_name,
+                )
                 outcome = "published" if success else "failed"
             
             if outcome == "published":
