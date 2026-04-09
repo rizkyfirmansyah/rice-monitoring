@@ -39,7 +39,9 @@ services:
       --ServerApp.trust_xheaders=True
       "
     networks:
-      - rice-monitoring
+      rice-monitoring:
+        aliases:
+          - notebook
     restart: unless-stopped
 
 networks:
