@@ -1,0 +1,47 @@
+services:
+  notebook:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: rice-monitoring-notebook
+    # platform: linux/amd64
+    ports:
+      - "${NOTEBOOK_PORT:-8889}:8888"
+    environment:
+      - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
+      - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+      - PYTHONPATH=/app
+      - JUPYTER_TOKEN=${NOTEBOOK_TOKEN:-rice-monitoring}
+      - JUPYTER_PORT=8888
+      - HOME=/root
+      # Keep geospatial runtime settings aligned with API/worker containers.
+      - PROJ_LIB=/opt/conda/envs/rice-monitoring/share/proj
+      - GDAL_DATA=/opt/conda/envs/rice-monitoring/share/gdal
+      - PROJ_NETWORK=OFF
+      - GTIFF_SRS_SOURCE=EPSG
+    volumes:
+      - ./:/app
+      - ./.env:/app/.env
+      - ./.netrc:/root/.netrc:ro
+    working_dir: /app/scripts
+    command: >
+      bash -lc "
+      python -m pip install --no-cache-dir jupyterlab ipykernel &&
+      python -m ipykernel install --user --name rice-monitoring --display-name 'Python (rice-monitoring)' &&
+      jupyter lab
+      --ip=0.0.0.0
+      --port=$${JUPYTER_PORT}
+      --no-browser
+      --ServerApp.base_url=/notebook
+      --ServerApp.token=$${JUPYTER_TOKEN}
+      --ServerApp.allow_origin='*'
+      --ServerApp.disable_check_xsrf=True
+      --ServerApp.trust_xheaders=True
+      "
+    networks:
+      - rice-monitoring
+    restart: unless-stopped
+
+networks:
+  rice-monitoring:
+    external: true

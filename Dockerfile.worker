@@ -37,7 +37,7 @@ COPY environment.yml .
 # Create conda environment using mamba (better dependency solver)
 RUN mamba env create -f environment.yml && \
     mamba clean -afy && \
-    echo "conda activate rice-monitoring" >> ~/.bashrc
+    echo "mamba activate rice-monitoring" >> ~/.bashrc
 
 # Make conda environment available in PATH
 ENV PATH="/opt/conda/envs/rice-monitoring/bin:$PATH"

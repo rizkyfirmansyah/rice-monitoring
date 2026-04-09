@@ -1,4 +1,4 @@
-.PHONY: help build up down logs restart clean init-db test geoserver-webxml recreate-geoserver
+.PHONY: help build up notebook down logs restart clean init-db test geoserver-webxml recreate-geoserver reload-nginx
 
 help: ## Show this help message
 	@echo 'Usage: make [target]'
@@ -11,6 +11,9 @@ build: ## Build all Docker images
 
 up: geoserver-webxml ## Start all services
 	docker-compose up -d
+
+notebook: ## Start notebook service (docker-compose.notebook.yaml)
+	docker-compose -f docker-compose.notebook.yaml up -d --build
 
 geoserver-webxml: ## Render deploy/geoserver/web.xml from DOMAIN_NAME
 	python3 scripts/render_geoserver_webxml.py
@@ -35,6 +38,9 @@ restart: ## Restart all services
 
 restart-api: ## Restart API service
 	docker-compose restart api
+
+reload-nginx: ## Reload nginx config in running container
+	docker-compose exec nginx nginx -s reload
 
 restart-workers: ## Restart all workers
 	docker-compose restart worker-sentinel worker-rs-preprocessing worker-rice-training worker-rice-inference worker-default
