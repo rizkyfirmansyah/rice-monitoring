@@ -1328,6 +1328,7 @@ def get_config():
                 'WORKDIR', 'DATA', 'BALI', 'GEOSTACK', 'HLS', 'POSTGRES', 
                 'REDIS', 'API', 'RQ', 'LOG', 'SENTINEL', 'RICE', 'SUB_PROVINCE',
                 'PROVINCE', 'SENSOR', 'FREQUENCY', 'INDEX', 'MERGER', 'COG',
+                'CDSE', 'OPENEO',
                 'SBATCH', 'PYTHON', 'BASE_ENV', 'REGENCIES', 'INFERENCE', 'GEOSERVER'
             ]):
                 env_vars[key] = os.environ[key]
@@ -1525,6 +1526,62 @@ def get_config_schema():
             "description": "ESA SNAP GPT executable path (e.g., /esa-snap/bin/gpt)",
             "type": "string",
             "default": current_values.get("GPT_EXE", "/esa-snap/bin/gpt"),
+            "required": False
+        },
+        "CDSE_USERNAME": {
+            "description": "Copernicus Data Space username for OData/password-grant fallback",
+            "type": "string",
+            "default": current_values.get("CDSE_USERNAME", ""),
+            "required": False
+        },
+        "CDSE_PASSWORD": {
+            "description": "Copernicus Data Space password for OData/password-grant fallback",
+            "type": "string",
+            "default": current_values.get("CDSE_PASSWORD", ""),
+            "required": False,
+            "sensitive": True
+        },
+        "CDSE_CLIENT_ID": {
+            "description": "Copernicus Data Space OAuth client id for openEO fallback\n Read: https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/Overview/Authentication.html",
+            "type": "string",
+            "default": current_values.get("CDSE_CLIENT_ID", ""),
+            "required": False
+        },
+        "CDSE_CLIENT_SECRET": {
+            "description": "Copernicus Data Space OAuth client secret for openEO fallback",
+            "type": "string",
+            "default": current_values.get("CDSE_CLIENT_SECRET", ""),
+            "required": False,
+            "sensitive": True
+        },
+        "OPENEO_MAX_RETRIES": {
+            "description": "Maximum openEO retries per product (for 429/5xx transient failures)",
+            "type": "integer",
+            "default": current_values.get("OPENEO_MAX_RETRIES", "3"),
+            "required": False
+        },
+        "OPENEO_RETRY_WAIT_SECONDS": {
+            "description": "Retry wait (seconds) for openEO 429 rate limits",
+            "type": "integer",
+            "default": current_values.get("OPENEO_RETRY_WAIT_SECONDS", "5"),
+            "required": False
+        },
+        "OPENEO_RETRY_WAIT_SECONDS_ON_5XX": {
+            "description": "Retry wait (seconds) for openEO 500/504/SPARK transient failures",
+            "type": "integer",
+            "default": current_values.get("OPENEO_RETRY_WAIT_SECONDS_ON_5XX", "30"),
+            "required": False
+        },
+        "OPENEO_COOLDOWN_SECONDS_ON_429": {
+            "description": "Cooldown (seconds) before retrying openEO after repeated 429s",
+            "type": "integer",
+            "default": current_values.get("OPENEO_COOLDOWN_SECONDS_ON_429", "120"),
+            "required": False
+        },
+        "OPENEO_COOLDOWN_SECONDS_ON_402": {
+            "description": "Cooldown (seconds) before retrying openEO after 402 PaymentRequired",
+            "type": "integer",
+            "default": current_values.get("OPENEO_COOLDOWN_SECONDS_ON_402", "3600"),
             "required": False
         },
 

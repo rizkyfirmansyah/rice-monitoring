@@ -32,6 +32,7 @@ TOKEN_URL = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/
 CATALOGUE_BASE = "https://catalogue.dataspace.copernicus.eu/odata/v1"
 DOWNLOAD_BASES = [
     "https://catalogue.dataspace.copernicus.eu/odata/v1",
+    "https://download.dataspace.copernicus.eu/odata/v1",
 ]
 
 
@@ -82,16 +83,26 @@ def search_product(product_name: str, headers: dict) -> Tuple[Optional[str], str
 
 
 def _do_download_test(download_url: str, headers: dict) -> Tuple[int, str]:
-    """Attempt GET on download URL. Returns (status_code, error_detail). Not a pytest test."""
-    resp = requests.get(download_url, headers=headers, stream=True, timeout=30)
-    status = resp.status_code
-    detail = ""
-    if status != 200:
-        try:
-            detail = resp.text[:500] if resp.text else resp.reason or ""
-        except Exception:
-            detail = str(resp.reason)
-    return status, detail
+    """Attempt GET while preserving auth across redirects."""
+    url = download_url
+    max_redirects = 8
+    for _ in range(max_redirects):
+        resp = requests.get(url, headers=headers, stream=True, timeout=30, allow_redirects=False)
+        if resp.status_code in (301, 302, 303, 307, 308):
+            next_url = resp.headers.get("Location")
+            if not next_url:
+                return resp.status_code, "Redirect response missing Location header"
+            url = next_url
+            continue
+        status = resp.status_code
+        detail = ""
+        if status != 200:
+            try:
+                detail = resp.text[:500] if resp.text else resp.reason or ""
+            except Exception:
+                detail = str(resp.reason)
+        return status, detail
+    return 599, "Too many redirects while resolving CDSE download URL"
 
 
 def run_diagnostics(product_name: Optional[str] = None, outdir: Optional[str] = None):
