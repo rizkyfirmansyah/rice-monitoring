@@ -99,11 +99,12 @@ def _looks_like_http_url(path_or_url: str) -> bool:
 def _local_sentinel_product_path(collection: str, year_dir: Path, catalog_name: str) -> Path:
     """
     On-disk path for a Sentinel product. CDSE/SARA catalogue entries often use a .SAFE Name while
-    the OData download is a zip archive; SNAP GRD processing expects a .zip path for S1.
+    the OData download is a zip archive. Normalize .SAFE names to .zip so we don't store both
+    .SAFE and .zip representations for the same Sentinel granule.
     """
     name = Path(str(catalog_name)).name
     c = str(collection).lower()
-    if c == "s1" and name.lower().endswith(".safe"):
+    if c in ("s1", "s2") and name.lower().endswith(".safe"):
         return year_dir / (Path(name).stem + ".zip")
     return year_dir / name
 
