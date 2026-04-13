@@ -8,9 +8,10 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 import rasterio
+from rasterio.coords import BoundingBox
 from rasterio.enums import Resampling
 from rasterio.errors import RasterioError
-from rasterio.warp import reproject
+from rasterio.warp import reproject, transform_bounds
 
 from .paths import RiceMapperPaths
 from app.services import config_store
@@ -80,6 +81,22 @@ def _validate_s1_raw_for_reproject(src_path: Path, src: Any, *, min_bands: int =
         raise ValueError("degenerate geotransform (near-zero pixel width/height)")
 
 
+def _rect_intersection_area(a: BoundingBox, b: BoundingBox) -> float:
+    left = max(float(a.left), float(b.left))
+    right = min(float(a.right), float(b.right))
+    bottom = max(float(a.bottom), float(b.bottom))
+    top = min(float(a.top), float(b.top))
+    if right <= left or top <= bottom:
+        return 0.0
+    return float(right - left) * float(top - bottom)
+
+
+def _rect_area(bb: BoundingBox) -> float:
+    w = max(0.0, float(bb.right) - float(bb.left))
+    h = max(0.0, float(bb.top) - float(bb.bottom))
+    return w * h
+
+
 def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = None) -> Dict[str, Any]:
     """
     Reference equivalent of submit_reprojection_S1A.sh:
@@ -146,6 +163,7 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
         dst_transform = t.transform
         dst_h, dst_w = t.height, t.width
         dst_profile = t.profile.copy()
+        tpl_bounds = t.bounds
 
     rs = _resolve_resampling(cfg.resampling)
     processed = 0
@@ -164,11 +182,38 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
                         f"S1 raw raster failed validation (check Step-1 / pinned S1 directory): "
                         f"{src_path} — {ve}"
                     ) from ve
+                src_bounds_dst = None
+                try:
+                    src_bounds_dst = transform_bounds(
+                        src.crs, dst_crs, *src.bounds, densify_pts=21
+                    )
+                except Exception:
+                    # Keep None and proceed; warp itself may still work for some unusual transforms.
+                    src_bounds_dst = None
+                if src_bounds_dst is not None:
+                    src_bb = BoundingBox(*src_bounds_dst)
+                    ov_area = _rect_intersection_area(src_bb, tpl_bounds)
+                    tpl_area = _rect_area(tpl_bounds)
+                    src_area = _rect_area(src_bb)
+                    ov_tpl_pct = (100.0 * ov_area / tpl_area) if tpl_area > 0 else 0.0
+                    ov_src_pct = (100.0 * ov_area / src_area) if src_area > 0 else 0.0
+                    if ov_area <= 0.0:
+                        skipped += 1
+                        log.warning(
+                            f"[rice_mapper_lib] s1_reproject: skipping {src_path.name} "
+                            "because transformed source bounds do not intersect template bounds "
+                            f"(src_in_tpl_crs={src_bb}, template={tpl_bounds})."
+                        )
+                        continue
+                else:
+                    ov_tpl_pct = -1.0
+                    ov_src_pct = -1.0
                 nb = int(src.count)
                 log.info(
                     f"[rice_mapper_lib] s1_reproject: warping {src_path.name} "
                     f"shape={src.width}x{src.height} bands={nb} crs={src.crs} "
-                    f"-> template {dst_w}x{dst_h}"
+                    f"-> template {dst_w}x{dst_h} "
+                    f"overlap(template={ov_tpl_pct:.2f}%, source={ov_src_pct:.2f}%)"
                 )
                 # Reproject into on-disk bands instead of one huge (bands,H,W) array.
                 # Full in-memory destination often triggers GDAL "Chunk and warp failed"
