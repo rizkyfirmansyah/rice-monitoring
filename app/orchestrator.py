@@ -2268,6 +2268,22 @@ class PipelineOrchestrator:
             self.db_session.commit()
             
             results = {}
+
+            def _latest_pipeline_job_id(job_types: List[str]) -> Optional[int]:
+                for jt in job_types:
+                    try:
+                        j = (
+                            self.db_session.query(Job)
+                            .filter(Job.pipeline_id == int(pipeline.id), Job.job_type == str(jt))
+                            .order_by(Job.completed_at.desc(), Job.id.desc())
+                            .first()
+                        )
+                        if j is not None:
+                            return int(j.id)
+                    except Exception:
+                        continue
+                return None
+
             for idx, step in enumerate(pipeline_config["steps"]):
                 pipeline.current_step = idx
                 self.db_session.commit()
@@ -2312,6 +2328,14 @@ class PipelineOrchestrator:
                     }
                     
                 elif step_type == "rs_preprocessing":
+                    step1_result = (
+                        results.get("sentinel_download") or results.get("sentinel_process") or {}
+                    )
+                    step1_jid = step1_result.get("job_id") or _latest_pipeline_job_id(
+                        ["sentinel_download", "sentinel_process"]
+                    )
+                    if step1_jid and not step_config.get("step1_job_id"):
+                        step_config["step1_job_id"] = int(step1_jid)
                     job = self.create_job("rs_preprocessing", step_config, pipeline_id=pipeline.id)
                     self.execute_rs_preprocessing(job, step_config)
                     results[step_name] = {
@@ -2364,6 +2388,22 @@ class PipelineOrchestrator:
             self.db_session.commit()
 
             results: Dict[str, Any] = dict(pipeline.results or {})
+
+            def _latest_pipeline_job_id(job_types: List[str]) -> Optional[int]:
+                for jt in job_types:
+                    try:
+                        j = (
+                            self.db_session.query(Job)
+                            .filter(Job.pipeline_id == int(pipeline.id), Job.job_type == str(jt))
+                            .order_by(Job.completed_at.desc(), Job.id.desc())
+                            .first()
+                        )
+                        if j is not None:
+                            return int(j.id)
+                    except Exception:
+                        continue
+                return None
+
             for idx, step in enumerate(pipeline_config["steps"]):
                 # Allow API-triggered cancellation to stop remaining steps.
                 self.db_session.refresh(pipeline)
@@ -2398,9 +2438,11 @@ class PipelineOrchestrator:
                     step1_result = (
                         results.get("sentinel_download") or results.get("sentinel_process") or {}
                     )
-                    step1_jid = step1_result.get("job_id")
+                    step1_jid = step1_result.get("job_id") or _latest_pipeline_job_id(
+                        ["sentinel_download", "sentinel_process"]
+                    )
                     if step1_jid and not step_config.get("step1_job_id"):
-                        step_config["step1_job_id"] = step1_jid
+                        step_config["step1_job_id"] = int(step1_jid)
 
                 if step_type == "rice_training":
                     step1_result = (
