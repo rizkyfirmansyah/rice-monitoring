@@ -27,6 +27,8 @@ class ReprojectS1Config:
     src_nodata: float = -9999.0
     dst_nodata: float = -9999.0
     resampling: str = "bilinear"
+    # When set (e.g. from Step-1 TIME_BOUNDS), fixes .../s1/<year>/ selection and disables "latest year" fallback.
+    data_year: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,7 @@ class ExtractVVVHConfig:
     out_vv_dir: Optional[str] = None
     out_vh_dir: Optional[str] = None
     nodata: float = -9999.0
+    data_year: Optional[int] = None
 
 
 def _all_tifs(root: Path):
@@ -86,7 +89,8 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
     paths = cfg.paths
     paths.ensure_dirs()
 
-    year = int(config_store.get_int("DATA_YEAR", 2024))
+    explicit_year = cfg.data_year is not None
+    year = int(cfg.data_year) if explicit_year else int(config_store.get_int("DATA_YEAR", 2024))
     in_dir = Path(cfg.in_dir) if cfg.in_dir else Path(config_store.get_str("BALI_S1_RAW_DIR", str(paths.base / "S1A" / str(year))))
     out_dir = Path(cfg.out_dir) if cfg.out_dir else Path(config_store.get_str("BALI_S1_DIR", str(paths.base / "S1A" / f"{year}_utm_grid_template")))
     tpl = Path(cfg.template_tif) if cfg.template_tif else Path(config_store.get_str("BALI_TEMPLATE_TIF", str(paths.template_tif)))
@@ -108,15 +112,15 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
 
     inputs = _all_tifs(in_dir)
     if not inputs:
-        # If raw directory contains year subdirectories, prefer:
-        # 1) target year if it has tifs, else
-        # 2) latest year that actually has tif files.
+        # If raw directory contains year subdirectories, prefer DATA_YEAR / cfg.data_year folder.
         year_dir = in_dir / str(year)
         if year_dir.exists():
-            inputs = _all_tifs(year_dir)
-            if inputs:
+            cand = _all_tifs(year_dir)
+            if cand:
+                inputs = cand
                 in_dir = year_dir
-        if not inputs:
+        if not inputs and not explicit_year:
+            # Legacy: no explicit year from Step-1 — use latest numeric subdir that contains tifs.
             year_subdirs = sorted([p for p in in_dir.iterdir() if p.is_dir() and p.name.isdigit()])
             for cand_dir in reversed(year_subdirs):
                 cand = _all_tifs(cand_dir)
@@ -124,6 +128,16 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
                     inputs = cand
                     in_dir = cand_dir
                     break
+        if not inputs and explicit_year:
+            digit_dirs = sorted(
+                [p.name for p in in_dir.iterdir() if p.is_dir() and p.name.isdigit()],
+                key=lambda x: int(x),
+            )
+            raise FileNotFoundError(
+                f"No S1 GeoTIFFs for data_year={year} under {in_dir}. "
+                f"Numeric year subdirs present: {digit_dirs}. "
+                "Align Step-1 TIME_BOUNDS/YEARS with downloaded data, or clear stray year folders."
+            )
     if not inputs:
         raise FileNotFoundError(f"No tif files found in S1 raw input directory: {in_dir}")
 
@@ -208,7 +222,7 @@ def extract_vv_vh_regrid(*, cfg: ExtractVVVHConfig, logger: Optional[Any] = None
     paths = cfg.paths
     paths.ensure_dirs()
 
-    year = int(config_store.get_int("DATA_YEAR", 2024))
+    year = int(cfg.data_year) if cfg.data_year is not None else int(config_store.get_int("DATA_YEAR", 2024))
     in_dir = Path(cfg.in_dir) if cfg.in_dir else Path(config_store.get_str("BALI_S1_DIR", str(paths.base / "S1A" / f"{year}_utm_grid_template")))
     out_vv = Path(cfg.out_vv_dir) if cfg.out_vv_dir else Path(config_store.get_str("BALI_VV_DIR", str(in_dir / "VV")))
     out_vh = Path(cfg.out_vh_dir) if cfg.out_vh_dir else Path(config_store.get_str("BALI_VH_DIR", str(in_dir / "VH")))

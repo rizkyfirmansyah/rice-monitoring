@@ -517,6 +517,8 @@ class RiceInferenceService:
             elif step_type in ("reproject_s1", "reproject_s1_to_template"):
                 aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
+                _dy = step_cfg.get("data_year")
+                _dy_opt = int(_dy) if _dy is not None else None
                 result = reproject_s1_to_template(
                     cfg=ReprojectS1Config(
                         paths=p2,
@@ -526,6 +528,7 @@ class RiceInferenceService:
                         src_nodata=float(step_cfg.get("src_nodata", -9999.0)),
                         dst_nodata=float(step_cfg.get("dst_nodata", -9999.0)),
                         resampling=str(step_cfg.get("resampling", "bilinear")),
+                        data_year=_dy_opt,
                     ),
                     logger=self.logger,
                 )
@@ -534,6 +537,8 @@ class RiceInferenceService:
             elif step_type in ("extract_vv_vh", "extract_vv_vh_regrid"):
                 aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
+                _dy2 = step_cfg.get("data_year")
+                _dy2_opt = int(_dy2) if _dy2 is not None else None
                 result = extract_vv_vh_regrid(
                     cfg=ExtractVVVHConfig(
                         paths=p2,
@@ -541,6 +546,7 @@ class RiceInferenceService:
                         out_vv_dir=step_cfg.get("vv_dir"),
                         out_vh_dir=step_cfg.get("vh_dir"),
                         nodata=float(step_cfg.get("nodata", -9999.0)),
+                        data_year=_dy2_opt,
                     ),
                     logger=self.logger,
                 )

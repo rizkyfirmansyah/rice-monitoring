@@ -268,6 +268,51 @@ class PipelineOrchestrator:
             return out
         return []
 
+    @staticmethod
+    def _parse_time_bound(raw: Any) -> Optional[datetime]:
+        """Parse one Step-1 TIME_BOUNDS / time_bounds entry (string or datetime-like)."""
+        if raw is None:
+            return None
+        if isinstance(raw, datetime):
+            return raw
+        s = str(raw).strip()
+        if not s:
+            return None
+        s = s.replace("Z", "").strip()
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+            n = 19 if "%H" in fmt else 10
+            try:
+                return datetime.strptime(s[:n], fmt)
+            except ValueError:
+                continue
+        try:
+            return datetime.fromisoformat(s.replace(" ", "T")[:19])
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _pinned_year_from_step1_config(step1_cfg: Dict[str, Any]) -> Optional[int]:
+        """
+        Calendar year used to pin .../s1/<YEAR>/ for Step 3.
+
+        Prefer explicit YEARS/years (max). If absent, derive from TIME_BOUNDS/time_bounds
+        as max(start.year, end.year) so Step-1 configs that only set a date window still pin
+        the correct folder (UI often omits YEARS).
+        """
+        if not isinstance(step1_cfg, dict):
+            return None
+        ys = PipelineOrchestrator._to_int_list(step1_cfg.get("YEARS") or step1_cfg.get("years"))
+        if ys:
+            return max(ys)
+        tb = step1_cfg.get("TIME_BOUNDS") or step1_cfg.get("time_bounds")
+        if not tb or not isinstance(tb, (list, tuple)) or len(tb) < 2:
+            return None
+        t0 = PipelineOrchestrator._parse_time_bound(tb[0])
+        t1 = PipelineOrchestrator._parse_time_bound(tb[1])
+        if t0 is None or t1 is None:
+            return None
+        return max(t0.year, t1.year)
+
     def _resolve_related_job(self, *, current_job: Job, explicit_job_id: Any, job_type: str) -> Optional[Job]:
         """
         Resolve an upstream job by explicit ID first, then by current pipeline relation.
@@ -1291,9 +1336,7 @@ class PipelineOrchestrator:
             pinned_s1_input_dir: Optional[str] = None
             pinned_year: Optional[int] = None
             if step1_cfg or step1_md:
-                years_from_step1 = self._to_int_list(step1_cfg.get("YEARS") or step1_cfg.get("years"))
-                if years_from_step1:
-                    pinned_year = max(years_from_step1)
+                pinned_year = self._pinned_year_from_step1_config(step1_cfg)
 
                 results_by_collection = step1_md.get("results_by_collection")
                 s1_meta = None
@@ -1312,9 +1355,12 @@ class PipelineOrchestrator:
                             pinned_s1_input_dir = str(py)
 
                 if std_logger and pinned_s1_input_dir:
+                    ysrc = "YEARS" if self._to_int_list(step1_cfg.get("YEARS") or step1_cfg.get("years")) else (
+                        "TIME_BOUNDS" if (step1_cfg.get("TIME_BOUNDS") or step1_cfg.get("time_bounds")) else "none"
+                    )
                     std_logger.info(
                         f"Step 3 pinning S1 input from Step-1 job {getattr(step1_job, 'id', None)}: "
-                        f"in_dir={pinned_s1_input_dir}, year={pinned_year}"
+                        f"in_dir={pinned_s1_input_dir}, year={pinned_year} (year_source={ysrc})"
                     )
 
             if pinned_year is not None and "DATA_YEAR" not in os.environ:
@@ -1378,6 +1424,10 @@ class PipelineOrchestrator:
                     if stype in ("reproject_s1", "reproject_s1_to_template"):
                         if pinned_s1_input_dir and not scfg.get("in_dir"):
                             scfg["in_dir"] = str(pinned_s1_input_dir)
+                        if pinned_year is not None and scfg.get("data_year") is None:
+                            scfg["data_year"] = int(pinned_year)
+
+                    if stype in ("extract_vv_vh", "extract_vv_vh_regrid"):
                         if pinned_year is not None and scfg.get("data_year") is None:
                             scfg["data_year"] = int(pinned_year)
 
