@@ -304,26 +304,47 @@ def fetch_file(filepath: str, filename: str, **kwargs) -> bool:
 
 
 def convert_to_COG(inpfile: str) -> bool:
+    """
+    Normalize a GeoTIFF to COG in-place.
+
+    Returns True on success, False on failure, and logs GDAL stderr/stdout
+    for easier diagnosis.
+    """
+    out_tmp_file: Path = Path(tempfile.gettempdir(), (str(uuid.uuid4()) + ".tif"))
+    src = str(inpfile)
+    dst = str(out_tmp_file.absolute())
+    cmd = (
+        "gdal_translate -of COG -co COMPRESS=DEFLATE -co BLOCKSIZE=256 "
+        "-mo Band_1=VH -mo Band_2=VV "
+        f"{shlex.quote(src)} {shlex.quote(dst)}"
+    )
     try:
-        out_tmp_file: Path = Path(tempfile.gettempdir(), (str(uuid.uuid4()) + ".tif"))
-        proc = subp.Popen(
-            shlex.split(
-                f"gdal_translate -of COG -co COMPRESS=DEFLATE -co BLOCKSIZE=256 "
-                + "-mo Band_1=VH -mo Band_2=VV "
-                + f"{inpfile} {out_tmp_file.absolute()}"            ),
+        proc = subp.run(
+            shlex.split(cmd),
             stdout=subp.PIPE,
             stderr=subp.PIPE,
+            text=True,
         )
-        while proc.poll() is None:
-            out = proc.stdout.readline()
-            err = proc.stderr.readline()
-            logging.info(out.decode())
-            logging.error(err.decode())
-        assert proc.returncode == 0, "Processing failed"
-        if out_tmp_file.exists():
-            shutil.move(out_tmp_file, inpfile)
+        if proc.returncode != 0:
+            logging.error(
+                "convert_to_COG failed rc=%s input=%s stderr=%s stdout=%s",
+                proc.returncode,
+                inpfile,
+                (proc.stderr or "").strip(),
+                (proc.stdout or "").strip(),
+            )
+            return False
+        if not out_tmp_file.exists() or out_tmp_file.stat().st_size <= 0:
+            logging.error("convert_to_COG produced empty output: %s", out_tmp_file)
+            return False
+        shutil.move(out_tmp_file, inpfile)
+        return True
     except Exception as e:
-        if out_tmp_file.exists():
-            os.remove(out_tmp_file)
+        logging.exception("convert_to_COG exception for %s: %s", inpfile, e)
         return False
-    return True
+    finally:
+        try:
+            if out_tmp_file.exists():
+                out_tmp_file.unlink(missing_ok=True)
+        except Exception:
+            pass
