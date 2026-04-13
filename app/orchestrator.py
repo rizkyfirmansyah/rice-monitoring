@@ -1720,6 +1720,61 @@ class PipelineOrchestrator:
             if not s1_input_dirs:
                 s1_input_dirs = [str(Path(sb) / "s1")]
 
+            # Normalize S1 GeoTIFFs to COG in Step-2 (rs_preprocessing), so Step-3
+            # reproject/warp reads stable TIFF layouts even when Step-1 SNAP outputs
+            # have tag quirks (Photometric/ExtraSamples warnings).
+            normalize_s1_cog = bool(
+                config.get(
+                    "normalize_s1_cog",
+                    config_store.get_bool("RS_PREPROCESS_NORMALIZE_S1_COG", True),
+                )
+            )
+            force_s1_cog = bool(
+                config.get(
+                    "force_s1_cog",
+                    config_store.get_bool("RS_PREPROCESS_FORCE_S1_COG", True),
+                )
+            )
+            if normalize_s1_cog and s1_input_dirs:
+                try:
+                    from app.services.sentinel_toolkit_lib.common import convert_to_COG
+                    from app.services.sentinel_toolkit_lib.validate_cloud_optimized_geotiff import validate
+
+                    s1_total = 0
+                    s1_converted = 0
+                    s1_failed = 0
+                    for root in s1_input_dirs:
+                        year_dir = Path(str(root)) / str(int(year))
+                        if not year_dir.exists():
+                            continue
+                        tifs = sorted([*year_dir.glob("*.tif"), *year_dir.glob("*.TIF")])
+                        for tif in tifs:
+                            s1_total += 1
+                            needs_convert = force_s1_cog
+                            if not needs_convert:
+                                try:
+                                    errors, _ = validate(str(tif))
+                                    needs_convert = bool(errors)
+                                except Exception:
+                                    needs_convert = True
+                            if not needs_convert:
+                                continue
+                            ok = bool(convert_to_COG(str(tif)))
+                            if ok:
+                                s1_converted += 1
+                            else:
+                                s1_failed += 1
+                                std_logger.warning(
+                                    f"[rs_preprocessing] S1 COG normalize failed: {tif}"
+                                )
+                    std_logger.info(
+                        "[rs_preprocessing] S1 COG normalize summary: "
+                        f"total={s1_total} converted={s1_converted} failed={s1_failed} "
+                        f"year={int(year)} force={force_s1_cog}"
+                    )
+                except Exception as e:
+                    std_logger.warning(f"[rs_preprocessing] S1 COG normalize step failed/skipped: {e}")
+
             # Pick a year dir to validate presence
             hls_year_dirs = [Path(d) / str(int(year)) for d in hls_input_dirs]
 

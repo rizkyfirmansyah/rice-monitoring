@@ -55,9 +55,33 @@ def process_with_snap(input_file: str, out_file: str, **kwargs) -> int:
         assert proc.returncode == 0, "Processing failed"
 
         if Path(out_file).exists():
+            # Optional COG normalization for SNAP outputs.
+            # Default is OFF here; Step-2 (rs_preprocessing) now owns S1 normalization.
+            force_cog = str(
+                kwargs.get(
+                    "force_cog_normalize",
+                    config.get("S1_FORCE_COG_NORMALIZE", "false"),
+                )
+            ).strip().lower() in ("1", "true", "yes", "on")
+
             error, _ = validate(out_file)
             if error:
-                convert_to_COG(out_file)
+                logging.warning(
+                    "SNAP output failed COG validation; converting to normalized COG: %s",
+                    out_file,
+                )
+                if not convert_to_COG(out_file):
+                    logging.error("COG conversion failed for %s", out_file)
+            elif force_cog:
+                logging.info(
+                    "Normalizing SNAP GeoTIFF to COG for downstream compatibility: %s",
+                    out_file,
+                )
+                if not convert_to_COG(out_file):
+                    logging.warning(
+                        "COG normalization failed for %s; keeping original SNAP output.",
+                        out_file,
+                    )
     except Exception as e:
         outdir = str(Path(out_file).parent)
         xmlFilePath = os.path.basename(out_file).replace(".tif", ".xml")
