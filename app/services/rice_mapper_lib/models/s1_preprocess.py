@@ -261,9 +261,56 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
                                         resampling=rs,
                                     )
                             except Exception as warp_e:
-                                raise RuntimeError(
-                                    f"S1 GDAL warp failed for {src_path} (output band {b}/{nb}): {warp_e}"
-                                ) from warp_e
+                                # Fallback path for malformed/quirky TIFF tags where GDAL band-based
+                                # ChunkAndWarp fails (e.g. SamplesPerPixel/ExtraSamples warnings).
+                                # Read source band into memory and reproject from ndarray instead.
+                                log.warning(
+                                    "[rice_mapper_lib] s1_reproject: direct band warp failed for "
+                                    f"{src_path.name} band={b}/{nb}; retrying array-based warp. "
+                                    f"error={warp_e}"
+                                )
+                                try:
+                                    src_arr = src.read(b).astype("float32", copy=False)
+                                    src_arr = np.where(
+                                        np.isfinite(src_arr),
+                                        src_arr,
+                                        float(cfg.src_nodata),
+                                    )
+                                    try:
+                                        reproject(
+                                            source=src_arr,
+                                            destination=rasterio.band(dstf, b),
+                                            src_transform=src.transform,
+                                            src_crs=src.crs,
+                                            dst_transform=dst_transform,
+                                            dst_crs=dst_crs,
+                                            src_nodata=src.nodata
+                                            if src.nodata is not None
+                                            else float(cfg.src_nodata),
+                                            dst_nodata=float(cfg.dst_nodata),
+                                            resampling=rs,
+                                            num_threads=1,
+                                        )
+                                    except TypeError:
+                                        reproject(
+                                            source=src_arr,
+                                            destination=rasterio.band(dstf, b),
+                                            src_transform=src.transform,
+                                            src_crs=src.crs,
+                                            dst_transform=dst_transform,
+                                            dst_crs=dst_crs,
+                                            src_nodata=src.nodata
+                                            if src.nodata is not None
+                                            else float(cfg.src_nodata),
+                                            dst_nodata=float(cfg.dst_nodata),
+                                            resampling=rs,
+                                        )
+                                except Exception as warp_e2:
+                                    raise RuntimeError(
+                                        "S1 GDAL warp failed for "
+                                        f"{src_path} (output band {b}/{nb}). "
+                                        f"direct={warp_e}; array_fallback={warp_e2}"
+                                    ) from warp_e2
                 except RuntimeError:
                     raise
                 except Exception as w_e:
@@ -315,16 +362,32 @@ def extract_vv_vh_regrid(*, cfg: ExtractVVVHConfig, logger: Optional[Any] = None
         with rasterio.open(f) as src:
             if src.count < 2:
                 continue
+            desc1 = (src.descriptions[0] or "").strip().lower() if src.count >= 1 else ""
+            desc2 = (src.descriptions[1] or "").strip().lower() if src.count >= 2 else ""
+            # Default legacy mapping used in earlier pipeline exports: band2=VV, band1=VH.
+            vv_band = 2
+            vh_band = 1
+            # Auto-detect when source metadata explicitly labels bands (common in Step-1 outputs).
+            if "vv" in desc1 and "vh" in desc2:
+                vv_band = 1
+                vh_band = 2
+            elif "vh" in desc1 and "vv" in desc2:
+                vv_band = 2
+                vh_band = 1
+            log.info(
+                f"[rice_mapper_lib] s1_extract_vvvh: {f.name} band_map VV={vv_band} VH={vh_band} "
+                f"(desc1={src.descriptions[0]!r}, desc2={src.descriptions[1]!r})"
+            )
             prof = src.profile.copy()
             prof.update(count=1, dtype="float32", nodata=float(cfg.nodata), compress="LZW", tiled=True, BIGTIFF="YES")
 
             if not out_vv_file.exists():
-                vv = src.read(2).astype("float32")
+                vv = src.read(vv_band).astype("float32")
                 with rasterio.open(out_vv_file, "w", **prof) as dst:
                     dst.write(vv, 1)
                     dst.set_band_description(1, "VV (dB)")
             if not out_vh_file.exists():
-                vh = src.read(1).astype("float32")
+                vh = src.read(vh_band).astype("float32")
                 with rasterio.open(out_vh_file, "w", **prof) as dst:
                     dst.write(vh, 1)
                     dst.set_band_description(1, "VH (dB)")
