@@ -1751,11 +1751,14 @@ class PipelineOrchestrator:
                         for tif in tifs:
                             s1_total += 1
                             needs_convert = force_s1_cog
+                            pre_errors = []
                             if not needs_convert:
                                 try:
                                     errors, _ = validate(str(tif))
+                                    pre_errors = list(errors or [])
                                     needs_convert = bool(errors)
-                                except Exception:
+                                except Exception as ve:
+                                    pre_errors = [f"validate_exception:{ve}"]
                                     needs_convert = True
                             if not needs_convert:
                                 continue
@@ -1764,8 +1767,17 @@ class PipelineOrchestrator:
                                 s1_converted += 1
                             else:
                                 s1_failed += 1
+                                post_errors = []
+                                try:
+                                    errors2, _ = validate(str(tif))
+                                    post_errors = list(errors2 or [])
+                                except Exception as ve2:
+                                    post_errors = [f"validate_exception:{ve2}"]
+                                pre_msg = "; ".join([str(x) for x in pre_errors[:3]]) if pre_errors else "none"
+                                post_msg = "; ".join([str(x) for x in post_errors[:3]]) if post_errors else "none"
                                 std_logger.warning(
-                                    f"[rs_preprocessing] S1 COG normalize failed: {tif}"
+                                    "[rs_preprocessing] S1 COG normalize failed: "
+                                    f"{tif} (pre_validate={pre_msg}; post_validate={post_msg})"
                                 )
                     std_logger.info(
                         "[rs_preprocessing] S1 COG normalize summary: "
