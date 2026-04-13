@@ -167,26 +167,12 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
                 nb = int(src.count)
                 log.info(
                     f"[rice_mapper_lib] s1_reproject: warping {src_path.name} "
-                    f"shape={src.width}x{src.height} bands={nb} crs={src.crs}"
+                    f"shape={src.width}x{src.height} bands={nb} crs={src.crs} "
+                    f"-> template {dst_w}x{dst_h}"
                 )
-                dst = np.full((nb, dst_h, dst_w), float(cfg.dst_nodata), dtype="float32")
-                try:
-                    for b in range(1, nb + 1):
-                        reproject(
-                            source=rasterio.band(src, b),
-                            destination=dst[b - 1],
-                            src_transform=src.transform,
-                            src_crs=src.crs,
-                            dst_transform=dst_transform,
-                            dst_crs=dst_crs,
-                            src_nodata=src.nodata if src.nodata is not None else float(cfg.src_nodata),
-                            dst_nodata=float(cfg.dst_nodata),
-                            resampling=rs,
-                        )
-                except Exception as warp_e:
-                    raise RuntimeError(
-                        f"S1 GDAL warp failed for {src_path} ({nb} bands): {warp_e}"
-                    ) from warp_e
+                # Reproject into on-disk bands instead of one huge (bands,H,W) array.
+                # Full in-memory destination often triggers GDAL "Chunk and warp failed"
+                # on large templates (10 m AOI grids) or under container memory limits.
                 prof = dst_profile.copy()
                 prof.update(
                     count=nb,
@@ -198,7 +184,43 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
                 )
                 try:
                     with rasterio.open(out_path, "w", **prof) as dstf:
-                        dstf.write(dst)
+                        for b in range(1, nb + 1):
+                            try:
+                                try:
+                                    reproject(
+                                        source=rasterio.band(src, b),
+                                        destination=rasterio.band(dstf, b),
+                                        src_transform=src.transform,
+                                        src_crs=src.crs,
+                                        dst_transform=dst_transform,
+                                        dst_crs=dst_crs,
+                                        src_nodata=src.nodata
+                                        if src.nodata is not None
+                                        else float(cfg.src_nodata),
+                                        dst_nodata=float(cfg.dst_nodata),
+                                        resampling=rs,
+                                        num_threads=1,
+                                    )
+                                except TypeError:
+                                    reproject(
+                                        source=rasterio.band(src, b),
+                                        destination=rasterio.band(dstf, b),
+                                        src_transform=src.transform,
+                                        src_crs=src.crs,
+                                        dst_transform=dst_transform,
+                                        dst_crs=dst_crs,
+                                        src_nodata=src.nodata
+                                        if src.nodata is not None
+                                        else float(cfg.src_nodata),
+                                        dst_nodata=float(cfg.dst_nodata),
+                                        resampling=rs,
+                                    )
+                            except Exception as warp_e:
+                                raise RuntimeError(
+                                    f"S1 GDAL warp failed for {src_path} (output band {b}/{nb}): {warp_e}"
+                                ) from warp_e
+                except RuntimeError:
+                    raise
                 except Exception as w_e:
                     raise RuntimeError(
                         f"S1 reproject: failed writing output GeoTIFF {out_path}: {w_e}"
