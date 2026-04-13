@@ -168,6 +168,13 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
     rs = _resolve_resampling(cfg.resampling)
     processed = 0
     skipped = 0
+    failed = 0
+    failed_files = []
+    # Robust default for production queues: skip irrecoverably broken S1 scenes and continue.
+    # Set S1_REPROJECT_FAIL_ON_SCENE_ERROR=true to keep strict fail-fast behavior.
+    fail_on_scene_error = bool(
+        config_store.get_bool("S1_REPROJECT_FAIL_ON_SCENE_ERROR", False)
+    )
     for src_path in inputs:
         out_path = out_dir / src_path.name
         if out_path.exists():
@@ -317,13 +324,35 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
                     raise RuntimeError(
                         f"S1 reproject: failed writing output GeoTIFF {out_path}: {w_e}"
                     ) from w_e
-        except RasterioError as e:
-            raise RuntimeError(
-                f"S1 reproject: could not open or read raster (corrupt or unsupported): {src_path} — {e}"
-            ) from e
+        except Exception as e:
+            msg = (
+                f"S1 reproject failed for {src_path}: {e}. "
+                "Likely corrupt/unsupported TIFF blocks or malformed internal tags."
+            )
+            if fail_on_scene_error:
+                raise RuntimeError(msg) from e
+            failed += 1
+            failed_files.append({"file": str(src_path), "error": str(e)})
+            log.warning(f"[rice_mapper_lib] s1_reproject: skipping broken scene. {msg}")
+            continue
         processed += 1
-    log.info(f"[rice_mapper_lib] s1_reproject: in={in_dir} out={out_dir} processed={processed} skipped={skipped}")
-    return {"in_dir": str(in_dir), "out_dir": str(out_dir), "processed": processed, "skipped": skipped}
+    if failed > 0:
+        log.warning(
+            f"[rice_mapper_lib] s1_reproject: completed with broken scenes skipped: failed={failed} "
+            f"(set S1_REPROJECT_FAIL_ON_SCENE_ERROR=true to fail-fast)."
+        )
+    log.info(
+        f"[rice_mapper_lib] s1_reproject: in={in_dir} out={out_dir} "
+        f"processed={processed} skipped={skipped} failed={failed}"
+    )
+    return {
+        "in_dir": str(in_dir),
+        "out_dir": str(out_dir),
+        "processed": processed,
+        "skipped": skipped,
+        "failed": failed,
+        "failed_files": failed_files,
+    }
 
 
 def extract_vv_vh_regrid(*, cfg: ExtractVVVHConfig, logger: Optional[Any] = None) -> Dict[str, Any]:
