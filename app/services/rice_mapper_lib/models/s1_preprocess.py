@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -8,6 +9,7 @@ from typing import Any, Dict, Optional
 import numpy as np
 import rasterio
 from rasterio.enums import Resampling
+from rasterio.errors import RasterioError
 from rasterio.warp import reproject
 
 from .paths import RiceMapperPaths
@@ -48,6 +50,31 @@ def _resolve_resampling(name: str) -> Resampling:
         "cubic": Resampling.cubic,
         "average": Resampling.average,
     }.get(n, Resampling.bilinear)
+
+
+def _validate_s1_raw_for_reproject(src_path: Path, src: Any, *, min_bands: int = 2) -> None:
+    """
+    Fail fast before GDAL warp when Step-1 (or pinned) S1 GeoTIFFs are unusable:
+    missing CRS, invalid shape, degenerate geotransform, or fewer than min_bands (VH+VV).
+    """
+    if src.width <= 0 or src.height <= 0:
+        raise ValueError(
+            f"invalid dimensions {src.width}x{src.height} (expected positive width/height)"
+        )
+    if src.crs is None:
+        raise ValueError("missing CRS — raster is not georeferenced; cannot warp to template")
+    if int(src.count) < int(min_bands):
+        raise ValueError(
+            f"expected at least {min_bands} bands (VH=1, VV=2 in dB stack), found {src.count} — "
+            "wrong product type or incomplete export"
+        )
+    tf = src.transform
+    for name, v in (("a", tf.a), ("b", tf.b), ("c", tf.c), ("d", tf.d), ("e", tf.e), ("f", tf.f)):
+        if not math.isfinite(float(v)):
+            raise ValueError(f"non-finite geotransform coefficient {name}={v!r}")
+    # Degenerate pixel size (common for corrupt sidecar / wrong driver)
+    if abs(float(tf.a)) < 1e-12 and abs(float(tf.e)) < 1e-12:
+        raise ValueError("degenerate geotransform (near-zero pixel width/height)")
 
 
 def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = None) -> Dict[str, Any]:
@@ -114,32 +141,58 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
         if out_path.exists():
             skipped += 1
             continue
-        with rasterio.open(src_path) as src:
-            nb = src.count
-            dst = np.full((nb, dst_h, dst_w), float(cfg.dst_nodata), dtype="float32")
-            for b in range(1, nb + 1):
-                reproject(
-                    source=rasterio.band(src, b),
-                    destination=dst[b - 1],
-                    src_transform=src.transform,
-                    src_crs=src.crs,
-                    dst_transform=dst_transform,
-                    dst_crs=dst_crs,
-                    src_nodata=src.nodata if src.nodata is not None else float(cfg.src_nodata),
-                    dst_nodata=float(cfg.dst_nodata),
-                    resampling=rs,
+        try:
+            with rasterio.open(src_path) as src:
+                try:
+                    _validate_s1_raw_for_reproject(src_path, src)
+                except ValueError as ve:
+                    raise ValueError(
+                        f"S1 raw raster failed validation (check Step-1 / pinned S1 directory): "
+                        f"{src_path} — {ve}"
+                    ) from ve
+                nb = int(src.count)
+                log.info(
+                    f"[rice_mapper_lib] s1_reproject: warping {src_path.name} "
+                    f"shape={src.width}x{src.height} bands={nb} crs={src.crs}"
                 )
-            prof = dst_profile.copy()
-            prof.update(
-                count=nb,
-                dtype="float32",
-                nodata=float(cfg.dst_nodata),
-                compress="LZW",
-                tiled=True,
-                BIGTIFF="YES",
-            )
-            with rasterio.open(out_path, "w", **prof) as dstf:
-                dstf.write(dst)
+                dst = np.full((nb, dst_h, dst_w), float(cfg.dst_nodata), dtype="float32")
+                try:
+                    for b in range(1, nb + 1):
+                        reproject(
+                            source=rasterio.band(src, b),
+                            destination=dst[b - 1],
+                            src_transform=src.transform,
+                            src_crs=src.crs,
+                            dst_transform=dst_transform,
+                            dst_crs=dst_crs,
+                            src_nodata=src.nodata if src.nodata is not None else float(cfg.src_nodata),
+                            dst_nodata=float(cfg.dst_nodata),
+                            resampling=rs,
+                        )
+                except Exception as warp_e:
+                    raise RuntimeError(
+                        f"S1 GDAL warp failed for {src_path} ({nb} bands): {warp_e}"
+                    ) from warp_e
+                prof = dst_profile.copy()
+                prof.update(
+                    count=nb,
+                    dtype="float32",
+                    nodata=float(cfg.dst_nodata),
+                    compress="LZW",
+                    tiled=True,
+                    BIGTIFF="YES",
+                )
+                try:
+                    with rasterio.open(out_path, "w", **prof) as dstf:
+                        dstf.write(dst)
+                except Exception as w_e:
+                    raise RuntimeError(
+                        f"S1 reproject: failed writing output GeoTIFF {out_path}: {w_e}"
+                    ) from w_e
+        except RasterioError as e:
+            raise RuntimeError(
+                f"S1 reproject: could not open or read raster (corrupt or unsupported): {src_path} — {e}"
+            ) from e
         processed += 1
     log.info(f"[rice_mapper_lib] s1_reproject: in={in_dir} out={out_dir} processed={processed} skipped={skipped}")
     return {"in_dir": str(in_dir), "out_dir": str(out_dir), "processed": processed, "skipped": skipped}
