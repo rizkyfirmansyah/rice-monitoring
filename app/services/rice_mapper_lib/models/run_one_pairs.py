@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -284,11 +285,39 @@ def run_pairs_from_index_csv(
         except Exception:
             has_any = False
         if has_any:
-            log.info(
-                f"[rice_mapper_lib] run_pairs: existing dataset found at {out_dataset_dir}; "
-                "skipping rerun (skip_if_exists=true)."
+            dataset_ok = True
+            dataset_error = None
+            try:
+                import pyarrow.dataset as pas_ds
+
+                dset = pas_ds.dataset(str(out_dataset_dir), format="parquet")
+                if "pixel_id" not in set(dset.schema.names or []):
+                    dataset_ok = False
+                    dataset_error = "missing pixel_id column"
+                else:
+                    # Validate all parquet footers to catch corrupt shards early.
+                    for fp in sorted(out_dataset_dir.rglob("*.parquet")):
+                        pq.read_metadata(str(fp))
+            except Exception as e:
+                dataset_ok = False
+                dataset_error = str(e)
+
+            if dataset_ok:
+                log.info(
+                    f"[rice_mapper_lib] run_pairs: existing dataset found at {out_dataset_dir}; "
+                    "skipping rerun (skip_if_exists=true)."
+                )
+                return {"pairs_csv": str(p_csv), "processed": 0, "results": [], "dataset_root": str(out_dataset_dir), "skipped": True}
+
+            log.warning(
+                f"[rice_mapper_lib] run_pairs: existing dataset at {out_dataset_dir} is unreadable/corrupt "
+                f"({dataset_error}); rebuilding from pairs."
             )
-            return {"pairs_csv": str(p_csv), "processed": 0, "results": [], "dataset_root": str(out_dataset_dir), "skipped": True}
+            try:
+                shutil.rmtree(out_dataset_dir)
+            except Exception as e:
+                log.warning(f"[rice_mapper_lib] run_pairs: failed to clean corrupt dataset dir {out_dataset_dir}: {e}")
+            out_dataset_dir.mkdir(parents=True, exist_ok=True)
 
     pairs = pd.read_csv(p_csv)
     if pairs.empty:

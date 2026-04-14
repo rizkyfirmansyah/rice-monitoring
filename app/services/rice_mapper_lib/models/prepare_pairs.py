@@ -89,7 +89,15 @@ def prepare_pairs(*, cfg: PreparePairsConfig, logger: Optional[Any] = None) -> D
                 if vv_ok and vh_ok:
                     vv_exists = existing["vv_path"].astype(str).map(lambda p: Path(p).exists())
                     vh_exists = existing["vh_path"].astype(str).map(lambda p: Path(p).exists())
-                    valid_mask = vv_exists & vh_exists
+                    vv_root = vv_dir.resolve()
+                    vh_root = vh_dir.resolve()
+                    vv_in_root = existing["vv_path"].astype(str).map(
+                        lambda p: str(Path(p).resolve()).startswith(str(vv_root))
+                    )
+                    vh_in_root = existing["vh_path"].astype(str).map(
+                        lambda p: str(Path(p).resolve()).startswith(str(vh_root))
+                    )
+                    valid_mask = vv_exists & vh_exists & vv_in_root & vh_in_root
                     if bool(valid_mask.all()):
                         log.info(
                             f"[rice_mapper_lib] prepare_pairs: existing valid pairs file found at {out_csv}; "
@@ -98,7 +106,8 @@ def prepare_pairs(*, cfg: PreparePairsConfig, logger: Optional[Any] = None) -> D
                         return {"pairs_csv": str(out_csv), "rows": int(len(existing)), "vv_files": None, "vh_files": None, "skipped": True}
                     missing = int((~valid_mask).sum())
                     log.warning(
-                        f"[rice_mapper_lib] prepare_pairs: existing pairs file has {missing} stale rows; rebuilding."
+                        f"[rice_mapper_lib] prepare_pairs: existing pairs file has {missing} stale/mismatched rows "
+                        f"(expected VV root={vv_root}, VH root={vh_root}); rebuilding."
                     )
                 else:
                     log.warning(
