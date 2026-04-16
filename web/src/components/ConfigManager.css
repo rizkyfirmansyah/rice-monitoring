@@ -59,6 +59,20 @@
   background: #5a6268;
 }
 
+.btn-dark-yellow {
+  background: #b45309;
+  color: white;
+}
+
+.btn-dark-yellow:hover:not(:disabled) {
+  background: #92400e;
+}
+
+.btn-dark-yellow:disabled {
+  background: #ccc;
+  cursor: not-allowed;
+}
+
 .btn-delete {
   background: #dc3545;
   color: white;
@@ -926,6 +940,13 @@
 .pipeline-output-path:hover {
   background: #f0f0f0;
   border-color: rgb(59 130 246);
+}
+
+.samples-map-iframe {
+  width: 100%;
+  min-height: 260px;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
 }
 
 .pipeline-output-delete-btn {

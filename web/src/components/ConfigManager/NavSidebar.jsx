@@ -26,6 +26,15 @@ export default function NavSidebar({
             <span className="nav-item-count">Auto</span>
           </button>
         </li>
+        <li key="Training Samples">
+          <button
+            className={`nav-item ${activeGroup === 'Training Samples' ? 'active' : ''}`}
+            onClick={() => scrollToGroup('Training Samples')}
+          >
+            <span className="nav-item-name">Training Samples</span>
+            <span className="nav-item-count">Map</span>
+          </button>
+        </li>
         {Object.keys(categorized).map((category) => {
           const keys = categorized[category];
           if (keys.length === 0) return null;

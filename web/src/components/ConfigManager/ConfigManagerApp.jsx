@@ -47,6 +47,10 @@ const ConfigManagerApp = () => {
   const [districtsLoading, setDistrictsLoading] = useState(false);
   const [geoserverPublishing, setGeoserverPublishing] = useState(false);
   const [deletingOutputs, setDeletingOutputs] = useState(false);
+  const [trainingSamplesMeta, setTrainingSamplesMeta] = useState(null);
+  const [trainingSamplesLoading, setTrainingSamplesLoading] = useState(false);
+  const [trainingSamplesUploadFile, setTrainingSamplesUploadFile] = useState(null);
+  const [trainingSamplesUploading, setTrainingSamplesUploading] = useState(false);
 
   // Master pipeline schedule
   const [scheduleTime, setScheduleTime] = useState('01:00');
@@ -81,7 +85,63 @@ const ConfigManagerApp = () => {
     loadSchema();
     loadDistricts();
     loadMasterSchedule();
+    loadTrainingSamplesMeta();
   }, []);
+
+  const loadTrainingSamplesMeta = async () => {
+    try {
+      setTrainingSamplesLoading(true);
+      const apiUrl = API_BASE_URL || '';
+      const response = await axios.get(`${apiUrl}/api/training-samples/preview`, { timeout: 15000 });
+      setTrainingSamplesMeta(response.data || null);
+    } catch (error) {
+      console.error('Failed to load training samples metadata:', error);
+      setTrainingSamplesMeta(null);
+    } finally {
+      setTrainingSamplesLoading(false);
+    }
+  };
+
+  const uploadTrainingSamplesZip = async () => {
+    if (!trainingSamplesUploadFile) {
+      setMessage({ type: 'error', text: 'Please choose a .zip shapefile first.' });
+      return;
+    }
+    try {
+      setTrainingSamplesUploading(true);
+      setMessage({ type: '', text: '' });
+      const apiUrl = API_BASE_URL || '';
+      const formData = new FormData();
+      formData.append('file', trainingSamplesUploadFile);
+      const response = await axios.post(`${apiUrl}/api/training-samples/upload`, formData, {
+        timeout: 120000,
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      const shpPath = response?.data?.shp_path;
+      if (shpPath) {
+        setEditing((prev) => ({ ...prev, BALI_TRAIN_SAMPLES_SHP: shpPath }));
+      }
+      setTrainingSamplesUploadFile(null);
+      await Promise.all([loadTrainingSamplesMeta(), loadConfig(), loadSchema()]);
+      setMessage({
+        type: 'success',
+        text:
+          response?.data?.message ||
+          'Training samples uploaded. BALI_TRAIN_SAMPLES_SHP has been updated.',
+      });
+      setTimeout(() => setMessage({ type: '', text: '' }), 3500);
+    } catch (error) {
+      const errorMsg = error.response
+        ? `Server error: ${error.response.status} - ${error.response.data?.detail || error.message}`
+        : error.code === 'ECONNABORTED'
+        ? 'Upload timeout. Please try again.'
+        : `Network error: ${error.message}`;
+      setMessage({ type: 'error', text: `Failed to upload training samples: ${errorMsg}` });
+      console.error('uploadTrainingSamplesZip error:', error);
+    } finally {
+      setTrainingSamplesUploading(false);
+    }
+  };
 
   const loadMasterSchedule = () => {
     setScheduleTime('01:00');
@@ -138,7 +198,7 @@ const ConfigManagerApp = () => {
       const categorizedKeys = Object.values(categorized).flat();
       categorized.Other = allKeys.filter((key) => !categorizedKeys.includes(key));
 
-      const groups = ['Master Pipeline', ...Object.keys(categorized).filter((cat) => categorized[cat].length > 0)];
+      const groups = ['Master Pipeline', 'Training Samples', ...Object.keys(categorized).filter((cat) => categorized[cat].length > 0)];
       const scrollPosition = window.pageYOffset + 150;
       for (let i = groups.length - 1; i >= 0; i--) {
         const element = document.getElementById(getGroupId(groups[i]));
@@ -1026,6 +1086,12 @@ const ConfigManagerApp = () => {
             fetchJobLogs={fetchJobLogs}
             cancelingPipelineId={cancelingPipelineId}
             onCancelPipeline={cancelPipeline}
+            trainingSamplesMeta={trainingSamplesMeta}
+            trainingSamplesLoading={trainingSamplesLoading}
+            onRefreshTrainingSamplesMeta={loadTrainingSamplesMeta}
+            onUploadTrainingSamplesZip={uploadTrainingSamplesZip}
+            trainingSamplesUploading={trainingSamplesUploading}
+            setTrainingSamplesUploadFile={setTrainingSamplesUploadFile}
           />
 
           <VariablesPanel

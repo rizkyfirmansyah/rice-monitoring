@@ -1,8 +1,8 @@
 """FastAPI application main entry point"""
-from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks
+from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, FileResponse
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
@@ -10,6 +10,11 @@ from datetime import datetime
 from pathlib import Path
 from datetime import timedelta
 import logging
+import json
+import os
+import shutil
+import tempfile
+import zipfile
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -1450,6 +1455,228 @@ def update_config(updates: dict):
         raise HTTPException(status_code=500, detail=f"Failed to update configuration: {str(e)}")
     finally:
         db.close()
+
+
+def _default_training_samples_shp() -> Path:
+    base_dir = os.environ.get("BALI_BASE_DIR", "/app/data")
+    return Path(base_dir) / "training" / "samples_rice_non_bali.shp"
+
+
+def _resolve_training_samples_shp() -> Path:
+    raw = os.environ.get("BALI_TRAIN_SAMPLES_SHP", "").strip()
+    if not raw:
+        return _default_training_samples_shp()
+    p = Path(raw)
+    if p.is_absolute():
+        return p
+    return _project_root_dir() / p
+
+
+def _safe_label_counts(gdf) -> Dict[str, int]:
+    import pandas as pd
+
+    if "value" in gdf.columns:
+        s = pd.to_numeric(gdf["value"], errors="coerce")
+    elif "class" in gdf.columns:
+        raw = gdf["class"].astype(str).str.strip().str.lower()
+        mapped = raw.map({"rice": 1, "ricearea": 1, "nonrice": 0, "non-rice": 0})
+        s = pd.to_numeric(mapped, errors="coerce")
+    else:
+        return {}
+    vc = s.dropna().astype(int).value_counts().to_dict()
+    return {str(int(k)): int(v) for k, v in vc.items()}
+
+
+@app.get("/api/training-samples/preview")
+def training_samples_preview():
+    try:
+        import geopandas as gpd
+    except ImportError:
+        raise HTTPException(status_code=500, detail="geopandas is required for sample preview")
+
+    shp_path = _resolve_training_samples_shp()
+    if not shp_path.exists():
+        raise HTTPException(status_code=404, detail=f"Training samples shapefile not found: {shp_path}")
+
+    try:
+        gdf = gpd.read_file(shp_path)
+        if gdf.crs is None:
+            raise HTTPException(status_code=400, detail="Training samples shapefile has no CRS.")
+        gdf_4326 = gdf.to_crs(epsg=4326)
+        bounds = [float(x) for x in gdf.total_bounds.tolist()] if not gdf.empty else []
+        label_counts = _safe_label_counts(gdf)
+        has_label = ("value" in gdf.columns) or ("class" in gdf.columns)
+        map_embed_url = None
+        if len(bounds) == 4:
+            minx, miny, maxx, maxy = bounds
+            map_embed_url = (
+                "https://www.openstreetmap.org/export/embed.html"
+                f"?bbox={minx}%2C{miny}%2C{maxx}%2C{maxy}&layer=mapnik"
+            )
+        # Include vector layer payload so the UI can render a true map preview
+        # with current training samples.
+        geojson = json.loads(gdf_4326.to_json())
+        return {
+            "path": str(shp_path),
+            "exists": True,
+            "count": int(len(gdf)),
+            "columns": [str(c) for c in gdf.columns],
+            "bounds": bounds,
+            "label_counts": label_counts,
+            "has_label_field": bool(has_label),
+            "map_embed_url": map_embed_url,
+            "geojson": geojson,
+            "download_url": "/api/training-samples/download",
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to preview training samples: {e}")
+
+
+@app.get("/api/training-samples/geojson")
+def training_samples_geojson():
+    try:
+        import geopandas as gpd
+    except ImportError:
+        raise HTTPException(status_code=500, detail="geopandas is required for sample geojson export")
+
+    shp_path = _resolve_training_samples_shp()
+    if not shp_path.exists():
+        raise HTTPException(status_code=404, detail=f"Training samples shapefile not found: {shp_path}")
+    try:
+        gdf = gpd.read_file(shp_path)
+        if gdf.crs is None:
+            raise HTTPException(status_code=400, detail="Training samples shapefile has no CRS.")
+        gdf_4326 = gdf.to_crs(epsg=4326)
+        return {"geojson": json.loads(gdf_4326.to_json())}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to export sample geojson: {e}")
+
+
+@app.get("/api/training-samples/download")
+def training_samples_download(background_tasks: BackgroundTasks):
+    shp_path = _resolve_training_samples_shp()
+    if not shp_path.exists():
+        raise HTTPException(status_code=404, detail=f"Training samples shapefile not found: {shp_path}")
+
+    stem = shp_path.stem
+    parent = shp_path.parent
+    sidecars = sorted([p for p in parent.glob(f"{stem}.*") if p.is_file()])
+    if not sidecars:
+        raise HTTPException(status_code=404, detail=f"No shapefile sidecar files found for: {shp_path}")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="samples_zip_"))
+    zip_path = tmp_dir / f"{stem}.zip"
+    try:
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fp in sidecars:
+                zf.write(fp, arcname=fp.name)
+    except Exception as e:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"Failed to prepare shapefile zip: {e}")
+
+    background_tasks.add_task(shutil.rmtree, str(tmp_dir), True)
+    return FileResponse(
+        path=str(zip_path),
+        media_type="application/zip",
+        filename=zip_path.name,
+    )
+
+
+@app.post("/api/training-samples/upload")
+async def training_samples_upload(file: UploadFile = File(...)):
+    try:
+        import geopandas as gpd
+    except ImportError:
+        raise HTTPException(status_code=500, detail="geopandas is required for shapefile upload")
+
+    fname = str(file.filename or "").strip()
+    if not fname.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Please upload a .zip file containing shapefile components.")
+
+    with tempfile.TemporaryDirectory(prefix="samples_upload_") as td:
+        zip_in = Path(td) / "upload.zip"
+        with open(zip_in, "wb") as out:
+            out.write(await file.read())
+
+        extract_dir = Path(td) / "extract"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            with zipfile.ZipFile(zip_in, "r") as zf:
+                for m in zf.infolist():
+                    target = (extract_dir / m.filename).resolve()
+                    if not str(target).startswith(str(extract_dir.resolve())):
+                        raise HTTPException(status_code=400, detail="Invalid zip content (path traversal).")
+                zf.extractall(extract_dir)
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Invalid zip file: {e}")
+
+        shp_files = sorted(extract_dir.rglob("*.shp"))
+        if not shp_files:
+            raise HTTPException(status_code=400, detail="No .shp file found in uploaded zip.")
+        selected_shp = shp_files[0]
+
+        try:
+            gdf = gpd.read_file(selected_shp)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Could not read uploaded shapefile: {e}")
+        if gdf.empty:
+            raise HTTPException(status_code=400, detail="Uploaded shapefile has no features.")
+        if "value" not in gdf.columns and "class" not in gdf.columns:
+            raise HTTPException(status_code=400, detail="Uploaded shapefile must include 'value' or 'class' field.")
+
+        base_dir = Path(os.environ.get("BALI_BASE_DIR", "/app/data"))
+        target_dir = base_dir / "training" / "uploaded_samples" / datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        stem = selected_shp.stem
+        copied: List[Path] = []
+        for fp in sorted(selected_shp.parent.glob(f"{stem}.*")):
+            dst = target_dir / fp.name
+            shutil.copy2(fp, dst)
+            copied.append(dst)
+        target_shp = target_dir / selected_shp.name
+
+    if SessionLocal is None:
+        raise HTTPException(status_code=500, detail="Database not configured; cannot persist BALI_TRAIN_SAMPLES_SHP.")
+
+    db = SessionLocal()
+    try:
+        key = "BALI_TRAIN_SAMPLES_SHP"
+        row = db.query(ConfigVar).filter(ConfigVar.key == key).first()
+        if row is None:
+            row = ConfigVar(key=key, value=str(target_shp))
+            db.add(row)
+        else:
+            row.value = str(target_shp)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to save config var: {e}")
+    finally:
+        db.close()
+
+    os.environ["BALI_TRAIN_SAMPLES_SHP"] = str(target_shp)
+    try:
+        from app.services import config_store
+
+        config_store.refresh()
+    except Exception:
+        pass
+
+    label_counts = _safe_label_counts(gdf)
+    return {
+        "success": True,
+        "message": "Training samples uploaded successfully.",
+        "shp_path": str(target_shp),
+        "feature_count": int(len(gdf)),
+        "label_counts": label_counts,
+        "copied_files": [str(p) for p in copied],
+    }
+
+
 @app.get("/api/districts")
 async def get_districts(
     shp_path: Optional[str] = None,
@@ -1587,6 +1814,13 @@ def get_config_schema():
             "description": "Base directory for Bali-specific data",
             "type": "string",
             "default": current_values.get("BALI_BASE_DIR", "/app/data"),
+            "required": False
+        },
+        "BALI_TRAIN_SAMPLES_SHP": {
+            "description": "Training samples shapefile path used for rice/non-rice model training. "
+                           "Can be changed from the Config Manager training samples uploader.",
+            "type": "string",
+            "default": current_values.get("BALI_TRAIN_SAMPLES_SHP", str(_default_training_samples_shp())),
             "required": False
         },
         "GPT_EXE": {

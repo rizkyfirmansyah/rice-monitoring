@@ -61,6 +61,12 @@ export default function PipelinePanel({
   setSelectedStep3JobId,
   step2Enabled,
   step3Enabled,
+  trainingSamplesMeta,
+  trainingSamplesLoading,
+  onRefreshTrainingSamplesMeta,
+  onUploadTrainingSamplesZip,
+  trainingSamplesUploading,
+  setTrainingSamplesUploadFile,
 }) {
   const [expandedOutputItems, setExpandedOutputItems] = useState(new Set());
   const [isOutputsExpanded, setIsOutputsExpanded] = useState(false);
@@ -77,6 +83,141 @@ export default function PipelinePanel({
   const [sentinelDeleteBusy, setSentinelDeleteBusy] = useState(false);
   const [showCancelPipelineConfirm, setShowCancelPipelineConfirm] = useState(false);
   const [pipelineToCancel, setPipelineToCancel] = useState(null);
+  const [showTrainingSamplesMap, setShowTrainingSamplesMap] = useState(false);
+  const [showTrainingSamplesUploadModal, setShowTrainingSamplesUploadModal] = useState(false);
+  const [trainingSamplesGeojson, setTrainingSamplesGeojson] = useState(null);
+  const [trainingSamplesMapLoading, setTrainingSamplesMapLoading] = useState(false);
+
+  const buildTrainingSamplesMapSrcDoc = (geojson) => {
+    const payload = JSON.stringify(geojson || { type: 'FeatureCollection', features: [] }).replace(/<\/script>/gi, '<\\/script>');
+    return `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    html, body, #map { height: 100%; margin: 0; }
+    .legend { background: white; padding: 6px 8px; border-radius: 4px; box-shadow: 0 1px 4px rgba(0,0,0,0.25); font: 12px/1.3 sans-serif; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+    .feature-popup { font: 12px/1.4 sans-serif; min-width: 220px; }
+    .feature-popup-title { font-weight: 700; margin-bottom: 6px; }
+    .feature-popup-table { width: 100%; border-collapse: collapse; }
+    .feature-popup-table th, .feature-popup-table td { border-bottom: 1px solid #e5e7eb; padding: 4px 6px; text-align: left; vertical-align: top; }
+    .feature-popup-table th { color: #334155; width: 42%; font-weight: 600; background: #f8fafc; }
+    .feature-popup-table td { color: #0f172a; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const data = ${payload};
+    const map = L.map('map');
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+    function labelVal(props) {
+      if (!props) return null;
+      const v = props.value;
+      if (v === 0 || v === 1) return v;
+      const cls = String(props.class || '').toLowerCase().replace(/\\s|-/g, '');
+      if (cls === 'rice' || cls === 'ricearea') return 1;
+      if (cls === 'nonrice') return 0;
+      return null;
+    }
+    function styleFn(feature) {
+      const lv = labelVal(feature.properties);
+      const color = lv === 1 ? '#16a34a' : lv === 0 ? '#dc2626' : '#2563eb';
+      return { color, weight: 1.2, fillColor: color, fillOpacity: 0.28 };
+    }
+    function esc(v) {
+      return String(v)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+    function niceLabel(key) {
+      const custom = {
+        GRID_ID: 'Grid ID',
+        area_ha: 'Area (ha)',
+        class: 'Class',
+        value: 'Label',
+      };
+      if (custom[key]) return custom[key];
+      return key.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
+    }
+    function displayVal(key, rawVal) {
+      if (rawVal === null || rawVal === undefined || rawVal === '') return '-';
+      if (key === 'value') {
+        const num = Number(rawVal);
+        if (num === 1) return 'Rice (1)';
+        if (num === 0) return 'Non-rice (0)';
+      }
+      if (typeof rawVal === 'number') {
+        return Number.isInteger(rawVal) ? String(rawVal) : rawVal.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+      }
+      return String(rawVal);
+    }
+    function popupHtml(feature) {
+      const props = feature && feature.properties ? feature.properties : {};
+      const hidden = new Set(['Shape_Leng', 'Shape_Area']);
+      const preferred = ['GRID_ID', 'class', 'value', 'area_ha'];
+      const ordered = [];
+      for (const k of preferred) {
+        if (Object.prototype.hasOwnProperty.call(props, k) && !hidden.has(k)) ordered.push(k);
+      }
+      for (const k of Object.keys(props)) {
+        if (!ordered.includes(k) && !hidden.has(k)) ordered.push(k);
+      }
+      if (ordered.length === 0) {
+        return '<div class="feature-popup"><div class="feature-popup-title">Sample details</div><div>No properties available.</div></div>';
+      }
+      const rows = ordered
+        .map((k) => '<tr><th>' + esc(niceLabel(k)) + '</th><td>' + esc(displayVal(k, props[k])) + '</td></tr>')
+        .join('');
+      return '<div class="feature-popup"><div class="feature-popup-title">Sample details</div><table class="feature-popup-table"><tbody>' + rows + '</tbody></table></div>';
+    }
+    const layer = L.geoJSON(data, {
+      style: styleFn,
+      onEachFeature: (f, l) => l.bindPopup(popupHtml(f), { maxWidth: 360 })
+    }).addTo(map);
+    if (layer.getBounds && layer.getBounds().isValid()) map.fitBounds(layer.getBounds(), { padding: [12, 12] });
+    else map.setView([-8.4, 115.1], 9);
+    const legend = L.control({ position: 'bottomright' });
+    legend.onAdd = function() {
+      const div = L.DomUtil.create('div', 'legend');
+      div.innerHTML =
+        '<div><span class="dot" style="background:#16a34a"></span>Rice (1)</div>' +
+        '<div><span class="dot" style="background:#dc2626"></span>Non-rice (0)</div>';
+      return div;
+    };
+    legend.addTo(map);
+  </script>
+</body>
+</html>`;
+  };
+
+  const toggleTrainingSamplesMap = async () => {
+    const opening = !showTrainingSamplesMap;
+    setShowTrainingSamplesMap(opening);
+    if (!opening) return;
+    if (trainingSamplesMeta?.geojson || trainingSamplesGeojson) return;
+    try {
+      setTrainingSamplesMapLoading(true);
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.get(`${apiUrl}/api/training-samples/geojson`, { timeout: 30000 });
+      setTrainingSamplesGeojson(resp?.data?.geojson || null);
+    } catch (e) {
+      console.error('Failed to fetch training samples geojson:', e);
+      setTrainingSamplesGeojson(null);
+    } finally {
+      setTrainingSamplesMapLoading(false);
+    }
+  };
 
   const handleConfirmCancel = () => {
       if (!pipelineToCancel?.id) return;
@@ -553,6 +694,47 @@ export default function PipelinePanel({
           </PipelineModal>
         )}
 
+      {showTrainingSamplesUploadModal && (
+        <PipelineModal
+          title="Change Training Samples Shapefile"
+          onClose={() => {
+            if (trainingSamplesUploading) return;
+            setShowTrainingSamplesUploadModal(false);
+          }}
+          closeOnBackdrop={true}
+          disableBackdropClose={trainingSamplesUploading}
+          actions={
+            <>
+              <button
+                className="btn btn-secondary"
+                onClick={() => {
+                  setShowTrainingSamplesUploadModal(false);
+                  setTrainingSamplesUploadFile(null);
+                }}
+                disabled={trainingSamplesUploading}
+              >
+                Cancel
+              </button>
+              <button className="btn btn-primary" onClick={onUploadTrainingSamplesZip} disabled={trainingSamplesUploading}>
+                {trainingSamplesUploading ? 'Uploading...' : 'Upload & Use for Training'}
+              </button>
+            </>
+          }
+        >
+          <ModalSection>
+            Choose a zipped shapefile (.zip) containing at least `.shp`, `.shx`, `.prj`, and `.dbf`.
+          </ModalSection>
+          <div style={{ marginTop: '0.6rem' }}>
+            <input
+              type="file"
+              accept=".zip,application/zip"
+              onChange={(e) => setTrainingSamplesUploadFile(e.target.files?.[0] || null)}
+              disabled={trainingSamplesUploading}
+            />
+          </div>
+        </PipelineModal>
+      )}
+
       {sentinelDeleteTarget && (
         <div
           className="pipeline-modal-backdrop"
@@ -864,6 +1046,60 @@ export default function PipelinePanel({
         setShowCleanupConfirm={setShowCleanupConfirm}
         setCleanupToCancel={setCleanupToCancel}
       />
+
+      <div id={getGroupId('Training Samples')} className="config-group" style={{ marginBottom: 0 }}>
+      <h4 className="group-title">Training Samples</h4>
+      <div className="pipeline-output-path" style={{ display: 'block' }}>
+        {trainingSamplesLoading ? (
+          <div className="pipeline-hint">Loading training samples metadata...</div>
+        ) : (
+          <>
+            <div style={{ marginBottom: '0.5rem' }}>
+              <strong>Current shapefile:</strong>{' '}
+              <code>{trainingSamplesMeta?.path || '-'}</code>
+            </div>
+            <div className="pipeline-hint" style={{ marginTop: 0 }}>
+              Samples: <strong>{trainingSamplesMeta?.count ?? '-'}</strong>
+              {trainingSamplesMeta?.label_counts &&
+                ` | label 1: ${trainingSamplesMeta.label_counts['1'] || 0}, label 0: ${
+                  trainingSamplesMeta.label_counts['0'] || 0
+                }`}
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
+              <a className="btn btn-secondary" href={`${API_BASE_URL || ''}/api/training-samples/download`} target="_blank" rel="noreferrer">
+                Download Current Shapefile
+              </a>
+              <button className="btn btn-secondary" onClick={onRefreshTrainingSamplesMeta}>
+                Refresh Preview
+              </button>
+              <button className="btn btn-secondary" onClick={toggleTrainingSamplesMap}>
+                {showTrainingSamplesMap ? 'Hide Map Preview' : 'Show Map Preview'}
+              </button>
+              <button className="btn btn-dark-yellow" onClick={() => setShowTrainingSamplesUploadModal(true)}>
+                Change Current Shapefile
+              </button>
+            </div>
+
+            {showTrainingSamplesMap && (
+              <div style={{ marginTop: '0.75rem' }}>
+                {trainingSamplesMapLoading ? (
+                  <div className="pipeline-hint">Loading vector layer...</div>
+                ) : (trainingSamplesMeta?.geojson || trainingSamplesGeojson) ? (
+                  <iframe
+                    title="training-samples-vector-map"
+                    srcDoc={buildTrainingSamplesMapSrcDoc(trainingSamplesMeta?.geojson || trainingSamplesGeojson)}
+                    className="samples-map-iframe"
+                  />
+                ) : (
+                  <div className="pipeline-hint">No vector data available for preview.</div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      </div>
     </div>
   );
 }

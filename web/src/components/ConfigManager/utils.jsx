@@ -42,10 +42,12 @@ const formatNaiveTimestampAsLocal = (value) => {
 // Hide runtime-managed variables from the UI.
 export const HIDDEN_PREFIXES = ['BALI_'];
 export const HIDDEN_KEYS = ['AOI_SLUG', 'GDAL_DATA', 'REDIS_USERNAME'];
+export const VISIBLE_BALI_KEYS = ['BALI_TRAIN_SAMPLES_SHP'];
 
 export const isHiddenKey = (key) => {
   if (!key) return false;
   const k = String(key);
+  if (VISIBLE_BALI_KEYS.includes(k)) return false;
   if (HIDDEN_KEYS.includes(k)) return true;
   return HIDDEN_PREFIXES.some((p) => k.startsWith(p));
 };
@@ -72,7 +74,7 @@ export const groupedVariables = {
   ],
   'Sentinel-1 Configuration': ['S1_INDIR', 'S1_OUTDIR'],
   'Data Processing': ['HLS_YEAR', 'DATA_YEAR', 'DATA_YEAR_INFERENCE', 'HLS_DATA_DIR', 'INTERSECTION_THRESHOLD', 'SENSOR', 'FREQUENCY', 'INDEX'],
-  'Model Configuration': ['XGB_MODEL_PATH'],
+  'Model Configuration': ['XGB_MODEL_PATH', 'BALI_TRAIN_SAMPLES_SHP'],
   Redis: ['REDIS_HOST', 'REDIS_PORT', 'REDIS_DB', 'REDIS_PASSWORD', 'REDIS_URL'],
   'API & Services': ['DOMAIN_NAME', 'NGINX_PORT'],
   GeoServer: [
