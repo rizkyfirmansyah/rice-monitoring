@@ -575,6 +575,22 @@ const ConfigManagerApp = () => {
         [115.712436, -8.849259],
       ];
 
+      const selectedAoi = Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi.filter(Boolean) : [];
+      let bounds = defaultBounds;
+      if (selectedAoi.length > 0) {
+        try {
+          const districtsParam = encodeURIComponent(selectedAoi.join(','));
+          const bboxResp = await axios.get(`${apiUrl}/api/districts?districts=${districtsParam}`, { timeout: 20000 });
+          const bbox = bboxResp?.data?.bbox;
+          if (Array.isArray(bbox) && bbox.length === 2 && Array.isArray(bbox[0]) && Array.isArray(bbox[1])) {
+            bounds = bbox;
+          }
+        } catch (e) {
+          // Fallback to Bali bbox if bbox lookup fails
+          bounds = defaultBounds;
+        }
+      }
+
       const collections = Array.isArray(pipelineRequest.collection)
         ? pipelineRequest.collection.length > 0
           ? pipelineRequest.collection
@@ -598,7 +614,7 @@ const ConfigManagerApp = () => {
             config: {
               aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
               workdir: sentinelWorkdir,
-              bounds: defaultBounds,
+              bounds: bounds,
               years: years,
               months: months,
               collection: collections.length === 1 ? collections[0] : collections,

@@ -80,6 +80,95 @@ if assets_dir.exists():
     app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
 
+def _districts_shp_path(shp_path: Optional[str] = None) -> Path:
+    if shp_path is None or str(shp_path).strip() == "":
+        return Path("/app/data") / "boundaries" / "administrative" / "district.shp"
+    return Path(str(shp_path))
+
+
+def _norm_name(value: Any) -> str:
+    return " ".join(str(value or "").strip().lower().split())
+
+
+def _parse_name_list(raw: Any) -> List[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        return [s.strip() for s in raw.split(",") if s.strip()]
+    if isinstance(raw, (list, tuple, set)):
+        return [str(s).strip() for s in raw if str(s).strip()]
+    s = str(raw).strip()
+    return [s] if s else []
+
+
+def _read_districts_gdf(shp_path: Optional[str] = None):
+    try:
+        import geopandas as gpd
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"geopandas is required to read districts shapefile: {e}")
+
+    shp = _districts_shp_path(shp_path)
+    if not shp.exists():
+        raise HTTPException(status_code=404, detail=f"Shapefile not found: {shp}")
+    try:
+        return gpd.read_file(shp)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error reading shapefile: {e}")
+
+
+def _pick_district_field(gdf, field_name: str) -> str:
+    if field_name in getattr(gdf, "columns", []):
+        return field_name
+    # Common variants
+    for cand in ("district", "name", "NAME", "District", "DISTRICT"):
+        if cand in getattr(gdf, "columns", []):
+            return cand
+    raise HTTPException(
+        status_code=400,
+        detail=f"Field '{field_name}' not found in shapefile. Available fields: {', '.join(list(getattr(gdf, 'columns', [])))}",
+    )
+
+
+def compute_districts_bbox(
+    *,
+    districts: Any,
+    shp_path: Optional[str] = None,
+    field_name: str = "district",
+) -> Optional[List[List[float]]]:
+    """
+    Compute bbox for a set of district names from district.shp.
+    Returns [[minx,miny],[maxx,maxy]] in EPSG:4326, or None if no match.
+    """
+    names = _parse_name_list(districts)
+    if not names:
+        return None
+
+    gdf = _read_districts_gdf(shp_path)
+    if getattr(gdf, "empty", True):
+        return None
+
+    field = _pick_district_field(gdf, field_name)
+    wanted = {_norm_name(n) for n in names}
+    series = gdf[field].dropna().astype(str)
+    mask = series.map(lambda v: _norm_name(v) in wanted)
+    sub = gdf.loc[mask]
+    if getattr(sub, "empty", True):
+        return None
+
+    # Ensure WGS84 bounds
+    if getattr(sub, "crs", None) is not None:
+        try:
+            sub = sub.to_crs(epsg=4326)
+        except Exception:
+            pass
+
+    tb = [float(x) for x in sub.total_bounds.tolist()]
+    if len(tb) != 4:
+        return None
+    minx, miny, maxx, maxy = tb
+    return [[minx, miny], [maxx, maxy]]
+
+
 def _load_config_vars_from_db_into_environ() -> None:
     """
     Best-effort: load config vars from Postgres into os.environ at startup.
@@ -274,7 +363,11 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     _load_config_vars_from_db_into_environ()
 
     default_bounds = [[114.431628, -8.061622], [115.712436, -8.849259]]
-    bounds = req.bounds or default_bounds
+    # Bounds selection priority:
+    # 1) explicit req.bounds
+    # 2) bbox derived from selected AOI districts
+    # 3) Bali-wide default
+    bounds = req.bounds or compute_districts_bbox(districts=req.aoi) or default_bounds
 
     fields_set = getattr(req, "model_fields_set", getattr(req, "__fields_set__", set()))
 
@@ -1681,62 +1774,44 @@ async def training_samples_upload(file: UploadFile = File(...)):
 async def get_districts(
     shp_path: Optional[str] = None,
     field_name: str = "district",
+    districts: Optional[str] = None,
+    include_bbox: bool = False,
     db: Session = Depends(get_db)
 ):
     """
     Fetch unique district names from district.shp shapefile.
+    Optionally compute a bbox for one or more districts.
     
     Args:
         shp_path: Optional path to district.shp (defaults to data/boundaries/administrative/district.shp)
         field_name: Attribute field name to extract (default: "district")
     
     Returns:
-        List of unique district names
+        - districts: List[str]
+        - count: int
+        - bbox: [[minx,miny],[maxx,maxy]] (only when requested)
     """
-    try:
-        import geopandas as gpd
-        from pathlib import Path
-        
-        # Determine shapefile path
-        if shp_path is None:
-            shp_path = Path("/app/data") / "boundaries" / "administrative" / "district.shp"
-        else:
-            shp_path = Path(shp_path)
-        
-        if not shp_path.exists():
-            raise HTTPException(
-                status_code=404,
-                detail=f"Shapefile not found: {shp_path}"
-            )
-        
-        # Read shapefile
-        gdf = gpd.read_file(shp_path)
-        
-        # Check if field exists
-        if field_name not in gdf.columns:
-            available_fields = ", ".join(gdf.columns.tolist())
-            raise HTTPException(
-                status_code=400,
-                detail=f"Field '{field_name}' not found in shapefile. Available fields: {available_fields}"
-            )
-        
-        # Get unique district names, sorted, excluding null/empty values
-        districts = gdf[field_name].dropna().astype(str).str.strip()
-        districts = districts[districts != ""].unique().tolist()
-        districts.sort()
-        
-        return {"districts": districts, "count": len(districts)}
-    
-    except ImportError:
-        raise HTTPException(
-            status_code=500,
-            detail="geopandas is not installed. Install with: pip install geopandas"
-        )
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error reading shapefile: {str(e)}"
-        )
+    gdf = _read_districts_gdf(shp_path)
+    if getattr(gdf, "empty", True):
+        return {"districts": [], "count": 0}
+
+    field = _pick_district_field(gdf, field_name)
+
+    # Get unique district names, sorted, excluding null/empty values
+    vals = gdf[field].dropna().astype(str).str.strip()
+    vals = vals[vals != ""].unique().tolist()
+    vals.sort()
+
+    # Compute bbox when asked, or when a district filter was supplied.
+    want_bbox = bool(include_bbox) or (districts is not None and str(districts).strip() != "")
+    resp: Dict[str, Any] = {"districts": vals, "count": int(len(vals))}
+    if want_bbox:
+        # If caller provided a filter list, bbox is for those names; otherwise bbox is for all.
+        bbox_target = districts if (districts is not None and str(districts).strip() != "") else vals
+        bbox = compute_districts_bbox(districts=bbox_target, shp_path=shp_path, field_name=field_name)
+        resp["bbox"] = bbox or []
+        resp["bbox_target_count"] = len(_parse_name_list(bbox_target))
+    return resp
 
 
 @app.get("/api/config/schema")
