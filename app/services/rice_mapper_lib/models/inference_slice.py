@@ -581,7 +581,9 @@ def run_inference_slice(
     X = _prepare_X(agg, features, medians)
     proba = model.predict_proba(X)[:, 1].astype("float32")
 
-    # per-regency threshold (kept as in legacy script)
+    # Per-regency ML threshold parity with run_inference_slice.py
+    default_prob_thresh = float(config_store.get_float("DEFAULT_PROBABILITY_THRESHOLD", 0.40))
+    strict_prob_thresh = float(config_store.get_float("STRICT_PROBABILITY_THRESHOLD", 0.65))
     reg_norm = (
         agg["regency_name"].astype(str).str.lower().str.replace(r"[\s_]+", "", regex=True).map(_clean_cat)
     )
@@ -590,38 +592,31 @@ def run_inference_slice(
         for x in _split_csv(config_store.get_str("CORE_REGENCIES", "Tabanan,Gianyar"))
     ]
     is_core = reg_norm.isin(core_regencies)
-    # default 0.4, 0.65 for Karangasem & Denpasar
-    thresh = np.full(len(reg_norm), 0.4, dtype=float)
+    thresh = np.full(len(reg_norm), default_prob_thresh, dtype=float)
 
     is_karang = reg_norm.str.contains("karangasem", na=False)
     is_denpasar = reg_norm.str.contains("denpasar", na=False)
     is_special = is_karang | is_denpasar
-    thresh[is_special] = 0.65
+    thresh[is_special] = strict_prob_thresh
 
     pred = (proba >= thresh).astype(np.uint8)
 
-    # Hard rules threshold; see the original code here https://github.com/WRI-Indonesia/wri-rice-mapper/blob/main/run_inference_slice.py
-    ndvi_range_thresh = config_store.get_float("NDVI_RANGE_THRESH", 0.198)
-    lswi_min_noncore = config_store.get_float("LSWI_MIN_NONCORE", 0.04)
-    elev_min = config_store.get_float("ELEV_MIN", 0.0)
-    elev_max = config_store.get_float("ELEV_MAX", 800.0)
-    slope_max_deg = config_store.get_float("SLOPE_MAX_DEG", 15.0)
+    ndvi_range_thresh = float(config_store.get_float("NDVI_RANGE_THRESH", 0.198))
+    lswi_min_noncore = float(config_store.get_float("LSWI_MIN_NONCORE", 0.04))
+    elev_min = float(config_store.get_float("ELEV_MIN", 0.0))
+    elev_max = float(config_store.get_float("ELEV_MAX", 800.0))
+    slope_max_deg = float(config_store.get_float("SLOPE_MAX_DEG", 15.0))
 
     ndvi_rng = agg.get(f"ndvi_{data_year}_range", np.nan).to_numpy(float)
-    # NDVI validation: apply to all pixels, but bypass for core regencies (like topography/LSWI)
-    valid_ndvi_all = np.isfinite(ndvi_rng) & (ndvi_rng > ndvi_range_thresh)
+    valid_ndvi = np.isfinite(ndvi_rng) & (ndvi_rng > ndvi_range_thresh)
     is_noncore = ~is_core
-    # Core regencies bypass NDVI validation (same logic as topography/LSWI)
-    # This fixes the bug where core regencies were invalidated if NDVI data was missing
-    valid_ndvi = np.where(is_core, True, valid_ndvi_all)
-    
+
     # Warn if NDVI data is completely missing
     if np.all(~np.isfinite(ndvi_rng)):
         if log:
             log.warning(
                 f"[rice_mapper_lib] inference: NDVI range data is completely missing/invalid. "
-                f"Core regencies (n={is_core.sum()}) will bypass validation, "
-                f"but non-core regencies (n={is_noncore.sum()}) will be invalidated."
+                "all pixels will fail NDVI validation."
             )
 
     if {"slope_deg", "elevation"}.issubset(agg.columns):
@@ -642,7 +637,9 @@ def run_inference_slice(
             f"[rice_mapper_lib] inference: validation stats - "
             f"total={len(agg)}, core={is_core.sum()}, noncore={is_noncore.sum()}, "
             f"valid_ndvi={valid_ndvi.sum()}, valid_topo={valid_topo.sum()}, valid_lswi={valid_lswi.sum()}, "
-            f"valid_mask={valid_mask.sum()}, pred_before_rules={(pred > 0).sum()}"
+            f"valid_mask={valid_mask.sum()}, pred_before_rules={(pred > 0).sum()}, "
+            f"ndvi_thresh={ndvi_range_thresh:.4f}, lswi_noncore_thresh={lswi_min_noncore:.4f}, "
+            f"prob_default={default_prob_thresh:.2f}, prob_strict={strict_prob_thresh:.2f}"
         )
     pred = np.where(valid_mask, pred, 0).astype(np.uint8)
     proba = np.where(valid_mask, proba, 0.0).astype(np.float32)

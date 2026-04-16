@@ -16,7 +16,7 @@ import pyarrow.dataset as ds
 import rasterio
 import rasterio.mask as rio_mask
 from scipy.signal import savgol_filter
-from sklearn.metrics import classification_report, confusion_matrix, f1_score
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, f1_score, recall_score
 from sklearn.model_selection import train_test_split
 from xgboost import XGBClassifier
 
@@ -241,6 +241,75 @@ def _to_datetime_mixed(series: pd.Series, *, utc: bool = False) -> pd.Series:
         return pd.to_datetime(series, utc=utc, errors="coerce")
 
 
+def _resolve_training_samples_shp(paths: RiceMapperPaths) -> Optional[Path]:
+    raw = config_store.get_str("BALI_TRAIN_SAMPLES_SHP", "")
+    cands: List[Path] = []
+    if raw and str(raw).strip():
+        cands.append(Path(str(raw).strip()))
+    cands.extend(
+        [
+            paths.data_dir / "training" / "samples_rice_non_bali.shp",
+            Path("data/training/samples_rice_non_bali.shp"),
+        ]
+    )
+    for p in cands:
+        if p.exists():
+            return p
+    return None
+
+
+def _load_labelled_samples_from_shp(
+    *,
+    shp_path: Path,
+    template_tif: Path,
+    data_year: int,
+    logger: Optional[Any] = None,
+) -> pd.DataFrame:
+    log = logger or std_logger
+    gdf = gpd.read_file(shp_path)
+    if gdf.empty:
+        raise RuntimeError(f"Training sample shapefile is empty: {shp_path}")
+
+    year_col = next((c for c in ["year", "YEAR", "data_year", "DATA_YEAR"] if c in gdf.columns), None)
+    if year_col is not None:
+        gdf_year = gdf[pd.to_numeric(gdf[year_col], errors="coerce") == int(data_year)].copy()
+        if not gdf_year.empty:
+            gdf = gdf_year
+
+    label_col = "value" if "value" in gdf.columns else ("class" if "class" in gdf.columns else None)
+    if label_col is None:
+        raise KeyError(f"Training sample shapefile missing label field ('value' or 'class'): {shp_path}")
+    labels = _coerce_label(gdf[label_col])
+
+    with rasterio.open(template_tif) as src:
+        if gdf.crs is None:
+            raise RuntimeError("Training sample shapefile has no CRS.")
+        gdf = gdf.to_crs(src.crs)
+        cent = gdf.geometry.centroid
+        rows, cols = rasterio.transform.rowcol(src.transform, cent.x.to_numpy(), cent.y.to_numpy())
+        rows = np.asarray(rows, dtype=np.int64)
+        cols = np.asarray(cols, dtype=np.int64)
+        valid = (rows >= 0) & (rows < int(src.height)) & (cols >= 0) & (cols < int(src.width))
+        if not np.any(valid):
+            raise RuntimeError("No valid sample centroids fall inside template raster extent.")
+        rows = rows[valid]
+        cols = cols[valid]
+        labels = labels.iloc[np.where(valid)[0]].reset_index(drop=True)
+        pixel_id = (rows * int(src.width) + cols).astype(np.int64)
+
+    out = pd.DataFrame({"pixel_id": pixel_id, "label": labels.astype("int64")})
+    out = out[out["label"].isin([0, 1])].copy()
+    if out.empty:
+        raise RuntimeError(f"No binary labels (0/1) found in sample shapefile: {shp_path}")
+    if out["pixel_id"].duplicated().any():
+        dups = int(out["pixel_id"].duplicated().sum())
+        log.warning(
+            f"[rice_mapper_lib] train_xgb: {dups} duplicated pixel_id from sample shapefile; keeping first occurrence."
+        )
+        out = out.drop_duplicates("pixel_id", keep="first").copy()
+    return out
+
+
 def _q(series: pd.Series, p: float) -> float:
     return float(np.nanpercentile(series, p)) if series.notna().any() else np.nan
 
@@ -450,11 +519,13 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     dist_frac_json = Path(config_store.get_str("BALI_OUT_DISTRICT_FRAC_JSON", str(paths.results_dir / "district_rice_frac_IND_4.json")))
     dist_frac_json_ind3 = Path(config_store.get_str("BALI_OUT_DISTRICT_FRAC_JSON_IND3", str(paths.results_dir / "district_rice_frac_IND_3.json")))
     data_year = int(config_store.get_int("DATA_YEAR", 2024))
+    expected_total_samples = int(config_store.get_int("TRAIN_EXPECTED_TOTAL_SAMPLES", 992) or 992)
     core_regencies = [
         _clean_cat(s).lower().replace("_", "")
         for s in str(config_store.get_str("CORE_REGENCIES", "Tabanan,Gianyar")).split(",")
         if str(s).strip()
     ]
+    training_samples_shp = _resolve_training_samples_shp(paths)
 
     model_out.parent.mkdir(parents=True, exist_ok=True)
     dist_frac_json.parent.mkdir(parents=True, exist_ok=True)
@@ -765,26 +836,60 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     log.info(f"[rice_mapper_lib] train_xgb: feature table rows={len(agg)} (with topo/one-hot)")
 
     # =====================================================
-    # LABEL + TRAIN/TEST SPLIT
+    # LABEL SOURCE (992 Bali samples shapefile) + TRAIN/TEST SPLIT
     # =====================================================
-    label_col = _resolve_label(agg, cfg.label_col)
-    agg[label_col] = _coerce_label(agg[label_col])
-    agg = agg.dropna(subset=[label_col]).copy()
+    if training_samples_shp is not None:
+        sample_labels = _load_labelled_samples_from_shp(
+            shp_path=training_samples_shp,
+            template_tif=template_tif,
+            data_year=data_year,
+            logger=log,
+        )
+        agg = agg.merge(sample_labels, on="pixel_id", how="inner")
+        label_col = "label"
+        # Enforce one row per labelled sample point (992-point design).
+        # Seasonal aggregation can create >1 row per pixel_id when season is present.
+        # Keep first occurrence for strict sample-based training rows.
+        if agg["pixel_id"].duplicated().any():
+            agg = agg.sort_values(["pixel_id"]).drop_duplicates("pixel_id", keep="first").copy()
+        log.info(
+            "[rice_mapper_lib] train_xgb: using labelled sample shapefile "
+            f"{training_samples_shp} matched_pixels={len(agg)} "
+            f"class_counts={agg[label_col].value_counts().to_dict()}"
+        )
+    else:
+        label_col = _resolve_label(agg, cfg.label_col)
+        agg[label_col] = _coerce_label(agg[label_col])
+        agg = agg.dropna(subset=[label_col]).copy()
+        log.warning(
+            "[rice_mapper_lib] train_xgb: BALI sample shapefile not found; "
+            "falling back to label column from assembled feature table."
+        )
+
     if cfg.max_rows:
         agg = agg.sample(n=min(int(cfg.max_rows), len(agg)), random_state=42)
 
+    agg = agg.reset_index(drop=True)
+    if len(agg) != expected_total_samples:
+        log.warning(
+            f"[rice_mapper_lib] train_xgb: expected {expected_total_samples} samples for Bali labelled set, "
+            f"but got {len(agg)} after feature assembly."
+        )
     unique_plots = agg["plot_uid"].dropna().unique() if "plot_uid" in agg.columns else np.array([])
     if len(unique_plots) > 1:
         train_plots, test_plots = train_test_split(unique_plots, test_size=0.2, random_state=42)
         train_df = agg[agg["plot_uid"].isin(train_plots)].reset_index(drop=True)
         test_df = agg[agg["plot_uid"].isin(test_plots)].reset_index(drop=True)
     else:
+        split_test_size = 0.2 if len(agg) > 5 else 0.5
+        split_stratify = agg[label_col] if agg[label_col].nunique() > 1 else None
         train_df, test_df = train_test_split(
-            agg.reset_index(drop=True),
-            test_size=0.2 if len(agg) > 5 else 0.5,
+            agg,
+            test_size=split_test_size,
             random_state=42,
-            stratify=agg[label_col] if agg[label_col].nunique() > 1 else None,
+            stratify=split_stratify,
         )
+    log.info(f"[rice_mapper_lib] train_xgb: split train={len(train_df)} test={len(test_df)}")
 
     # =====================================================
     # FEATURE LIST (reference-style)
@@ -840,6 +945,7 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     is_nonrice = (y_train == 0)
 
     sample_weight = np.ones(len(train_df), dtype="float32")
+    # parity with reference weights in main_ML.py
     sample_weight[is_rice & (is_tabanan | is_gianyar)] *= 3.0
     sample_weight[is_rice & (is_buleleng | is_badung)] *= 2.5
     sample_weight[is_rice & (is_bangli | is_klungkung | is_jembrana)] *= 1.5
@@ -927,11 +1033,18 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
 
     y_pred = model.predict(X_test.astype("float32"))
     y_proba = model.predict_proba(X_test.astype("float32"))[:, 1]
+    eval_accuracy = float(accuracy_score(y_test, y_pred)) if len(test_df) else None
+    eval_recall = float(recall_score(y_test, y_pred, zero_division=0)) if len(test_df) else None
+    eval_f1 = float(f1_score(y_test, y_pred, zero_division=0)) if len(test_df) else None
     log.info("[rice_mapper_lib] train_xgb: classification report")
     try:
         log.info(classification_report(y_test, y_pred, digits=3, zero_division=0))
         log.info(f"[rice_mapper_lib] train_xgb: confusion matrix\n{confusion_matrix(y_test, y_pred)}")
-        log.info(f"[rice_mapper_lib] train_xgb: f1={f1_score(y_test, y_pred):.4f}")
+        if eval_accuracy is not None:
+            log.info(
+                f"[rice_mapper_lib] train_xgb: accuracy={eval_accuracy:.4f} "
+                f"recall={eval_recall:.4f} f1={eval_f1:.4f}"
+            )
     except Exception:
         pass
 
@@ -956,6 +1069,7 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         rice_ndvi = ndvi_thresh_df[ndvi_thresh_df[label_col] == 1]
         ndvi_thresholds = {
             "ndvi_range_min": _q(rice_ndvi[ndvi_rng_col], 10) if not rice_ndvi.empty else np.nan,
+            "ndvi_range_min_p10": _q(rice_ndvi[ndvi_rng_col], 10) if not rice_ndvi.empty else np.nan,
             "peak_min": _q(rice_ndvi[ndvi_max_col], 10) if not rice_ndvi.empty else np.nan,
             "valley_max": _q(rice_ndvi[ndvi_min_col], 90) if not rice_ndvi.empty else np.nan,
             "ndvi_range_thresh_p10": _q(rice_ndvi[ndvi_rng_col], 10) if not rice_ndvi.empty else np.nan,
@@ -975,7 +1089,66 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
             "peak_min": _q(rice_lswi[lswi_max_col], 10) if not rice_lswi.empty else np.nan,
             "valley_max": _q(rice_lswi[lswi_min_col], 90) if not rice_lswi.empty else np.nan,
             "lswi_min_noncore": _q(rice_lswi[lswi_min_col], 10) if not rice_lswi.empty else np.nan,
+            "lswi_min_noncore_p10": _q(rice_lswi[lswi_min_col], 10) if not rice_lswi.empty else np.nan,
         }
+
+    # Post-processed evaluation parity with reference main_ML.py
+    ndvi_range_thresh = ndvi_thresholds.get("ndvi_range_thresh_p10", np.nan)
+    lswi_min_noncore = lswi_thresholds.get("lswi_min_noncore", np.nan)
+    elev_min = 0.0
+    elev_max = 800.0
+    slope_max_deg = 15.0
+
+    reg_norm_test = (
+        test_df["subprov_name"].astype(str).str.lower().str.replace(r"[\s_]+", "", regex=True)
+        if "subprov_name" in test_df.columns
+        else pd.Series("", index=test_df.index)
+    )
+    is_karang_test = reg_norm_test.str.contains("karangasem", na=False)
+    is_denpasar_test = reg_norm_test.str.contains("denpasar", na=False)
+    thresh_test = np.full(len(y_proba), 0.40, dtype=float)
+    thresh_test[is_karang_test | is_denpasar_test] = 0.65
+    y_pred_thresh = (y_proba >= thresh_test).astype(np.uint8)
+
+    ndvi_rng_test = test_df.get(ndvi_rng_col, pd.Series(np.nan, index=test_df.index)).to_numpy(float)
+    valid_ndvi = np.isfinite(ndvi_rng_test)
+    if np.isfinite(ndvi_range_thresh):
+        valid_ndvi &= (ndvi_rng_test > float(ndvi_range_thresh))
+
+    if {"slope_deg", "elevation"}.issubset(test_df.columns):
+        slope_t = pd.to_numeric(test_df["slope_deg"], errors="coerce").to_numpy(float)
+        elev_t = pd.to_numeric(test_df["elevation"], errors="coerce").to_numpy(float)
+        valid_topo = (
+            np.isfinite(slope_t) & np.isfinite(elev_t) &
+            (slope_t <= slope_max_deg) &
+            (elev_t >= elev_min) & (elev_t <= elev_max)
+        )
+    else:
+        valid_topo = np.ones(len(test_df), dtype=bool)
+
+    reg_norm_clean = reg_norm_test.str.replace(r"[\s_]+", "", regex=True)
+    is_core_test = reg_norm_clean.isin(core_regencies)
+    is_noncore_test = ~is_core_test
+    lswi_min_test = test_df.get(lswi_min_col, pd.Series(np.nan, index=test_df.index)).to_numpy(float)
+    valid_lswi = np.ones(len(test_df), dtype=bool)
+    if np.isfinite(lswi_min_noncore):
+        valid_lswi = np.where(
+            is_noncore_test,
+            np.isfinite(lswi_min_test) & (lswi_min_test >= float(lswi_min_noncore)),
+            True,
+        )
+    valid_mask = valid_ndvi & valid_topo & valid_lswi
+    y_pred_post = np.where(valid_mask, y_pred_thresh, 0).astype(np.uint8)
+    eval_post_f1 = float(f1_score(y_test, y_pred_post, zero_division=0)) if len(test_df) else None
+
+    try:
+        log.info("[rice_mapper_lib] train_xgb: post-processed classification report")
+        log.info(classification_report(y_test, y_pred_post, digits=3, zero_division=0))
+        log.info(f"[rice_mapper_lib] train_xgb: post-processed confusion matrix\n{confusion_matrix(y_test, y_pred_post)}")
+        if eval_post_f1 is not None:
+            log.info(f"[rice_mapper_lib] train_xgb: post-processed f1={eval_post_f1:.4f}")
+    except Exception:
+        pass
 
     artifact = {
         "model": model,
@@ -988,7 +1161,6 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         "aoi_names": paths.aoi_names or [paths.aoi_slug],
         "ndvi_thresholds": ndvi_thresholds,
         "lswi_thresholds": lswi_thresholds,
-        "core_regencies": core_regencies,
     }
     joblib.dump(artifact, model_out)
 
@@ -1004,7 +1176,10 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         "subprov_categories": subprov_cats,
         "district_frac_json": str(dist_frac_json),
         "district_frac_json_ind3": str(dist_frac_json_ind3),
-        "f1": float(f1_score(y_test, y_pred)) if len(test_df) else None,
+        "accuracy": eval_accuracy,
+        "recall": eval_recall,
+        "f1": eval_f1,
+        "f1_postprocessed": eval_post_f1,
         "inputs": {
             "s1_pixels": str(s1_path),
             "ndvi": str(ndvi_path),
@@ -1013,5 +1188,6 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
             "template": str(template_tif),
             "subprov_shp": str(subprov_shp),
             "district_shp": str(district_shp),
+            "training_samples_shp": str(training_samples_shp) if training_samples_shp else None,
         },
     }
