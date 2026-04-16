@@ -38,6 +38,27 @@ def _split_csv(s):
     return [x.strip() for x in str(s).split(",") if x.strip()]
 
 
+def _resolve_threshold(
+    cfg_value: Any,
+    artifact_value: Any,
+    fallback: float,
+) -> float:
+    # Priority: artifact-derived threshold -> config/env override -> hard fallback.
+    try:
+        av = float(artifact_value)
+        if np.isfinite(av):
+            return av
+    except Exception:
+        pass
+    try:
+        cv = float(cfg_value)
+        if np.isfinite(cv):
+            return cv
+    except Exception:
+        pass
+    return float(fallback)
+
+
 def _one_hot_fixed(series, prefix, categories):
     if categories is None or len(categories) == 0:
         return pd.DataFrame(index=series.index)
@@ -601,8 +622,18 @@ def run_inference_slice(
 
     pred = (proba >= thresh).astype(np.uint8)
 
-    ndvi_range_thresh = float(config_store.get_float("NDVI_RANGE_THRESH", 0.198))
-    lswi_min_noncore = float(config_store.get_float("LSWI_MIN_NONCORE", 0.04))
+    ndvi_art = (art.get("ndvi_thresholds") or {}).get("ndvi_range_thresh_p10")
+    lswi_art = (art.get("lswi_thresholds") or {}).get("lswi_min_noncore")
+    ndvi_range_thresh = _resolve_threshold(
+        config_store.get_float("NDVI_RANGE_THRESH", 0.198),
+        ndvi_art,
+        0.198,
+    )
+    lswi_min_noncore = _resolve_threshold(
+        config_store.get_float("LSWI_MIN_NONCORE", 0.04),
+        lswi_art,
+        0.04,
+    )
     elev_min = float(config_store.get_float("ELEV_MIN", 0.0))
     elev_max = float(config_store.get_float("ELEV_MAX", 800.0))
     slope_max_deg = float(config_store.get_float("SLOPE_MAX_DEG", 15.0))
