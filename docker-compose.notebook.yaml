@@ -27,7 +27,7 @@ services:
     command: >
       bash -lc "
       python -m pip install --no-cache-dir jupyterlab ipykernel &&
-      python -m ipykernel install --user --name rice-monitoring --display-name 'Python (rice-monitoring)' &&
+      python -m ipykernel install --prefix=/opt/conda --name rice-monitoring --display-name 'Python (rice-monitoring)' &&
       jupyter lab
       --ip=0.0.0.0
       --port=$${JUPYTER_PORT}
@@ -38,6 +38,7 @@ services:
       --ServerApp.allow_origin='*'
       --ServerApp.disable_check_xsrf=True
       --ServerApp.trust_xheaders=True
+      --ServerApp.default_kernel_name=rice-monitoring
       "
     networks:
       rice-monitoring:
