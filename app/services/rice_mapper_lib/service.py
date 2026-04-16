@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
 
 from .models.model_signature import (
     build_training_signature,
@@ -650,6 +651,19 @@ class RiceInferenceService:
                         f"[rice_mapper_lib] run_timeseries_array: pending={len(pending_indices)} "
                         f"existing={len(outputs)} max_workers={ts_workers} group_workers={ts_group_workers}"
                     )
+                    ts_slice_timeout_s = int(
+                        step_cfg.get(
+                            "slice_timeout_seconds",
+                            config_store.get_int("BALI_TS_SLICE_TIMEOUT_SECONDS", 10800),
+                        )
+                    )
+                    ts_poll_s = int(
+                        step_cfg.get(
+                            "slice_poll_seconds",
+                            config_store.get_int("BALI_TS_SLICE_POLL_SECONDS", 30),
+                        )
+                    )
+                    ts_poll_s = max(5, ts_poll_s)
                     with ThreadPoolExecutor(max_workers=ts_workers) as ex:
                         fut_to_idx = {
                             ex.submit(
@@ -661,16 +675,34 @@ class RiceInferenceService:
                             ): int(idx)
                             for idx in pending_indices
                         }
-                        for fut in as_completed(fut_to_idx):
-                            idx = fut_to_idx[fut]
-                            try:
-                                outp = fut.result()
-                                if outp:
-                                    outputs.append(str(outp))
-                            except Exception as e:
-                                raise RuntimeError(
-                                    f"Rice inference step failed: run_timeseries_array at slice {idx}: {e}"
-                                ) from e
+                        fut_started = {f: float(time.time()) for f in fut_to_idx}
+                        pending_futs = set(fut_to_idx.keys())
+                        while pending_futs:
+                            done, pending_futs = wait(
+                                pending_futs, timeout=ts_poll_s, return_when=FIRST_COMPLETED
+                            )
+                            for fut in done:
+                                idx = fut_to_idx[fut]
+                                try:
+                                    outp = fut.result()
+                                    if outp:
+                                        outputs.append(str(outp))
+                                except Exception as e:
+                                    raise RuntimeError(
+                                        f"Rice inference step failed: run_timeseries_array at slice {idx}: {e}"
+                                    ) from e
+                            now = float(time.time())
+                            for fut in list(pending_futs):
+                                idx = fut_to_idx[fut]
+                                elapsed = int(now - fut_started.get(fut, now))
+                                if elapsed > ts_slice_timeout_s:
+                                    raise RuntimeError(
+                                        "Rice inference step failed: run_timeseries_array timeout at "
+                                        f"slice {idx} after {elapsed}s "
+                                        f"(slice_timeout_seconds={ts_slice_timeout_s}). "
+                                        "Tune BALI_TS_MAX_WORKERS/BALI_TS_SLICE_TIMEOUT_SECONDS or "
+                                        "reduce group_workers for heavy slices."
+                                    )
                 res_ok = len(outputs) >= 0
                 executed.append(
                     {

@@ -146,13 +146,19 @@ def _gb_apply_multi(df: pd.DataFrame, gkeys, func, *, logger: Any, max_workers: 
     logger.info(f"[rice_mapper_lib] timeseries: Number of groups = {len(groups)} (workers={max_cpus})")
     if len(groups) <= 1 or max_cpus <= 1:
         out_list = []
-        for name, group in groups:
+        heartbeat_every = max(1000, int(config_store.get_int("BALI_TS_GROUP_HEARTBEAT_EVERY", 10000)))
+        for i, (name, group) in enumerate(groups, start=1):
             g_out = func(group)
             name_t = name if isinstance(name, tuple) else (name,)
             for x, y in zip(gkeys, name_t):
                 if x not in g_out.columns:
                     g_out[x] = y
             out_list.append(g_out)
+            if i % heartbeat_every == 0:
+                logger.info(
+                    f"[rice_mapper_lib] timeseries: group progress {i}/{len(groups)} "
+                    f"({(100.0 * i / max(1, len(groups))):.1f}%)"
+                )
         if not out_list:
             return pd.DataFrame()
         out = pd.concat(out_list, ignore_index=True)
