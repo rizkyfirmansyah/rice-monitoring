@@ -1,0 +1,5 @@
+outs:
+- md5: c9a991da2e6b0705ae05fc8dfaef5804
+  size: 192396
+  hash: md5
+  path: samples_rice_non_bali.shp

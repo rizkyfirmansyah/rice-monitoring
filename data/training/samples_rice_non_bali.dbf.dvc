@@ -1,0 +1,5 @@
+outs:
+- md5: a165515d416139e163782126cb148e33
+  size: 325602
+  hash: md5
+  path: samples_rice_non_bali.dbf
