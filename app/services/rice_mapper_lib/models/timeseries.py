@@ -137,13 +137,28 @@ def _to_datetime_mixed(series: pd.Series, *, utc: bool = True) -> pd.Series:
         return pd.to_datetime(series, utc=utc, errors="coerce")
 
 
-def _gb_apply_multi(df: pd.DataFrame, gkeys, func, *, logger: Any, max_workers: Optional[int] = None):
+def _gb_apply_multi(
+    df: pd.DataFrame,
+    gkeys,
+    func,
+    *,
+    logger: Any,
+    max_workers: Optional[int] = None,
+    log_prefix: str = "",
+):
+    """
+    Apply *func* per group. When *max_workers* > 1, uses processes (no per-group heartbeat).
+
+    *log_prefix* should identify the timeseries slice and phase (e.g. "slice=0064 resample") so
+    parallel slice workers do not produce ambiguous interleaved "group progress" lines.
+    """
     groups = [(name, group) for name, group in df.groupby(gkeys, group_keys=True)]
     cpu_count = os.cpu_count() or 2
     max_cpus = int(max_workers) if (max_workers is not None and int(max_workers) > 0) else int(ceil(0.67 * cpu_count))
     max_cpus = max(1, max_cpus)
     dispatcher = rpartial(apply, func=func)
-    logger.info(f"[rice_mapper_lib] timeseries: Number of groups = {len(groups)} (workers={max_cpus})")
+    prefix = f"{log_prefix} " if log_prefix else ""
+    logger.info(f"[rice_mapper_lib] timeseries: {prefix}Number of groups = {len(groups)} (workers={max_cpus})")
     if len(groups) <= 1 or max_cpus <= 1:
         out_list = []
         heartbeat_every = max(1000, int(config_store.get_int("BALI_TS_GROUP_HEARTBEAT_EVERY", 10000)))
@@ -156,13 +171,17 @@ def _gb_apply_multi(df: pd.DataFrame, gkeys, func, *, logger: Any, max_workers: 
             out_list.append(g_out)
             if i % heartbeat_every == 0:
                 logger.info(
-                    f"[rice_mapper_lib] timeseries: group progress {i}/{len(groups)} "
+                    f"[rice_mapper_lib] timeseries: {prefix}group progress {i}/{len(groups)} "
                     f"({(100.0 * i / max(1, len(groups))):.1f}%)"
                 )
         if not out_list:
             return pd.DataFrame()
         out = pd.concat(out_list, ignore_index=True)
         return _ensure_keys_after_apply(out, gkeys)
+    logger.info(
+        f"[rice_mapper_lib] timeseries: {prefix}"
+        f"using process pool (no per-group progress logs; set BALI_TS_MAX_WORKERS=1 for slice-serial + heartbeat)"
+    )
     with ProcessPoolExecutor(max_cpus) as pool:
         results = dict(pool.map(dispatcher, groups, chunksize=max_cpus * 10))
 
@@ -235,20 +254,21 @@ def run_timeseries_slice(
     os.environ.setdefault("MKL_NUM_THREADS", "1")
     os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 
+    sl = f"slice={int(slice_idx):04d}"
     slice_path = slice_dir_p / f"slice_{int(slice_idx):04d}.parquet"
     if not slice_path.exists():
-        log.info(f"[rice_mapper_lib] timeseries: No slice file {slice_path}; nothing to do.")
+        log.info(f"[rice_mapper_lib] timeseries: {sl} No slice file {slice_path}; nothing to do.")
         return None
 
     out_path = out_dir_p / f"ts_slice_{int(slice_idx):04d}.parquet"
     if out_path.exists():
-        log.info("[rice_mapper_lib] timeseries: File exists, skipping processing.")
+        log.info(f"[rice_mapper_lib] timeseries: {sl} File exists, skipping processing.")
         return str(out_path)
 
     ids_tab = pq.read_table(str(slice_path))
     ids_arr = ids_tab["pixel_id"].to_numpy()
     if ids_arr.size == 0:
-        log.info("[rice_mapper_lib] timeseries: Empty slice; nothing to do.")
+        log.info(f"[rice_mapper_lib] timeseries: {sl} Empty slice; nothing to do.")
         return None
 
     dataset = ds.dataset(str(in_parquet_p), format="parquet")
@@ -259,13 +279,13 @@ def run_timeseries_slice(
     tbl = dataset.to_table(filter=filt, columns=cols)
     df = tbl.to_pandas()
     if df.empty:
-        log.info("[rice_mapper_lib] timeseries: No rows in this slice after filter.")
+        log.info(f"[rice_mapper_lib] timeseries: {sl} No rows in this slice after filter.")
         return None
 
     if keep_only_direction is not None and "direction" in df.columns:
         df = df[df["direction"].astype(str).str.lower() == keep_only_direction.lower()]
         if df.empty:
-            log.info("[rice_mapper_lib] timeseries: No rows after applying direction filter.")
+            log.info(f"[rice_mapper_lib] timeseries: {sl} No rows after applying direction filter.")
             return None
 
     df["date"] = _to_datetime_mixed(df["date"], utc=True).dt.tz_convert(None)
@@ -277,7 +297,9 @@ def run_timeseries_slice(
 
     # 12-day median
     dispatcher = rpartial(resample_12d_median_anchor, num_cols=num_cols)
-    df_12d = _gb_apply_multi(df, gkeys, dispatcher, logger=log, max_workers=group_workers)
+    df_12d = _gb_apply_multi(
+        df, gkeys, dispatcher, logger=log, max_workers=group_workers, log_prefix=f"{sl} resample"
+    )
     df_12d = df_12d.drop(columns=[c for c in df_12d.columns if c.startswith("level_")], errors="ignore")
 
     meta_cols = [c for c in ["row", "col", "subprov_name"] if c in df.columns]
@@ -288,16 +310,23 @@ def run_timeseries_slice(
     # interpolate
     num_cols_12d = [c for c in df_12d.columns if c.endswith("_12d") and pd.api.types.is_numeric_dtype(df_12d[c])]
     dispatcher = rpartial(interpolate_block, num_cols_12d=num_cols_12d, max_interp_gap=max_interp_gap)
-    df_12d_interp = _gb_apply_multi(df_12d, gkeys, dispatcher, logger=log, max_workers=group_workers)
+    df_12d_interp = _gb_apply_multi(
+        df_12d, gkeys, dispatcher, logger=log, max_workers=group_workers, log_prefix=f"{sl} interpolate"
+    )
     df_12d_interp = df_12d_interp.drop(columns=[c for c in df_12d_interp.columns if c.startswith("level_")], errors="ignore")
 
     # smoothing
     dispatcher = rpartial(smooth_block, base_cols=num_cols, sg_polyorder=sg_polyorder, sg_target_window=sg_target_window)
-    df_sg = _gb_apply_multi(df_12d_interp, gkeys, dispatcher, logger=log, max_workers=group_workers)
+    df_sg = _gb_apply_multi(
+        df_12d_interp, gkeys, dispatcher, logger=log, max_workers=group_workers, log_prefix=f"{sl} smooth"
+    )
     df_sg = df_sg.drop(columns=[c for c in df_sg.columns if c.startswith("level_")], errors="ignore")
 
     pq.write_table(pa.Table.from_pandas(df_sg, preserve_index=False), str(out_path))
-    log.info(f"[rice_mapper_lib] timeseries: wrote {out_path} rows={len(df_sg)} direction_filter={keep_only_direction}")
+    log.info(
+        f"[rice_mapper_lib] timeseries: {sl} wrote {out_path} rows={len(df_sg)} "
+        f"direction_filter={keep_only_direction}"
+    )
     return str(out_path)
 
 

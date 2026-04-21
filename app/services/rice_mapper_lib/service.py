@@ -637,6 +637,7 @@ class RiceInferenceService:
                         outputs.append(str(outp))
                     else:
                         pending_indices.append(int(idx))
+                ts_existing_before = len(outputs)
 
                 # Prevent nested oversubscription: when multiple slices run concurrently,
                 # force each slice to use a single inner group worker.
@@ -703,6 +704,22 @@ class RiceInferenceService:
                                         "Tune BALI_TS_MAX_WORKERS/BALI_TS_SLICE_TIMEOUT_SECONDS or "
                                         "reduce group_workers for heavy slices."
                                     )
+                # Disk truth vs expected indices (helps diagnose “only a few ts_slice_*.parquet” folders).
+                missing_ts: List[int] = []
+                for idx in indices:
+                    if not (ts_dir / f"ts_slice_{int(idx):04d}.parquet").exists():
+                        missing_ts.append(int(idx))
+                self.logger.info(
+                    f"[rice_mapper_lib] run_timeseries_array: summary AOI={p2.aoi_slug} "
+                    f"dir={ts_dir} expected_indices={len(indices)} "
+                    f"existing_before_run={ts_existing_before} pending_ran={len(pending_indices)} "
+                    f"outputs_tracked={len(outputs)} on_disk={len(indices) - len(missing_ts)}"
+                )
+                if missing_ts:
+                    self.logger.warning(
+                        f"[rice_mapper_lib] run_timeseries_array: missing {len(missing_ts)} ts_slice parquet(s); "
+                        f"first_missing={missing_ts[:25]}{'...' if len(missing_ts) > 25 else ''}"
+                    )
                 res_ok = len(outputs) >= 0
                 executed.append(
                     {
