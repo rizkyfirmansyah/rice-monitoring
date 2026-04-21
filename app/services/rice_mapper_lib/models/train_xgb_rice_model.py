@@ -241,75 +241,6 @@ def _to_datetime_mixed(series: pd.Series, *, utc: bool = False) -> pd.Series:
         return pd.to_datetime(series, utc=utc, errors="coerce")
 
 
-def _resolve_training_samples_shp(paths: RiceMapperPaths) -> Optional[Path]:
-    raw = config_store.get_str("BALI_TRAIN_SAMPLES_SHP", "")
-    cands: List[Path] = []
-    if raw and str(raw).strip():
-        cands.append(Path(str(raw).strip()))
-    cands.extend(
-        [
-            paths.data_dir / "training" / "samples_rice_non_bali.shp",
-            Path("data/training/samples_rice_non_bali.shp"),
-        ]
-    )
-    for p in cands:
-        if p.exists():
-            return p
-    return None
-
-
-def _load_labelled_samples_from_shp(
-    *,
-    shp_path: Path,
-    template_tif: Path,
-    data_year: int,
-    logger: Optional[Any] = None,
-) -> pd.DataFrame:
-    log = logger or std_logger
-    gdf = gpd.read_file(shp_path)
-    if gdf.empty:
-        raise RuntimeError(f"Training sample shapefile is empty: {shp_path}")
-
-    year_col = next((c for c in ["year", "YEAR", "data_year", "DATA_YEAR"] if c in gdf.columns), None)
-    if year_col is not None:
-        gdf_year = gdf[pd.to_numeric(gdf[year_col], errors="coerce") == int(data_year)].copy()
-        if not gdf_year.empty:
-            gdf = gdf_year
-
-    label_col = "value" if "value" in gdf.columns else ("class" if "class" in gdf.columns else None)
-    if label_col is None:
-        raise KeyError(f"Training sample shapefile missing label field ('value' or 'class'): {shp_path}")
-    labels = _coerce_label(gdf[label_col])
-
-    with rasterio.open(template_tif) as src:
-        if gdf.crs is None:
-            raise RuntimeError("Training sample shapefile has no CRS.")
-        gdf = gdf.to_crs(src.crs)
-        cent = gdf.geometry.centroid
-        rows, cols = rasterio.transform.rowcol(src.transform, cent.x.to_numpy(), cent.y.to_numpy())
-        rows = np.asarray(rows, dtype=np.int64)
-        cols = np.asarray(cols, dtype=np.int64)
-        valid = (rows >= 0) & (rows < int(src.height)) & (cols >= 0) & (cols < int(src.width))
-        if not np.any(valid):
-            raise RuntimeError("No valid sample centroids fall inside template raster extent.")
-        rows = rows[valid]
-        cols = cols[valid]
-        labels = labels.iloc[np.where(valid)[0]].reset_index(drop=True)
-        pixel_id = (rows * int(src.width) + cols).astype(np.int64)
-
-    out = pd.DataFrame({"pixel_id": pixel_id, "label": labels.astype("int64")})
-    out = out[out["label"].isin([0, 1])].copy()
-    if out.empty:
-        raise RuntimeError(f"No binary labels (0/1) found in sample shapefile: {shp_path}")
-    if out["pixel_id"].duplicated().any():
-        dups = int(out["pixel_id"].duplicated().sum())
-        log.warning(
-            f"[rice_mapper_lib] train_xgb: {dups} duplicated pixel_id from sample shapefile; keeping first occurrence."
-        )
-        out = out.drop_duplicates("pixel_id", keep="first").copy()
-    return out
-
-
 def _q(series: pd.Series, p: float) -> float:
     return float(np.nanpercentile(series, p)) if series.notna().any() else np.nan
 
@@ -519,14 +450,18 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     dist_frac_json = Path(config_store.get_str("BALI_OUT_DISTRICT_FRAC_JSON", str(paths.results_dir / "district_rice_frac_IND_4.json")))
     dist_frac_json_ind3 = Path(config_store.get_str("BALI_OUT_DISTRICT_FRAC_JSON_IND3", str(paths.results_dir / "district_rice_frac_IND_3.json")))
     data_year = int(config_store.get_int("DATA_YEAR", 2024))
-    expected_total_samples = int(config_store.get_int("TRAIN_EXPECTED_TOTAL_SAMPLES", 992) or 992)
+    expected_parquet_label_rows = int(
+        config_store.get_int(
+            "TRAIN_EXPECTED_PARQUET_LABEL_ROWS",
+            config_store.get_int("TRAIN_EXPECTED_TOTAL_SAMPLES", 0),
+        )
+        or 0
+    )
     core_regencies = [
         _clean_cat(s).lower().replace("_", "")
         for s in str(config_store.get_str("CORE_REGENCIES", "Tabanan,Gianyar")).split(",")
         if str(s).strip()
     ]
-    training_samples_shp = _resolve_training_samples_shp(paths)
-
     model_out.parent.mkdir(parents=True, exist_ok=True)
     dist_frac_json.parent.mkdir(parents=True, exist_ok=True)
     dist_frac_json_ind3.parent.mkdir(parents=True, exist_ok=True)
@@ -549,6 +484,10 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         log,
         keep_only_direction="descending",
     )
+    log.info(
+        f"[rice_mapper_lib] train_xgb: s1 stage loaded rows={len(df_raw)} "
+        f"unique_pixels={int(df_raw['pixel_id'].nunique()) if 'pixel_id' in df_raw.columns else -1}"
+    )
     try:
         _normalize_id(df_raw)
     except KeyError as e:
@@ -558,7 +497,12 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         ) from e
     df_raw = _alias_unknown_direction_to_descending(df_raw, log)
     if "direction" in df_raw.columns:
+        before_dir = len(df_raw)
         df_raw = df_raw[df_raw["direction"].astype(str).str.lower().eq("descending")].copy()
+        log.info(
+            f"[rice_mapper_lib] train_xgb: s1 stage descending_filter kept={len(df_raw)} "
+            f"dropped={before_dir - len(df_raw)}"
+        )
     if df_raw.empty:
         raise RuntimeError(
             f"S1 training dataset is empty after descending-direction filter (path={s1_path}). "
@@ -834,46 +778,40 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     topo = pd.concat([topo[topo_cols], elev_dum, slope_dum, subprov_dum], axis=1)
     agg = agg.merge(topo, on="pixel_id", how="left")
     log.info(f"[rice_mapper_lib] train_xgb: feature table rows={len(agg)} (with topo/one-hot)")
+    log.info(
+        f"[rice_mapper_lib] train_xgb: feature stage unique_pixel_id={int(agg['pixel_id'].nunique())} "
+        f"rows_per_pixel_mean={float(len(agg) / max(1, agg['pixel_id'].nunique())):.3f}"
+    )
 
     # =====================================================
-    # LABEL SOURCE (992 Bali samples shapefile) + TRAIN/TEST SPLIT
+    # LABEL SOURCE (reference-aligned: parquet label column) + TRAIN/TEST SPLIT
     # =====================================================
-    if training_samples_shp is not None:
-        sample_labels = _load_labelled_samples_from_shp(
-            shp_path=training_samples_shp,
-            template_tif=template_tif,
-            data_year=data_year,
-            logger=log,
+    label_col = _resolve_label(agg, cfg.label_col)
+    agg[label_col] = _coerce_label(agg[label_col])
+    before_binary = len(agg)
+    agg = agg[agg[label_col].isin([0, 1])].copy()
+    agg = agg.dropna(subset=[label_col]).copy()
+    if agg.empty:
+        raise RuntimeError(
+            "No binary labels available in assembled feature table. "
+            "Ensure S1 training parquet includes class/label values (0/1)."
         )
-        agg = agg.merge(sample_labels, on="pixel_id", how="inner")
-        label_col = "label"
-        # Enforce one row per labelled sample point (992-point design).
-        # Seasonal aggregation can create >1 row per pixel_id when season is present.
-        # Keep first occurrence for strict sample-based training rows.
-        if agg["pixel_id"].duplicated().any():
-            agg = agg.sort_values(["pixel_id"]).drop_duplicates("pixel_id", keep="first").copy()
-        log.info(
-            "[rice_mapper_lib] train_xgb: using labelled sample shapefile "
-            f"{training_samples_shp} matched_pixels={len(agg)} "
-            f"class_counts={agg[label_col].value_counts().to_dict()}"
-        )
-    else:
-        label_col = _resolve_label(agg, cfg.label_col)
-        agg[label_col] = _coerce_label(agg[label_col])
-        agg = agg.dropna(subset=[label_col]).copy()
-        log.warning(
-            "[rice_mapper_lib] train_xgb: BALI sample shapefile not found; "
-            "falling back to label column from assembled feature table."
-        )
+    log.info(
+        "[rice_mapper_lib] train_xgb: using parquet labels from assembled features "
+        f"label_col={label_col} rows={len(agg)} dropped_non_binary={before_binary - len(agg)} "
+        f"class_counts={agg[label_col].value_counts().to_dict()}"
+    )
 
     if cfg.max_rows:
         agg = agg.sample(n=min(int(cfg.max_rows), len(agg)), random_state=42)
 
     agg = agg.reset_index(drop=True)
-    if len(agg) != expected_total_samples:
+    # Optional sanity check for operators who set an expected parquet-labeled row count.
+    # Default is disabled (0) to avoid misleading "expected 992" warnings in parquet-label mode.
+    if expected_parquet_label_rows > 0 and len(agg) != expected_parquet_label_rows:
         log.warning(
-            f"[rice_mapper_lib] train_xgb: expected {expected_total_samples} samples for Bali labelled set, "
-            f"but got {len(agg)} after feature assembly."
+            "[rice_mapper_lib] train_xgb: parquet label-row count mismatch "
+            f"(TRAIN_EXPECTED_PARQUET_LABEL_ROWS={expected_parquet_label_rows}, got={len(agg)})."
         )
     unique_plots = agg["plot_uid"].dropna().unique() if "plot_uid" in agg.columns else np.array([])
     if len(unique_plots) > 1:
@@ -1188,6 +1126,5 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
             "template": str(template_tif),
             "subprov_shp": str(subprov_shp),
             "district_shp": str(district_shp),
-            "training_samples_shp": str(training_samples_shp) if training_samples_shp else None,
         },
     }
