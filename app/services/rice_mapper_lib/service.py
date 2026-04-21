@@ -658,6 +658,12 @@ class RiceInferenceService:
                             config_store.get_int("BALI_TS_SLICE_TIMEOUT_SECONDS", 10800),
                         )
                     )
+                    ts_slice_timeout_grace_s = int(
+                        step_cfg.get(
+                            "slice_timeout_grace_seconds",
+                            config_store.get_int("BALI_TS_SLICE_TIMEOUT_GRACE_SECONDS", 3600),
+                        )
+                    )
                     ts_poll_s = int(
                         step_cfg.get(
                             "slice_poll_seconds",
@@ -677,6 +683,7 @@ class RiceInferenceService:
                             for idx in pending_indices
                         }
                         fut_started = {f: float(time.time()) for f in fut_to_idx}
+                        fut_warned_soft_timeout = set()
                         pending_futs = set(fut_to_idx.keys())
                         while pending_futs:
                             done, pending_futs = wait(
@@ -696,11 +703,29 @@ class RiceInferenceService:
                             for fut in list(pending_futs):
                                 idx = fut_to_idx[fut]
                                 elapsed = int(now - fut_started.get(fut, now))
-                                if elapsed > ts_slice_timeout_s:
+                                outp = ts_dir / f"ts_slice_{int(idx):04d}.parquet"
+
+                                # If output is already materialized on disk, allow the future to finish naturally.
+                                # This avoids false timeout failures caused by delayed future completion/collection.
+                                if outp.exists():
+                                    continue
+
+                                if elapsed > ts_slice_timeout_s and fut not in fut_warned_soft_timeout:
+                                    self.logger.warning(
+                                        "[rice_mapper_lib] run_timeseries_array: soft timeout reached at "
+                                        f"slice={int(idx):04d} elapsed={elapsed}s "
+                                        f"(slice_timeout_seconds={ts_slice_timeout_s}, "
+                                        f"grace_seconds={ts_slice_timeout_grace_s}). "
+                                        "Allowing grace period before hard-fail."
+                                    )
+                                    fut_warned_soft_timeout.add(fut)
+
+                                if elapsed > (ts_slice_timeout_s + ts_slice_timeout_grace_s):
                                     raise RuntimeError(
                                         "Rice inference step failed: run_timeseries_array timeout at "
                                         f"slice {idx} after {elapsed}s "
-                                        f"(slice_timeout_seconds={ts_slice_timeout_s}). "
+                                        f"(slice_timeout_seconds={ts_slice_timeout_s}, "
+                                        f"slice_timeout_grace_seconds={ts_slice_timeout_grace_s}). "
                                         "Tune BALI_TS_MAX_WORKERS/BALI_TS_SLICE_TIMEOUT_SECONDS or "
                                         "reduce group_workers for heavy slices."
                                     )
