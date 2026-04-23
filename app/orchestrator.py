@@ -2628,9 +2628,10 @@ class PipelineOrchestrator:
             pipeline.completed_at = datetime.utcnow()
             pipeline.results = results
 
-            # Sanity cleanup after successful pipeline (default ON)
-            cleanup_raw = bool(pipeline_config.get("cleanup_raw", True))
-            cleanup_after_publish = bool(pipeline_config.get("cleanup_after_publish", True))
+            # Sanity cleanup after successful pipeline (default OFF).
+            # Cleanup only runs when user/operator explicitly enabled it.
+            cleanup_raw = bool(pipeline_config.get("cleanup_raw", False))
+            cleanup_after_publish = bool(pipeline_config.get("cleanup_after_publish", False))
             if cleanup_raw:
                 has_publish = any((s.get("type") == "geoserver_publish") for s in (pipeline_config.get("steps") or []))
                 if (cleanup_after_publish and has_publish) or (not cleanup_after_publish):

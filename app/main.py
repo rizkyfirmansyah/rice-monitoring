@@ -328,8 +328,10 @@ class MasterPipelineRequest(BaseModel):
     infer_max_workers: Optional[int] = None
     infer_slice_cpu_threads: Optional[int] = None
     infer_model_n_jobs: Optional[int] = None
-    cleanup_raw: bool = True
-    cleanup_after_publish: bool = True
+    # Safety default: never delete raw/intermediate/downloaded artifacts
+    # unless operator explicitly opts in.
+    cleanup_raw: bool = False
+    cleanup_after_publish: bool = False
 
 
 # -----------------------------------------------------------------------------
@@ -583,8 +585,8 @@ def _cron_run_master_pipeline():
         req = MasterPipelineRequest(
             years=[int(now.year)],
             months=[int(now.month)],
-            cleanup_raw=True,
-            cleanup_after_publish=True,
+            cleanup_raw=False,
+            cleanup_after_publish=False,
         )
         steps = _build_master_steps(req)
         pipeline_obj = PipelineExecution(

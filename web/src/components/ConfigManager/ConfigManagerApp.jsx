@@ -31,7 +31,7 @@ const ConfigManagerApp = () => {
     index: ['NDVI', 'LSWI'],
     collection: ['s1', 's2', 'HLSS30', 'HLSL30', 'ECO_L2T_STARS'],
     time_bounds: null,
-    cleanup_raw: true,
+    cleanup_raw: false,
     ts_max_workers: HOST_CPU_CORES,
     infer_max_workers: HOST_CPU_CORES,
     infer_slice_cpu_threads: 1,
@@ -606,7 +606,7 @@ const ConfigManagerApp = () => {
       const body = {
         name: 'step1_sentinel_download',
         cleanup_raw: false,
-        cleanup_after_publish: true,
+        cleanup_after_publish: false,
         steps: [
           {
             name: 'sentinel_download',
@@ -670,7 +670,7 @@ const ConfigManagerApp = () => {
         name: 'step2_rs_preprocessing',
         pipeline_id: pipelineIdRef ? Number(pipelineIdRef) : null,
         cleanup_raw: false,
-        cleanup_after_publish: true,
+        cleanup_after_publish: false,
         steps: [
           {
             name: 'rs_preprocessing',
@@ -746,7 +746,7 @@ const ConfigManagerApp = () => {
         name: 'step3_rice_inference',
         pipeline_id: pipelineIdRef ? Number(pipelineIdRef) : null,
         cleanup_raw: false,
-        cleanup_after_publish: true,
+        cleanup_after_publish: false,
         steps: [
           {
             name: 'rice_inference',
@@ -815,7 +815,7 @@ const ConfigManagerApp = () => {
         name: 'publish_to_geoserver',
         pipeline_id: pipelineIdRef ? Number(pipelineIdRef) : null,
         cleanup_raw: pipelineRequest.cleanup_raw !== false,
-        cleanup_after_publish: true,
+        cleanup_after_publish: pipelineRequest.cleanup_raw === true,
         cleanup_context: _bestEffortCleanupContext(),
         steps: [
           {
@@ -891,6 +891,7 @@ const ConfigManagerApp = () => {
         index: String(indexValue),
         collection: Array.isArray(pipelineRequest.collection) ? (pipelineRequest.collection.length > 0 ? pipelineRequest.collection : ['s1']) : [pipelineRequest.collection || 's1'],
         cleanup_raw: pipelineRequest.cleanup_raw !== false,
+        cleanup_after_publish: pipelineRequest.cleanup_raw === true,
       };
       const resp = await axios.post(`${apiUrl}/api/pipelines/master`, body, { timeout: 30000 });
       setPipeline(resp.data);
