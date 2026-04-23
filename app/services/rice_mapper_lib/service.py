@@ -617,8 +617,9 @@ class RiceInferenceService:
                             indices = []
 
                 cpu_count = os.cpu_count() or 2
-                # Default to full host cores (bounded by pending slice count below).
-                ts_default_workers = max(1, int(cpu_count))
+                # Conservative default for stability on long-running RQ workers.
+                # Operators can still raise via BALI_TS_MAX_WORKERS / step config max_workers.
+                ts_default_workers = 1
                 ts_workers = int(
                     step_cfg.get(
                         "max_workers",
@@ -626,6 +627,14 @@ class RiceInferenceService:
                     )
                 )
                 ts_workers = max(1, min(ts_workers, max(1, len(indices))))
+                ts_force_serial = bool(
+                    step_cfg.get(
+                        "force_serial",
+                        config_store.get_bool("BALI_TS_FORCE_SERIAL", False),
+                    )
+                )
+                if ts_force_serial:
+                    ts_workers = 1
 
                 # Skip already-generated shards before scheduling compute.
                 ts_dir = Path(step_cfg.get("out_shards_dir") or (p2.results_dir / f"{p2.aoi_slug}_ts_12d_sg_shards"))
@@ -650,7 +659,8 @@ class RiceInferenceService:
                 if pending_indices:
                     self.logger.info(
                         f"[rice_mapper_lib] run_timeseries_array: pending={len(pending_indices)} "
-                        f"existing={len(outputs)} max_workers={ts_workers} group_workers={ts_group_workers}"
+                        f"existing={len(outputs)} max_workers={ts_workers} "
+                        f"group_workers={ts_group_workers} force_serial={ts_force_serial}"
                     )
                     ts_slice_timeout_s = int(
                         step_cfg.get(
@@ -671,64 +681,92 @@ class RiceInferenceService:
                         )
                     )
                     ts_poll_s = max(5, ts_poll_s)
-                    with ThreadPoolExecutor(max_workers=ts_workers) as ex:
-                        fut_to_idx = {
-                            ex.submit(
-                                run_timeseries_slice,
-                                paths=p2,
-                                slice_idx=int(idx),
-                                group_workers=(None if ts_group_workers <= 0 else ts_group_workers),
-                                logger=self.logger,
-                            ): int(idx)
-                            for idx in pending_indices
-                        }
-                        fut_started = {f: float(time.time()) for f in fut_to_idx}
-                        fut_warned_soft_timeout = set()
-                        pending_futs = set(fut_to_idx.keys())
-                        while pending_futs:
-                            done, pending_futs = wait(
-                                pending_futs, timeout=ts_poll_s, return_when=FIRST_COMPLETED
+                    if ts_workers <= 1:
+                        for pos, idx in enumerate(pending_indices, start=1):
+                            started = float(time.time())
+                            self.logger.info(
+                                f"[rice_mapper_lib] run_timeseries_array: serial slice start "
+                                f"{pos}/{len(pending_indices)} idx={int(idx):04d}"
                             )
-                            for fut in done:
-                                idx = fut_to_idx[fut]
-                                try:
-                                    outp = fut.result()
-                                    if outp:
-                                        outputs.append(str(outp))
-                                except Exception as e:
-                                    raise RuntimeError(
-                                        f"Rice inference step failed: run_timeseries_array at slice {idx}: {e}"
-                                    ) from e
-                            now = float(time.time())
-                            for fut in list(pending_futs):
-                                idx = fut_to_idx[fut]
-                                elapsed = int(now - fut_started.get(fut, now))
-                                outp = ts_dir / f"ts_slice_{int(idx):04d}.parquet"
+                            try:
+                                outp = run_timeseries_slice(
+                                    paths=p2,
+                                    slice_idx=int(idx),
+                                    group_workers=(None if ts_group_workers <= 0 else ts_group_workers),
+                                    logger=self.logger,
+                                )
+                                if outp:
+                                    outputs.append(str(outp))
+                            except Exception as e:
+                                raise RuntimeError(
+                                    f"Rice inference step failed: run_timeseries_array at slice {idx}: {e}"
+                                ) from e
+                            elapsed = int(float(time.time()) - started)
+                            if elapsed > ts_slice_timeout_s:
+                                self.logger.warning(
+                                    "[rice_mapper_lib] run_timeseries_array: serial slice exceeded timeout "
+                                    f"idx={int(idx):04d} elapsed={elapsed}s "
+                                    f"(slice_timeout_seconds={ts_slice_timeout_s})"
+                                )
+                    else:
+                        with ThreadPoolExecutor(max_workers=ts_workers) as ex:
+                            fut_to_idx = {
+                                ex.submit(
+                                    run_timeseries_slice,
+                                    paths=p2,
+                                    slice_idx=int(idx),
+                                    group_workers=(None if ts_group_workers <= 0 else ts_group_workers),
+                                    logger=self.logger,
+                                ): int(idx)
+                                for idx in pending_indices
+                            }
+                            fut_started = {f: float(time.time()) for f in fut_to_idx}
+                            fut_warned_soft_timeout = set()
+                            pending_futs = set(fut_to_idx.keys())
+                            while pending_futs:
+                                done, pending_futs = wait(
+                                    pending_futs, timeout=ts_poll_s, return_when=FIRST_COMPLETED
+                                )
+                                for fut in done:
+                                    idx = fut_to_idx[fut]
+                                    try:
+                                        outp = fut.result()
+                                        if outp:
+                                            outputs.append(str(outp))
+                                    except Exception as e:
+                                        raise RuntimeError(
+                                            f"Rice inference step failed: run_timeseries_array at slice {idx}: {e}"
+                                        ) from e
+                                now = float(time.time())
+                                for fut in list(pending_futs):
+                                    idx = fut_to_idx[fut]
+                                    elapsed = int(now - fut_started.get(fut, now))
+                                    outp = ts_dir / f"ts_slice_{int(idx):04d}.parquet"
 
-                                # If output is already materialized on disk, allow the future to finish naturally.
-                                # This avoids false timeout failures caused by delayed future completion/collection.
-                                if outp.exists():
-                                    continue
+                                    # If output is already materialized on disk, allow the future to finish naturally.
+                                    # This avoids false timeout failures caused by delayed future completion/collection.
+                                    if outp.exists():
+                                        continue
 
-                                if elapsed > ts_slice_timeout_s and fut not in fut_warned_soft_timeout:
-                                    self.logger.warning(
-                                        "[rice_mapper_lib] run_timeseries_array: soft timeout reached at "
-                                        f"slice={int(idx):04d} elapsed={elapsed}s "
-                                        f"(slice_timeout_seconds={ts_slice_timeout_s}, "
-                                        f"grace_seconds={ts_slice_timeout_grace_s}). "
-                                        "Allowing grace period before hard-fail."
-                                    )
-                                    fut_warned_soft_timeout.add(fut)
+                                    if elapsed > ts_slice_timeout_s and fut not in fut_warned_soft_timeout:
+                                        self.logger.warning(
+                                            "[rice_mapper_lib] run_timeseries_array: soft timeout reached at "
+                                            f"slice={int(idx):04d} elapsed={elapsed}s "
+                                            f"(slice_timeout_seconds={ts_slice_timeout_s}, "
+                                            f"grace_seconds={ts_slice_timeout_grace_s}). "
+                                            "Allowing grace period before hard-fail."
+                                        )
+                                        fut_warned_soft_timeout.add(fut)
 
-                                if elapsed > (ts_slice_timeout_s + ts_slice_timeout_grace_s):
-                                    raise RuntimeError(
-                                        "Rice inference step failed: run_timeseries_array timeout at "
-                                        f"slice {idx} after {elapsed}s "
-                                        f"(slice_timeout_seconds={ts_slice_timeout_s}, "
-                                        f"slice_timeout_grace_seconds={ts_slice_timeout_grace_s}). "
-                                        "Tune BALI_TS_MAX_WORKERS/BALI_TS_SLICE_TIMEOUT_SECONDS or "
-                                        "reduce group_workers for heavy slices."
-                                    )
+                                    if elapsed > (ts_slice_timeout_s + ts_slice_timeout_grace_s):
+                                        raise RuntimeError(
+                                            "Rice inference step failed: run_timeseries_array timeout at "
+                                            f"slice {idx} after {elapsed}s "
+                                            f"(slice_timeout_seconds={ts_slice_timeout_s}, "
+                                            f"slice_timeout_grace_seconds={ts_slice_timeout_grace_s}). "
+                                            "Tune BALI_TS_MAX_WORKERS/BALI_TS_SLICE_TIMEOUT_SECONDS or "
+                                            "reduce group_workers for heavy slices."
+                                        )
                 # Disk truth vs expected indices (helps diagnose “only a few ts_slice_*.parquet” folders).
                 missing_ts: List[int] = []
                 for idx in indices:
