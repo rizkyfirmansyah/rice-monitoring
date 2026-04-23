@@ -559,10 +559,13 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
             "type": "geoserver_publish",
             "config": {
                 "input_dir": "results/inference",
-                "output_format": "vector",
+                "output_format": "postgis",
                 "output_dir": "results/inference/vectors",
                 "class_value": 1,
                 "pattern": "*_class_xgb.tif",
+                "postgis_upsert": True,
+                "geoserver_postgis_publish": True,
+                "geoserver_store_name": "inference_store",
             },
         }
     )

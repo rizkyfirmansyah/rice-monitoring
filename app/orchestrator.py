@@ -2115,18 +2115,36 @@ class PipelineOrchestrator:
                 geoserver_schema=str(geoserver_schema) if geoserver_schema else "public",
             )
             
-            std_logger.info(f"Processing complete: {len(results['processed'])}/{results['total']} files processed")
-            
-            if results["failed"]:
-                std_logger.warning(f"Failed to process {len(results['failed'])} files: {results['failed']}")
+            processed_n = int(len(results.get("processed") or []))
+            skipped_n = int(len(results.get("skipped") or []))
+            failed_n = int(len(results.get("failed") or []))
+            total_n = int(results.get("total") or 0)
+            std_logger.info(
+                "Processing complete: "
+                f"processed={processed_n}, skipped={skipped_n}, failed={failed_n}, total={total_n}"
+            )
+            if skipped_n > 0:
+                std_logger.warning(
+                    f"Skipped {skipped_n} file(s) during publish (likely no class={class_value} pixels): "
+                    f"{(results.get('skipped') or [])[:10]}{'...' if skipped_n > 10 else ''}"
+                )
+            if failed_n > 0:
+                std_logger.warning(
+                    f"Failed to process {failed_n} file(s): "
+                    f"{(results.get('failed') or [])[:10]}{'...' if failed_n > 10 else ''}"
+                )
             
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
             job.job_metadata = self._with_resolution_metadata({
-                "total": results["total"],
-                "processed": len(results["processed"]),
-                "failed": len(results["failed"]),
-                "output_format": output_format
+                "total": total_n,
+                "processed": processed_n,
+                "skipped": skipped_n,
+                "failed": failed_n,
+                "output_format": output_format,
+                "processed_files": list(results.get("processed") or []),
+                "skipped_files": list(results.get("skipped") or []),
+                "failed_files": list(results.get("failed") or []),
             }, config)
             std_logger.info(f"Completed GeoServer publish job {job.id}")
 
