@@ -648,13 +648,11 @@ class RiceInferenceService:
                         pending_indices.append(int(idx))
                 ts_existing_before = len(outputs)
 
-                # Prevent nested oversubscription: when multiple slices run concurrently,
-                # force each slice to use a single inner group worker.
                 ts_group_workers_cfg = step_cfg.get("group_workers")
                 if ts_group_workers_cfg is not None:
                     ts_group_workers = int(ts_group_workers_cfg)
                 else:
-                    ts_group_workers = 1 if ts_workers > 1 else 0
+                    ts_group_workers = 1
 
                 if pending_indices:
                     self.logger.info(

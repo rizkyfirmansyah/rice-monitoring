@@ -4,7 +4,6 @@ import logging
 import os
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
-from math import ceil
 from pathlib import Path
 from typing import Any, Iterable, List, Optional
 
@@ -154,7 +153,8 @@ def _gb_apply_multi(
     """
     groups = [(name, group) for name, group in df.groupby(gkeys, group_keys=True)]
     cpu_count = os.cpu_count() or 2
-    max_cpus = int(max_workers) if (max_workers is not None and int(max_workers) > 0) else int(ceil(0.67 * cpu_count))
+    default_group_workers = max(1, int(config_store.get_int("BALI_TS_GROUP_WORKERS", 1)))
+    max_cpus = int(max_workers) if (max_workers is not None and int(max_workers) > 0) else default_group_workers
     max_cpus = max(1, max_cpus)
     dispatcher = rpartial(apply, func=func)
     prefix = f"{log_prefix} " if log_prefix else ""
@@ -211,7 +211,7 @@ def run_timeseries_slice(
     max_interp_gap: str = "48D",
     sg_polyorder: int = 2,
     sg_target_window: int = 9,
-    group_workers: Optional[int] = None,
+    group_workers: Optional[int] = 1,
     logger: Optional[Any] = None,
 ) -> Optional[str]:
     """

@@ -22,6 +22,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from app.database import Base, engine, get_db, SessionLocal, Job, PipelineExecution, LogEntry, JobStatus, ConfigVar
 from app.orchestrator import PipelineOrchestrator
 from app.config import settings
+from app.services import config_store
 
 # Create tables on startup
 Base.metadata.create_all(bind=engine)
@@ -448,9 +449,10 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
 
     # ML defaults
     aoi = req.aoi or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip() or "Tabanan"
-    host_cpu = max(1, int(os.cpu_count() or 1))
-    ts_workers = int(req.ts_max_workers) if req.ts_max_workers is not None else host_cpu
-    infer_workers = int(req.infer_max_workers) if req.infer_max_workers is not None else host_cpu
+    ts_default_workers = max(1, int(config_store.get_int("BALI_TS_MAX_WORKERS", 1)))
+    infer_default_workers = max(1, int(config_store.get_int("BALI_INFER_MAX_WORKERS", 1)))
+    ts_workers = int(req.ts_max_workers) if req.ts_max_workers is not None else ts_default_workers
+    infer_workers = int(req.infer_max_workers) if req.infer_max_workers is not None else infer_default_workers
     infer_slice_threads = (
         int(req.infer_slice_cpu_threads)
         if req.infer_slice_cpu_threads is not None
