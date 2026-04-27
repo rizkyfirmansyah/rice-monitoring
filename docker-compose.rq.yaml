@@ -11,13 +11,13 @@ services:
     ports:
       - "${RQ_DASHBOARD_PORT:-9181}:9181"
     environment:
-      # Force local Docker Redis (avoid .env remote Redis values)
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
+      # Prefer explicit .env values; fallback to local Docker Redis.
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_USERNAME=${REDIS_USERNAME:-}
-      - REDIS_URL=
+      - REDIS_URL=${REDIS_URL:-}
     command: >
       sh -c "
       pip install --no-cache-dir rq-dashboard 'redis<=6.4.0' &&
@@ -54,12 +54,12 @@ services:
     container_name: rice-monitoring-worker-default
     platform: linux/amd64
     environment:
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_USERNAME=${REDIS_USERNAME:-}
-      - REDIS_URL=
+      - REDIS_URL=${REDIS_URL:-}
       # GeoServer URL split (mostly used when running publish from a worker context)
       - GEOSERVER_INTERNAL_URL=${GEOSERVER_INTERNAL_URL:-http://geoserver:8080/geoserver}
       - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-http://localhost:${GEOSERVER_PORT:-8080}/geoserver}
@@ -102,12 +102,12 @@ services:
       dockerfile: Dockerfile.worker
     platform: linux/amd64
     environment:
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_USERNAME=${REDIS_USERNAME:-}
-      - REDIS_URL=
+      - REDIS_URL=${REDIS_URL:-}
       - GEOSERVER_INTERNAL_URL=${GEOSERVER_INTERNAL_URL:-http://geoserver:8080/geoserver}
       - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-http://localhost:${GEOSERVER_PORT:-8080}/geoserver}
       - GEOSERVER_URL=${GEOSERVER_URL:-http://geoserver:8080/geoserver}
@@ -153,12 +153,12 @@ services:
       dockerfile: Dockerfile.worker
     platform: linux/amd64
     environment:
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_USERNAME=${REDIS_USERNAME:-}
-      - REDIS_URL=
+      - REDIS_URL=${REDIS_URL:-}
       - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
@@ -196,12 +196,12 @@ services:
       dockerfile: Dockerfile.worker
     platform: linux/amd64
     environment:
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_USERNAME=${REDIS_USERNAME:-}
-      - REDIS_URL=
+      - REDIS_URL=${REDIS_URL:-}
       - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
@@ -238,12 +238,12 @@ services:
       dockerfile: Dockerfile.worker
     platform: linux/amd64
     environment:
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_DB=${REDIS_DB:-0}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_USERNAME=${REDIS_USERNAME:-}
-      - REDIS_URL=
+      - REDIS_URL=${REDIS_URL:-}
       - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}

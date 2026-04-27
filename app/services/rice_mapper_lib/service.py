@@ -143,7 +143,8 @@ class RiceTrainingService:
             if not p.exists():
                 return False
             try:
-                import pyarrow.dataset as pas_ds  # local import
+                import importlib
+                pas_ds = importlib.import_module("pyarrow.dataset")
 
                 dset = pas_ds.dataset(str(p), format="parquet")
                 names = set(dset.schema.names or [])
@@ -465,6 +466,79 @@ class RiceInferenceService:
                 "or enable auto_train_if_missing/allow_any_aoi_model_fallback."
             )
 
+        def _ndvi_health(ndvi_path: Path) -> Dict[str, int]:
+            out = {
+                "rows": 0,
+                "bands": 0,
+                "finite_any_rows": 0,
+                "finite_total": 0,
+            }
+            if not ndvi_path.exists():
+                return out
+            try:
+                import numpy as np
+                import importlib
+                pas_ds = importlib.import_module("pyarrow.dataset")
+
+                dset = pas_ds.dataset(str(ndvi_path), format="parquet")
+                cols = [c for c in (dset.schema.names or []) if str(c).startswith("ndvi_b")]
+                out["bands"] = int(len(cols))
+                if not cols:
+                    return out
+                tab = dset.to_table(columns=cols).to_pandas()
+                out["rows"] = int(len(tab))
+                if out["rows"] <= 0:
+                    return out
+                arr = tab.to_numpy(dtype="float32")
+                finite = np.isfinite(arr)
+                out["finite_total"] = int(finite.sum())
+                out["finite_any_rows"] = int(finite.any(axis=1).sum())
+            except Exception:
+                # Keep stats as zeros so downstream error is explicit and actionable.
+                return out
+            return out
+
+        def _ensure_ndvi_ready_for_inference(*, p2: RiceMapperPaths, step_cfg: Dict[str, Any]) -> None:
+            ndvi_cfg = step_cfg.get("ndvi_parquet")
+            ndvi_path = Path(str(ndvi_cfg).strip()) if ndvi_cfg and str(ndvi_cfg).strip() else p2.ndvi_inference_parquet
+            stats = _ndvi_health(ndvi_path)
+            if stats["finite_any_rows"] > 0:
+                return
+
+            auto_rebuild_ndvi = bool(
+                step_cfg.get(
+                    "auto_rebuild_ndvi_if_invalid",
+                    config_store.get_bool("NDVI_PREFLIGHT_AUTO_REBUILD", True),
+                )
+            )
+            if auto_rebuild_ndvi:
+                data_year = int(step_cfg.get("data_year", config_store.get_int("DATA_YEAR", 2025)))
+                if self.logger:
+                    self.logger.warning(
+                        f"[rice_mapper_lib] ndvi_preflight: invalid NDVI parquet at {ndvi_path}; "
+                        "re-running prep_inference with run_ndvi=true before continuing."
+                    )
+                run_prep_inference(
+                    paths=p2,
+                    run_dem=False,
+                    run_ndvi=True,
+                    run_lswi=False,
+                    run_ndvi_script=False,
+                    run_lswi_script=False,
+                    script_base_dir=base,
+                    data_year=data_year,
+                    logger=self.logger,
+                )
+                stats = _ndvi_health(ndvi_path)
+
+            if stats["finite_any_rows"] <= 0:
+                raise RuntimeError(
+                    "Rice inference preflight failed: NDVI parquet has zero finite NDVI values. "
+                    f"path={ndvi_path}, rows={stats['rows']}, bands={stats['bands']}, "
+                    f"finite_any_rows={stats['finite_any_rows']}, finite_total={stats['finite_total']}. "
+                    "Aborting early to avoid long run with all-zero classification output."
+                )
+
         executed: List[Dict[str, Any]] = []
         for step in steps or []:
             step_type = str(step.get("type") or step.get("name") or "").strip()
@@ -591,12 +665,14 @@ class RiceInferenceService:
                 idx = int(step_cfg.get("index", 0))
                 aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
+                _ensure_ndvi_ready_for_inference(p2=p2, step_cfg=step_cfg)
                 outp = run_timeseries_slice(paths=p2, slice_idx=idx, logger=self.logger)
                 res_ok = True if outp else True
             elif step_type == "run_timeseries_array":
                 # Reference-style "ts_array.sh": run many run_timeseries_slice tasks.
                 aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
+                _ensure_ndvi_ready_for_inference(p2=p2, step_cfg=step_cfg)
 
                 idx_list = step_cfg.get("indices")
                 if idx_list and isinstance(idx_list, list):
@@ -804,6 +880,7 @@ class RiceInferenceService:
                 aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
                 aoi2 = aoi_names2[0]
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
+                _ensure_ndvi_ready_for_inference(p2=p2, step_cfg=step_cfg)
                 model_path = _resolve_model_path_for_aoi(step_cfg, p2, aoi2)
                 outp = run_inference_slice(
                     paths=p2,
@@ -833,6 +910,7 @@ class RiceInferenceService:
                 aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
                 aoi2 = aoi_names2[0]
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
+                _ensure_ndvi_ready_for_inference(p2=p2, step_cfg=step_cfg)
 
                 # Determine indices to run (priority: explicit -> num_slices -> detect ts shards)
                 idx_list = step_cfg.get("indices")
@@ -1032,8 +1110,8 @@ def generate_inference_steps_for_all_slices(
             "config": {
                 "aoi": aoi,
                 "run_dem": True,
-                "run_ndvi": False,
-                "run_lswi": False,
+                "run_ndvi": True,
+                "run_lswi": True,
                 "run_ndvi_script": False,
                 "run_lswi_script": False,
             },
