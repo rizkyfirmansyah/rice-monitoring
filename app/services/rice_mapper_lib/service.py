@@ -322,6 +322,14 @@ class RiceInferenceService:
             default_aoi_names = ["Tabanan"]
         aoi = default_aoi_names[0]
         paths = RiceMapperPaths(base_dir=base, aoi_names=default_aoi_names)
+        selected_data_year = int(config_store.get_int("DATA_YEAR", 2025))
+
+        def _resolve_data_year(step_cfg: Dict[str, Any]) -> int:
+            raw = step_cfg.get("data_year", selected_data_year)
+            try:
+                return int(raw)
+            except Exception:
+                return int(selected_data_year)
 
         def _resolve_model_path_for_aoi(step_cfg: Dict[str, Any], p2: RiceMapperPaths, aoi2: str) -> str:
             """
@@ -512,7 +520,7 @@ class RiceInferenceService:
                 )
             )
             if auto_rebuild_ndvi:
-                data_year = int(step_cfg.get("data_year", config_store.get_int("DATA_YEAR", 2025)))
+                data_year = _resolve_data_year(step_cfg)
                 if self.logger:
                     self.logger.warning(
                         f"[rice_mapper_lib] ndvi_preflight: invalid NDVI parquet at {ndvi_path}; "
@@ -555,7 +563,7 @@ class RiceInferenceService:
                 run_ndvi_script = step_cfg.get("run_ndvi_script", False)
                 run_lswi_script = step_cfg.get("run_lswi_script", False)
                 script_base = step_cfg.get("script_base_dir") or base
-                data_year = step_cfg.get("data_year") or config_store.get_int("DATA_YEAR", 2024)
+                data_year = _resolve_data_year(step_cfg)
                 result = run_prep_inference(
                     paths=p2,
                     run_dem=run_dem,
@@ -592,8 +600,7 @@ class RiceInferenceService:
             elif step_type in ("reproject_s1", "reproject_s1_to_template"):
                 aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
-                _dy = step_cfg.get("data_year")
-                _dy_opt = int(_dy) if _dy is not None else None
+                _dy_opt = _resolve_data_year(step_cfg)
                 result = reproject_s1_to_template(
                     cfg=ReprojectS1Config(
                         paths=p2,
@@ -612,8 +619,7 @@ class RiceInferenceService:
             elif step_type in ("extract_vv_vh", "extract_vv_vh_regrid"):
                 aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
-                _dy2 = step_cfg.get("data_year")
-                _dy2_opt = int(_dy2) if _dy2 is not None else None
+                _dy2_opt = _resolve_data_year(step_cfg)
                 result = extract_vv_vh_regrid(
                     cfg=ExtractVVVHConfig(
                         paths=p2,
@@ -901,7 +907,7 @@ class RiceInferenceService:
                     district_field_ind3=str(step_cfg.get("district_field_ind3", "subdist")),
                     district_rice_json_ind3=step_cfg.get("district_rice_json_ind3"),
                     keep_only_direction=step_cfg.get("keep_only_direction"),
-                    data_year=int(step_cfg.get("data_year", config_store.get_int("DATA_YEAR", 2025))),
+                    data_year=_resolve_data_year(step_cfg),
                     logger=self.logger,
                 )
                 res_ok = True if outp else False
@@ -998,7 +1004,7 @@ class RiceInferenceService:
                                 district_field_ind3=str(step_cfg.get("district_field_ind3", "subdist")),
                                 district_rice_json_ind3=step_cfg.get("district_rice_json_ind3"),
                                 keep_only_direction=step_cfg.get("keep_only_direction"),
-                                data_year=int(step_cfg.get("data_year", config_store.get_int("DATA_YEAR", 2025))),
+                                data_year=_resolve_data_year(step_cfg),
                                 skip_if_exists=bool(step_cfg.get("skip_if_exists", True)),
                                 cpu_threads=(None if infer_slice_threads <= 0 else infer_slice_threads),
                                 model_n_jobs=(None if infer_model_n_jobs <= 0 else infer_model_n_jobs),
