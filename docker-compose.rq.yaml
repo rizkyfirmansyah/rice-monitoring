@@ -68,6 +68,10 @@ services:
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+      - DATA_YEAR=${DATA_YEAR:-2025}
+      - BALI_NDVI_TIF=${BALI_NDVI_TIF:-/app/data/ndvi/valid_values_NDVI_2025_COG.tif}
+      - BALI_LSWI_TIF=${BALI_LSWI_TIF:-/app/data/lswi/valid_values_LSWI_2025_COG.tif}
+      - BALI_DEM_TIF=${BALI_DEM_TIF:-/app/data/boundaries/surfaceData/dem_to_s1.tif}
       # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
       - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
       - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
@@ -115,6 +119,10 @@ services:
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+      - DATA_YEAR=${DATA_YEAR:-2025}
+      - BALI_NDVI_TIF=${BALI_NDVI_TIF:-/app/data/ndvi/valid_values_NDVI_2025_COG.tif}
+      - BALI_LSWI_TIF=${BALI_LSWI_TIF:-/app/data/lswi/valid_values_LSWI_2025_COG.tif}
+      - BALI_DEM_TIF=${BALI_DEM_TIF:-/app/data/boundaries/surfaceData/dem_to_s1.tif}
       # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
       - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
       - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
@@ -163,6 +171,10 @@ services:
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+      - DATA_YEAR=${DATA_YEAR:-2025}
+      - BALI_NDVI_TIF=${BALI_NDVI_TIF:-/app/data/ndvi/valid_values_NDVI_2025_COG.tif}
+      - BALI_LSWI_TIF=${BALI_LSWI_TIF:-/app/data/lswi/valid_values_LSWI_2025_COG.tif}
+      - BALI_DEM_TIF=${BALI_DEM_TIF:-/app/data/boundaries/surfaceData/dem_to_s1.tif}
       # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
       - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
       - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
@@ -206,6 +218,10 @@ services:
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+      - DATA_YEAR=${DATA_YEAR:-2025}
+      - BALI_NDVI_TIF=${BALI_NDVI_TIF:-/app/data/ndvi/valid_values_NDVI_2025_COG.tif}
+      - BALI_LSWI_TIF=${BALI_LSWI_TIF:-/app/data/lswi/valid_values_LSWI_2025_COG.tif}
+      - BALI_DEM_TIF=${BALI_DEM_TIF:-/app/data/boundaries/surfaceData/dem_to_s1.tif}
       # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
       - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
       - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
@@ -248,6 +264,10 @@ services:
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - DATA_BASE_DIR=${DATA_BASE_DIR:-/app/data}
+      - DATA_YEAR=${DATA_YEAR:-2025}
+      - BALI_NDVI_TIF=${BALI_NDVI_TIF:-/app/data/ndvi/valid_values_NDVI_2025_COG.tif}
+      - BALI_LSWI_TIF=${BALI_LSWI_TIF:-/app/data/lswi/valid_values_LSWI_2025_COG.tif}
+      - BALI_DEM_TIF=${BALI_DEM_TIF:-/app/data/boundaries/surfaceData/dem_to_s1.tif}
       # OpenCV-specific: disable OpenCL to prevent "Cannot initialise OpenCL" errors
       - OPENCV_OPENCL_RUNTIME=${OPENCV_OPENCL_RUNTIME:-disabled}
       - OPENCV_OPENCL_DEVICE=${OPENCV_OPENCL_DEVICE:-disabled}
