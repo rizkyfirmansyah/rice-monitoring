@@ -1727,17 +1727,16 @@ def download_collections(
                 except Exception:
                     pass
 
-                if skip_existing and existing_files:
-                    entry = {
-                        "outdir": str(target_root),
-                        "granules_found": 0,
-                        "files_downloaded": 0,
-                        "downloaded_files": list(existing_files),
-                        "time_bounds": list(time_bounds) if time_bounds else [],
-                        "bbox": list(bounds) if isinstance(bounds, (list, tuple)) else [],
-                        "skipped_existing": True,
-                    }
-                    return col, entry, list(existing_files), 0, 0
+                # NOTE:
+                # Do NOT short-circuit the whole collection just because some files already exist.
+                # We still need to search the requested time range and download missing granules
+                # (e.g. user extends Jan-Feb to Mar-Apr). Per-granule skipping is handled by
+                # _filter_granules_existing(existing_filenames) downstream.
+                if skip_existing and existing_files and logger:
+                    logger.info(
+                        f"HLS existing cache for {col}: found {len(existing_files)} local/DB files; "
+                        "will still search requested time range and skip duplicates per granule."
+                    )
 
                 year_segments = _hls_year_segments_from_time_bounds(time_bounds)
                 if not year_segments:
@@ -1780,6 +1779,11 @@ def download_collections(
                     "time_bounds": list(time_bounds) if isinstance(time_bounds, (list, tuple)) else [full_start, full_end],
                     "bbox": list(_parse_bbox(bounds)),
                 }
+                if logger:
+                    logger.info(
+                        f"[step1] collection={col} new_files_downloaded={int(total_files_dl or 0)} "
+                        f"granules_found={int(total_granules or 0)} outdir={target_root}"
+                    )
 
                 if session is not None:
                     try:
