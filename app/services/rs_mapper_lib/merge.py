@@ -1,9 +1,143 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .utils import normalize_workdir, sanitize_rasterio_profile_for_write
+
+
+def merged_index_raster_dir(
+    *,
+    workdir: str,
+    year: int,
+    frequency: int,
+    overlap: bool,
+    outdir: str = "mosaic_imageries",
+) -> Path:
+    """Reference layout for merged rasters: <outdir>/<frequency>day/<year>/."""
+    root = Path(normalize_workdir(workdir)) / outdir
+    if overlap:
+        return root / "overlap" / f"{int(frequency) * 2}day" / f"{int(year)}"
+    return root / f"{int(frequency)}day" / f"{int(year)}"
+
+
+def legacy_merged_index_raster_dir(
+    *,
+    workdir: str,
+    frequency: int,
+    overlap: bool,
+    outdir: str = "mosaic_imageries",
+) -> Path:
+    """Backward-compatible legacy layout used before reference parity change."""
+    root = Path(normalize_workdir(workdir)) / outdir
+    if overlap:
+        return root / f"overlap_{int(frequency) * 2}day"
+    return root / f"{int(frequency)}day"
+
+
+def valid_values_output_dir(
+    *,
+    workdir: str,
+    frequency: int,
+    overlap: bool,
+    outdir: str = "mosaic_imageries",
+) -> Path:
+    """
+    Directory for valid_count/valid_values outputs.
+    Matches reference count_valid.py outputs under <outdir>/<frequency>day/.
+    """
+    root = Path(normalize_workdir(workdir)) / outdir
+    if overlap:
+        return root / "overlap" / f"{int(frequency) * 2}day"
+    return root / f"{int(frequency)}day"
+
+
+def list_merged_index_rasters(
+    *,
+    workdir: str,
+    year: int,
+    frequency: int,
+    overlap: bool,
+    index: str,
+    outdir: str = "mosaic_imageries",
+) -> List[Path]:
+    """List merged rasters produced by MergeService.merge_year (same role as wri-rs-mapper merger.py)."""
+    in_dir_ref = merged_index_raster_dir(
+        workdir=workdir,
+        year=year,
+        frequency=frequency,
+        overlap=overlap,
+        outdir=outdir,
+    )
+    in_dir_legacy = legacy_merged_index_raster_dir(
+        workdir=workdir,
+        frequency=frequency,
+        overlap=overlap,
+        outdir=outdir,
+    )
+    idx = str(index).strip()
+    files_ref = list(in_dir_ref.glob(f"merged_{idx}_{int(year)}_doy*.tif"))
+    files_legacy = list(in_dir_legacy.glob(f"merged_{idx}_{int(year)}_doy*.tif"))
+    # Prefer reference layout order; append legacy-only files for backward compatibility.
+    files = [*files_ref, *[p for p in files_legacy if p not in set(files_ref)]]
+
+    def _doy_key(p: Path) -> int:
+        stem = p.stem
+        if "doy" not in stem:
+            return 0
+        return int(stem.split("doy", 1)[1])
+
+    return sorted(files, key=_doy_key)
+
+
+def require_merged_index_rasters(
+    *,
+    workdir: str,
+    year: int,
+    frequency: int,
+    overlap: bool,
+    index: str,
+    outdir: str = "mosaic_imageries",
+    min_count: int = 1,
+) -> List[Path]:
+    """
+    Fail fast before count_valid with an actionable error if merge outputs are missing.
+
+    Reference parity: wri-rs-mapper merger.py writes merged stacks; count_valid consumes them.
+    In-repo equivalent: MergeService.merge_year (RSPreprocessor / orchestrator Step 2 'merge').
+    """
+    paths = list_merged_index_rasters(
+        workdir=workdir,
+        year=year,
+        frequency=frequency,
+        overlap=overlap,
+        index=index,
+        outdir=outdir,
+    )
+    if len(paths) < int(min_count):
+        in_dir_ref = merged_index_raster_dir(
+            workdir=workdir,
+            year=year,
+            frequency=frequency,
+            overlap=overlap,
+            outdir=outdir,
+        )
+        in_dir_legacy = legacy_merged_index_raster_dir(
+            workdir=workdir,
+            frequency=frequency,
+            overlap=overlap,
+            outdir=outdir,
+        )
+        raise FileNotFoundError(
+            f"Need merged index rasters before count_valid: expected at least {min_count} file(s) matching "
+            f"merged_{index}_{year}_doy*.tif under {in_dir_ref} (reference layout) or {in_dir_legacy} "
+            f"(legacy layout), found {len(paths)}. "
+            "Produce them with RSPreprocessor (steps including 'merge'), orchestrator Step 2, "
+            "or RiceInferenceService step 'merge_year' / in-process MergeService.merge_year — "
+            "see app/services/rs_mapper_lib/merge.py (port of reference merger.py)."
+        )
+    return paths
 
 
 @dataclass(frozen=True)
@@ -211,12 +345,13 @@ class MergeService:
             else:
                 mask = np.ones((height, width), dtype="uint8")
 
-            # Canonical outputs live under: <workdir>/mosaic_imageries/<frequency>day/
-            # (include year in filename to avoid collisions across years)
+            # Reference-compatible merge layout:
+            #   <workdir>/<outdir>/<frequency>day/<year>/merged_<INDEX>_<year>_doyXXX.tif
+            # Keep filename with year for compatibility with existing consumers.
             if overlap:
-                outpath = Path(workdir, outdir, f"overlap_{frequency * 2:d}day")
+                outpath = Path(workdir, outdir, "overlap", f"{frequency * 2:d}day", f"{year:d}")
             else:
-                outpath = Path(workdir, outdir, f"{frequency:d}day")
+                outpath = Path(workdir, outdir, f"{frequency:d}day", f"{year:d}")
             outpath.mkdir(exist_ok=True, parents=True)
             outfile = Path(outpath, f"merged_{index}_{year}_doy{doy:03d}.tif")
             tmpfile = Path(str(outfile) + ".part")

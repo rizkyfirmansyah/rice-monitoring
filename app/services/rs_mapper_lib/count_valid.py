@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import argparse
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
 from .utils import is_truthy, normalize_workdir
 from .utils import sanitize_rasterio_profile_for_write
+from .merge import require_merged_index_rasters, valid_values_output_dir
 from app.services import config_store
 import logging
 
@@ -19,6 +21,9 @@ class CountValidConfig:
     frequency: int = 30
     overlap: bool = False
     index: str = "NDVI"
+    # Must match MergeConfig.outdir (where merge_year writes merged_*_doy*.tif).
+    mosaic_outdir: str = "mosaic_imageries"
+    min_merged_rasters: int = 1
 
 
 class CountValidService:
@@ -32,33 +37,44 @@ class CountValidService:
 
     def run(self, *, cfg: CountValidConfig) -> Dict[str, Any]:
         workdir = normalize_workdir(cfg.workdir)
+        merged_paths = require_merged_index_rasters(
+            workdir=workdir,
+            year=int(cfg.year),
+            frequency=int(cfg.frequency),
+            overlap=bool(cfg.overlap),
+            index=str(cfg.index),
+            outdir=str(cfg.mosaic_outdir),
+            min_count=int(cfg.min_merged_rasters),
+        )
         enable_gpu = config_store.get_bool("ENABLE_GPU", False)
         if enable_gpu:
             try:
-                return self._gpu_run(workdir=workdir, cfg=cfg)
+                return self._gpu_run(workdir=workdir, cfg=cfg, merged_paths=merged_paths)
             except Exception as e:
                 if self.logger:
                     self.logger.warning(f"count_valid GPU failed; falling back to CPU: {e}")
-        return self._cpu_run(workdir=workdir, cfg=cfg)
+        return self._cpu_run(workdir=workdir, cfg=cfg, merged_paths=merged_paths)
 
-    def _cpu_run(self, *, workdir: str, cfg: CountValidConfig) -> Dict[str, Any]:
+    def _cpu_run(
+        self,
+        *,
+        workdir: str,
+        cfg: CountValidConfig,
+        merged_paths: List[Path],
+    ) -> Dict[str, Any]:
         import rasterio
         from rasterio.features import rasterize
         import geopandas as gpd
 
         # modification over the original code: https://github.com/csiro/wri-rs-mapper/blob/main/count_valid.py#L32 with default running in CPU mode
-        # Read merged rasters from canonical location:
-        # <workdir>/mosaic_imageries/<frequency>day/merged_<INDEX>_<YEAR>_doy*.tif
-        data_dir = Path(workdir) / "mosaic_imageries"
-        if cfg.overlap:
-            in_dir = data_dir / f"overlap_{cfg.frequency * 2}day"
-        else:
-            in_dir = data_dir / f"{cfg.frequency}day"
-        file_list = list(in_dir.glob(f"merged_{cfg.index}_{cfg.year}_doy*.tif"))
-        file_list = sorted(file_list, key=lambda s: int(str(s.name).split(".")[0].split("doy")[1]))
+        in_dir = valid_values_output_dir(
+            workdir=workdir,
+            frequency=int(cfg.frequency),
+            overlap=bool(cfg.overlap),
+            outdir=str(cfg.mosaic_outdir),
+        )
+        file_list = list(merged_paths)
         logging.info(f"CPU mode enabled for count_valid; found {len(file_list)} files to process in {in_dir}")
-        if not file_list:
-            raise RuntimeError(f"No merged rasters found to count. dir={in_dir} year={cfg.year} index={cfg.index}")
 
         vector_file = Path(workdir) / "boundaries" / "administrative" / "district.shp"
         if not vector_file.exists():
@@ -137,21 +153,27 @@ class CountValidService:
             "mode": "cpu",
         }
 
-    def _gpu_run(self, *, workdir: str, cfg: CountValidConfig) -> Dict[str, Any]:
+    def _gpu_run(
+        self,
+        *,
+        workdir: str,
+        cfg: CountValidConfig,
+        merged_paths: List[Path],
+    ) -> Dict[str, Any]:
         # Lazy import GeoStack only when explicitly enabled.
         from geostack.raster import Raster
         from geostack.vector import Vector
         from geostack.runner import runScript
         from geostack.core import ProjectionParameters
 
-        dataDir = f"{workdir}/mosaic_imageries"
-        in_dir = Path(dataDir) / (f"overlap_{cfg.frequency * 2}day" if cfg.overlap else f"{cfg.frequency}day")
-        fileList = list(in_dir.glob(f"merged_{cfg.index}_{cfg.year}_doy*.tif"))
-        fileList = sorted(fileList, key=lambda s: int(str(s.name).split(".")[0].split("doy")[1]))
+        in_dir = valid_values_output_dir(
+            workdir=workdir,
+            frequency=int(cfg.frequency),
+            overlap=bool(cfg.overlap),
+            outdir=str(cfg.mosaic_outdir),
+        )
+        fileList = list(merged_paths)
         logging.info(f"GPU mode enabled for count_valid; found {len(fileList)} files to process in {in_dir}")
-        
-        if not fileList:
-            raise RuntimeError("No merged rasters found to count.")
 
         vectorFile = f"{workdir}/boundaries/administrative/district.shp"
         inpVec = Vector()
@@ -212,4 +234,52 @@ class CountValidService:
 
         return {"mode": "gpu", "out_valid_count": outpath, "out_valid_values": outpath2}
 
+
+def main() -> None:
+    p = argparse.ArgumentParser(
+        description="Build valid_count_*.tif and valid_values_*.tif from merged_*_doy*.tif (CPU/GPU via ENABLE_GPU)."
+    )
+    p.add_argument(
+        "--workdir",
+        default=os.environ.get("BALI_BASE_DIR", "/app/data"),
+        help="Project root containing mosaic_imageries/ (default: BALI_BASE_DIR or /app/data)",
+    )
+    p.add_argument("--year", type=int, default=int(os.environ.get("DATA_YEAR", "2025")))
+    p.add_argument("--frequency", type=int, default=30)
+    p.add_argument("--overlap", action="store_true")
+    p.add_argument(
+        "--index",
+        default="NDVI",
+        choices=["NDVI", "NDWI", "LSWI", "mNDWI"],
+        help="Spectral index (must match merged_<INDEX>_<year>_doy*.tif naming)",
+    )
+    p.add_argument(
+        "--mosaic-outdir",
+        default=os.environ.get("RS_MOSAIC_OUTDIR", "mosaic_imageries"),
+        help="Subdir under workdir where merge_year writes merged_* (must match MergeConfig.outdir)",
+    )
+    p.add_argument(
+        "--min-merged",
+        type=int,
+        default=int(os.environ.get("COUNT_VALID_MIN_MERGED", "1")),
+        help="Minimum merged rasters required before processing",
+    )
+    args = p.parse_args()
+    svc = CountValidService()
+    out = svc.run(
+        cfg=CountValidConfig(
+            workdir=str(args.workdir),
+            year=int(args.year),
+            frequency=int(args.frequency),
+            overlap=bool(args.overlap),
+            index=str(args.index),
+            mosaic_outdir=str(args.mosaic_outdir),
+            min_merged_rasters=int(args.min_merged),
+        )
+    )
+    print(out)
+
+
+if __name__ == "__main__":
+    main()
 

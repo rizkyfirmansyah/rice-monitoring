@@ -125,6 +125,7 @@ class RSPreprocessor:
                         frequency=int(cfg.frequency),
                         overlap=bool(cfg.overlap),
                         index=str(index_list[0]),
+                        mosaic_outdir=str(cfg.outdir),
                     )
                     result["outputs"]["count_valid"] = self.counter.run(cfg=ccfg)
                 else:
@@ -136,6 +137,7 @@ class RSPreprocessor:
                             frequency=int(cfg.frequency),
                             overlap=bool(cfg.overlap),
                             index=str(idx),
+                            mosaic_outdir=str(cfg.outdir),
                         )
                         out_cv[str(idx)] = self.counter.run(cfg=ccfg)
                     result["outputs"]["count_valid"] = out_cv

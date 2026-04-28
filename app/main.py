@@ -464,7 +464,24 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
         else (1 if infer_workers > 1 else 0)
     )
 
+    include_lswi_cog_default = config_store.get_bool("INCLUDE_VALID_VALUES_LSWI_COG", True)
     inference_steps = req.inference_steps or [
+        # Automatically keep Step-3 optical stack preparation in sync with reference flow.
+        {"name": "merge_year_ndvi", "type": "merge_year", "config": {"aoi": aoi, "index": "NDVI"}},
+        {"name": "count_valid_ndvi", "type": "count_valid", "config": {"aoi": aoi, "index": "NDVI"}},
+        {"name": "create_valid_values_cog_ndvi", "type": "create_valid_values_cog", "config": {"aoi": aoi, "index": "NDVI"}},
+        {
+            "name": "prep_inference",
+            "type": "prep_inference",
+            "config": {
+                "aoi": aoi,
+                "run_dem": True,
+                "run_ndvi": True,
+                "run_lswi": True,
+                "run_ndvi_script": False,
+                "run_lswi_script": False,
+            },
+        },
         {"name": "reproject_s1", "type": "reproject_s1", "config": {"aoi": aoi}},
         {"name": "extract_vv_vh", "type": "extract_vv_vh", "config": {"aoi": aoi}},
         {"name": "prepare_pairs", "type": "prepare_pairs", "config": {"aoi": aoi, "skip_if_exists": True}},
@@ -489,6 +506,12 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
         },
         {"name": "merge_inference_to_tif", "type": "merge_inference_to_tif", "config": {"aoi": aoi, "variant_tag": "xgb"}},
     ]
+    if (not req.inference_steps) and include_lswi_cog_default:
+        inference_steps[3:3] = [
+            {"name": "merge_year_lswi", "type": "merge_year", "config": {"aoi": aoi, "index": "LSWI"}},
+            {"name": "count_valid_lswi", "type": "count_valid", "config": {"aoi": aoi, "index": "LSWI"}},
+            {"name": "create_valid_values_cog_lswi", "type": "create_valid_values_cog", "config": {"aoi": aoi, "index": "LSWI"}},
+        ]
 
     # If caller supplies custom inference_steps, inject default worker knobs when missing
     # so cron/master metadata remains explicit and reproducible.

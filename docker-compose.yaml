@@ -116,6 +116,14 @@ services:
       - BALI_NDVI_TIF=${BALI_NDVI_TIF:-/app/data/ndvi/valid_values_NDVI_2025_COG.tif}
       - BALI_LSWI_TIF=${BALI_LSWI_TIF:-/app/data/lswi/valid_values_LSWI_2025_COG.tif}
       - BALI_DEM_TIF=${BALI_DEM_TIF:-/app/data/boundaries/surfaceData/dem_to_s1.tif}
+      - VALID_VALUES_DATA_DIR=${VALID_VALUES_DATA_DIR:-/app/data/mosaic_imageries}
+      - VALID_VALUES_FREQUENCY=${VALID_VALUES_FREQUENCY:-30}
+      - RS_MOSAIC_OUTDIR=${RS_MOSAIC_OUTDIR:-mosaic_imageries}
+      - COUNT_VALID_MIN_MERGED=${COUNT_VALID_MIN_MERGED:-1}
+      - AUTO_MIGRATE_LEGACY_MERGED=${AUTO_MIGRATE_LEGACY_MERGED:-true}
+      - AUTO_INFERENCE_DEFAULT_STEPS=${AUTO_INFERENCE_DEFAULT_STEPS:-true}
+      - FORCE_OPTICAL_PREP=${FORCE_OPTICAL_PREP:-false}
+      - INCLUDE_VALID_VALUES_LSWI_COG=${INCLUDE_VALID_VALUES_LSWI_COG:-true}
       # ESA SNAP (GPT) executable path (inside the container)
       - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
       # GPU/OpenCL configuration

@@ -1326,6 +1326,111 @@ class PipelineOrchestrator:
             from app.services.rice_mapper_lib import RiceInferenceService, RiceMapperRunConfig
 
             steps = list(config.get("steps", []) or [])
+            if not steps and config_store.get_bool("AUTO_INFERENCE_DEFAULT_STEPS", True):
+                aoi_auto = (
+                    config.get("aoi")
+                    or config.get("AOI")
+                    or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip()
+                    or "Tabanan"
+                )
+                num_slices_auto = int(config.get("num_slices", config_store.get_int("BALI_NUM_SLICES", 90)))
+                include_lswi_cog = bool(
+                    config.get(
+                        "include_valid_values_lswi_cog",
+                        config_store.get_bool("INCLUDE_VALID_VALUES_LSWI_COG", True),
+                    )
+                )
+                steps = [
+                    {"name": "merge_year_ndvi", "type": "merge_year", "config": {"aoi": aoi_auto, "index": "NDVI"}},
+                    {"name": "count_valid_ndvi", "type": "count_valid", "config": {"aoi": aoi_auto, "index": "NDVI"}},
+                    {"name": "create_valid_values_cog_ndvi", "type": "create_valid_values_cog", "config": {"aoi": aoi_auto, "index": "NDVI"}},
+                    {
+                        "name": "prep_inference",
+                        "type": "prep_inference",
+                        "config": {
+                            "aoi": aoi_auto,
+                            "run_dem": True,
+                            "run_ndvi": True,
+                            "run_lswi": True,
+                            "run_ndvi_script": False,
+                            "run_lswi_script": False,
+                        },
+                    },
+                    {"name": "reproject_s1", "type": "reproject_s1", "config": {"aoi": aoi_auto}},
+                    {"name": "extract_vv_vh", "type": "extract_vv_vh", "config": {"aoi": aoi_auto}},
+                    {"name": "prepare_pairs", "type": "prepare_pairs", "config": {"aoi": aoi_auto, "skip_if_exists": True}},
+                    {"name": "run_pairs", "type": "run_pairs", "config": {"aoi": aoi_auto, "skip_if_exists": True}},
+                    {"name": "build_id_slices", "type": "build_id_slices", "config": {"aoi": aoi_auto, "num_slices": int(num_slices_auto), "skip_if_exists": True}},
+                    {"name": "run_timeseries_array", "type": "run_timeseries_array", "config": {"aoi": aoi_auto, "num_slices": int(num_slices_auto)}},
+                    {"name": "run_inference_array", "type": "run_inference_array", "config": {"aoi": aoi_auto, "num_slices": int(num_slices_auto), "auto_train_if_missing": True}},
+                    {"name": "merge_inference_to_tif", "type": "merge_inference_to_tif", "config": {"aoi": aoi_auto, "variant_tag": "xgb"}},
+                ]
+                if include_lswi_cog:
+                    steps[1:1] = [{"name": "merge_year_lswi", "type": "merge_year", "config": {"aoi": aoi_auto, "index": "LSWI"}}]
+                    steps[3:3] = [{"name": "count_valid_lswi", "type": "count_valid", "config": {"aoi": aoi_auto, "index": "LSWI"}}]
+                    steps[5:5] = [{"name": "create_valid_values_cog_lswi", "type": "create_valid_values_cog", "config": {"aoi": aoi_auto, "index": "LSWI"}}]
+
+            force_optical_prep = bool(
+                config.get(
+                    "force_optical_prep",
+                    config_store.get_bool("FORCE_OPTICAL_PREP", False),
+                )
+            )
+            if force_optical_prep and steps:
+                aoi_force = (
+                    config.get("aoi")
+                    or config.get("AOI")
+                    or os.environ.get("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip()
+                    or "Tabanan"
+                )
+                include_lswi_cog = bool(
+                    config.get(
+                        "include_valid_values_lswi_cog",
+                        config_store.get_bool("INCLUDE_VALID_VALUES_LSWI_COG", True),
+                    )
+                )
+
+                def _has_step(step_type: str, index_name: str) -> bool:
+                    st = str(step_type).strip()
+                    idx = str(index_name).strip().upper()
+                    for s in steps:
+                        if not isinstance(s, dict):
+                            continue
+                        cur_type = str(s.get("type") or s.get("name") or "").strip()
+                        if cur_type != st:
+                            continue
+                        scfg = s.get("config") if isinstance(s.get("config"), dict) else {}
+                        cur_idx = str(scfg.get("index", "NDVI")).strip().upper()
+                        if cur_idx == idx:
+                            return True
+                    return False
+
+                prepend: List[Dict[str, Any]] = []
+                if not _has_step("merge_year", "NDVI"):
+                    prepend.append({"name": "merge_year_ndvi", "type": "merge_year", "config": {"aoi": aoi_force, "index": "NDVI"}})
+                if not _has_step("count_valid", "NDVI"):
+                    prepend.append({"name": "count_valid_ndvi", "type": "count_valid", "config": {"aoi": aoi_force, "index": "NDVI"}})
+                if not _has_step("create_valid_values_cog", "NDVI"):
+                    prepend.append(
+                        {"name": "create_valid_values_cog_ndvi", "type": "create_valid_values_cog", "config": {"aoi": aoi_force, "index": "NDVI"}}
+                    )
+
+                if include_lswi_cog:
+                    if not _has_step("merge_year", "LSWI"):
+                        prepend.append({"name": "merge_year_lswi", "type": "merge_year", "config": {"aoi": aoi_force, "index": "LSWI"}})
+                    if not _has_step("count_valid", "LSWI"):
+                        prepend.append({"name": "count_valid_lswi", "type": "count_valid", "config": {"aoi": aoi_force, "index": "LSWI"}})
+                    if not _has_step("create_valid_values_cog", "LSWI"):
+                        prepend.append(
+                            {"name": "create_valid_values_cog_lswi", "type": "create_valid_values_cog", "config": {"aoi": aoi_force, "index": "LSWI"}}
+                        )
+
+                if prepend:
+                    steps = [*prepend, *steps]
+                    if std_logger:
+                        std_logger.info(
+                            f"[rice_inference] force_optical_prep enabled: prepended {len(prepend)} optical step(s)"
+                        )
 
             # Pin Step 3 S1 input directly from Step 1 metadata/config when available.
             step1_ref = config.get("step1_job_id") or config.get("STEP1_JOB_ID")
@@ -1603,6 +1708,44 @@ class PipelineOrchestrator:
             # Many rs-mapper scripts also look at DATA_DIR/BALI_BASE_DIR
             os.environ["DATA_DIR"] = str(workdir)
             os.environ["BALI_BASE_DIR"] = str(workdir)
+
+            # Optional one-off migration: legacy merged layout -> year-subfolder layout.
+            # Safe to run repeatedly; no-op when legacy files are absent.
+            auto_migrate_legacy = bool(
+                config.get(
+                    "auto_migrate_legacy_merged",
+                    config_store.get_bool("AUTO_MIGRATE_LEGACY_MERGED", True),
+                )
+            )
+            if auto_migrate_legacy:
+                try:
+                    import subprocess
+                    import sys
+
+                    migrate_script = Path(settings.BASE_DIR) / "scripts" / "migrate_legacy_merged_layout.py"
+                    if migrate_script.exists():
+                        cmd = [
+                            sys.executable,
+                            str(migrate_script),
+                            "--base-dir",
+                            str(workdir),
+                            "--outdir",
+                            str(config.get("outdir", "mosaic_imageries")),
+                            "--frequency",
+                            str(int(frequency)),
+                        ]
+                        if bool(overlap):
+                            cmd.append("--overlap")
+                        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                        if proc.returncode == 0 and proc.stdout.strip():
+                            std_logger.info(f"[rs_preprocessing] legacy merged migration: {proc.stdout.strip()}")
+                        elif proc.returncode != 0:
+                            std_logger.warning(
+                                "[rs_preprocessing] legacy merged migration non-zero "
+                                f"(rc={proc.returncode}): {(proc.stderr or proc.stdout or '').strip()}"
+                            )
+                except Exception as e:
+                    std_logger.warning(f"[rs_preprocessing] legacy merged migration skipped: {e}")
 
             std_logger.info(f"Preprocessing config: year={year}, sensor={sensor}, workdir={workdir}")
                 

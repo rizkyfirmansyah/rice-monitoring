@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 import json
 import ast
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -34,6 +36,8 @@ from .models import (
     ExtractVVVHConfig,
 )
 from app.services import config_store
+from app.services.rs_mapper_lib.count_valid import CountValidConfig, CountValidService
+from app.services.rs_mapper_lib.merge import MergeConfig, MergeService
 
 
 @dataclass(frozen=True)
@@ -547,12 +551,179 @@ class RiceInferenceService:
                     "Aborting early to avoid long run with all-zero classification output."
                 )
 
+        def _merge_year_step(*, step_cfg: Dict[str, Any]) -> Dict[str, Any]:
+            """Merge L30+S30 index rasters per DOY (in-repo equivalent of wri-rs-mapper merger.py)."""
+            workdir = str(step_cfg.get("workdir") or base).strip() or base
+            year = _resolve_data_year(step_cfg)
+            frequency = int(step_cfg.get("frequency", config_store.get_int("VALID_VALUES_FREQUENCY", 30)))
+            overlap = bool(step_cfg.get("overlap", False))
+            index = str(step_cfg.get("index", "NDVI")).strip()
+            outdir = str(
+                step_cfg.get("mosaic_outdir")
+                or config_store.get_str("RS_MOSAIC_OUTDIR", "mosaic_imageries")
+            )
+            svc = MergeService(logger=self.logger)
+            return svc.merge_year(
+                cfg=MergeConfig(
+                    workdir=workdir,
+                    year=year,
+                    frequency=frequency,
+                    overlap=overlap,
+                    outdir=outdir,
+                    index=index,
+                )
+            )
+
+        def _count_valid_step(*, step_cfg: Dict[str, Any]) -> Dict[str, Any]:
+            """Build valid_count / valid_values rasters from merged_* stacks (rs_mapper_lib.count_valid)."""
+            workdir = str(step_cfg.get("workdir") or base).strip() or base
+            year = _resolve_data_year(step_cfg)
+            frequency = int(step_cfg.get("frequency", config_store.get_int("VALID_VALUES_FREQUENCY", 30)))
+            overlap = bool(step_cfg.get("overlap", False))
+            index = str(step_cfg.get("index", "NDVI")).strip()
+            mosaic_outdir = str(
+                step_cfg.get("mosaic_outdir")
+                or config_store.get_str("RS_MOSAIC_OUTDIR", "mosaic_imageries")
+            )
+            min_merged = int(step_cfg.get("min_merged_rasters", config_store.get_int("COUNT_VALID_MIN_MERGED", 1)))
+            svc = CountValidService(logger=self.logger)
+            return svc.run(
+                cfg=CountValidConfig(
+                    workdir=workdir,
+                    year=year,
+                    frequency=frequency,
+                    overlap=overlap,
+                    index=index,
+                    mosaic_outdir=mosaic_outdir,
+                    min_merged_rasters=min_merged,
+                )
+            )
+
+        def _create_valid_values_cog_step(*, step_cfg: Dict[str, Any], p2: RiceMapperPaths) -> Dict[str, Any]:
+            """
+            GDAL COG conversion for stacks produced by wri-rs-mapper runner.sh (merger/count_valid).
+
+            Mirrors wri-rs-mapper-main/create_cog.sh:
+              valid_values_<INDEX>_<year>.tif → valid_values_<INDEX>_<year>_COG.tif
+
+            Optionally copies into ndvi/ or lswi/ so prep_ndvi / prep_lswi default paths resolve.
+            """
+            year = _resolve_data_year(step_cfg)
+            frequency = int(step_cfg.get("frequency", config_store.get_int("VALID_VALUES_FREQUENCY", 30)))
+            index = str(step_cfg.get("index", "NDVI")).strip()
+            overlap = bool(step_cfg.get("overlap", False))
+            data_dir = Path(
+                str(
+                    step_cfg.get("data_dir")
+                    or config_store.get_str(
+                        "VALID_VALUES_DATA_DIR",
+                        str(Path(base) / "mosaic_imageries"),
+                    )
+                )
+            )
+            if overlap:
+                day_dir = data_dir / "overlap" / f"{frequency * 2}day"
+                legacy_day_dir = data_dir / f"overlap_{frequency * 2}day"
+            else:
+                day_dir = data_dir / f"{frequency}day"
+                legacy_day_dir = day_dir
+            inp = day_dir / f"valid_values_{index}_{year}.tif"
+            if not inp.exists() and legacy_day_dir != day_dir:
+                inp = legacy_day_dir / f"valid_values_{index}_{year}.tif"
+            out_cog = day_dir / f"valid_values_{index}_{year}_COG.tif"
+            skip_if_exists = bool(step_cfg.get("skip_if_exists", True))
+            copy_to_prep_dir = bool(step_cfg.get("copy_to_prep_dir", True))
+
+            if skip_if_exists and out_cog.exists():
+                msg = f"[rice_mapper_lib] create_valid_values_cog: skip (exists): {out_cog}"
+                if self.logger:
+                    self.logger.info(msg)
+                out: Dict[str, Any] = {"skipped": True, "out_cog": str(out_cog)}
+                if copy_to_prep_dir:
+                    if index.upper() == "NDVI":
+                        dest = p2.ndvi_dir / f"valid_values_NDVI_{year}_COG.tif"
+                        if not dest.exists() or dest.stat().st_mtime < out_cog.stat().st_mtime:
+                            p2.ndvi_dir.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(out_cog, dest)
+                            out["copied_to"] = str(dest)
+                    elif index.upper() == "LSWI":
+                        dest = p2.lswi_dir / f"valid_values_LSWI_{year}_COG.tif"
+                        if not dest.exists() or dest.stat().st_mtime < out_cog.stat().st_mtime:
+                            p2.lswi_dir.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(out_cog, dest)
+                            out["copied_to"] = str(dest)
+                return out
+
+            if not inp.exists():
+                raise FileNotFoundError(
+                    f"valid_values stack not found: {inp}. "
+                    "Run RS merge + count_valid (orchestrator Step 2, or "
+                    "python -m app.services.rs_mapper_lib.count_valid), "
+                    "or set VALID_VALUES_DATA_DIR / step data_dir to the parent of "
+                    f"{frequency}day/valid_values_{index}_{year}.tif (or overlap/{frequency * 2}day for overlap mode)."
+                )
+
+            day_dir.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                [
+                    "gdal_translate",
+                    "-of",
+                    "COG",
+                    "-co",
+                    "COMPRESS=DEFLATE",
+                    "-co",
+                    "BLOCKSIZE=256",
+                    "-co",
+                    "NUM_THREADS=4",
+                    str(inp),
+                    str(out_cog),
+                ],
+                check=True,
+            )
+            if self.logger:
+                self.logger.info(f"[rice_mapper_lib] create_valid_values_cog: wrote {out_cog}")
+
+            result: Dict[str, Any] = {"inp": str(inp), "out_cog": str(out_cog)}
+            if copy_to_prep_dir:
+                if index.upper() == "NDVI":
+                    dest = p2.ndvi_dir / f"valid_values_NDVI_{year}_COG.tif"
+                    p2.ndvi_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(out_cog, dest)
+                    result["copied_to"] = str(dest)
+                elif index.upper() == "LSWI":
+                    dest = p2.lswi_dir / f"valid_values_LSWI_{year}_COG.tif"
+                    p2.lswi_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(out_cog, dest)
+                    result["copied_to"] = str(dest)
+            return result
+
         executed: List[Dict[str, Any]] = []
         for step in steps or []:
             step_type = str(step.get("type") or step.get("name") or "").strip()
             step_cfg = step.get("config") or {}
 
-            if step_type == "prep_inference":
+            if step_type in ("merge_year", "rs_merge", "merge"):
+                result = _merge_year_step(step_cfg=step_cfg)
+                written = int(result.get("written", 0))
+                if written <= 0:
+                    raise RuntimeError(
+                        f"merge_year produced no outputs for index={result.get('index')!r} year={result.get('year')!r}. "
+                        "Check mosaic/indices steps and S30/L30 *.<INDEX>.tif inputs under <workdir>/S30/<year> and L30/<year>."
+                    )
+                executed.append({"type": step_type, "ok": True, "result": result})
+                continue
+            elif step_type in ("count_valid", "rs_count_valid"):
+                # Uses <workdir>/<mosaic_outdir>/<frequency>day/merged_<INDEX>_<year>_doy*.tif
+                result = _count_valid_step(step_cfg=step_cfg)
+                executed.append({"type": step_type, "ok": True, "result": result})
+                continue
+            elif step_type in ("create_valid_values_cog", "valid_values_cog"):
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
+                result = _create_valid_values_cog_step(step_cfg=step_cfg, p2=p2)
+                executed.append({"type": step_type, "ok": True, "result": result})
+                continue
+            elif step_type == "prep_inference":
                 # Prep inference: DEM, NDVI, LSWI (in-process and/or external scripts) for chosen AOI
                 aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
                 aoi2 = aoi_names2[0]
@@ -1078,6 +1249,9 @@ def generate_inference_steps_for_all_slices(
     *,
     aoi: str,
     num_slices: int = 90,
+    include_merge_year: bool = False,
+    include_create_valid_values_cog: bool = False,
+    include_valid_values_lswi_cog: bool = False,
     include_prep_inference: bool = False,
     include_s1_preprocess: bool = True,
     include_prepare_pairs: bool = False,
@@ -1093,6 +1267,14 @@ def generate_inference_steps_for_all_slices(
     Args:
         aoi: AOI name (e.g., "Tabanan", "Gianyar")
         num_slices: Number of slices to process (default: 90)
+        include_merge_year: If True (with include_create_valid_values_cog), prepend merge_year per index
+            so merged_* rasters exist (MergeService ≈ reference merger.py). Otherwise count_valid
+            verifies merged files exist and fails fast with an actionable error.
+        include_create_valid_values_cog: If True, prepend count_valid then GDAL COG for NDVI
+            (in-repo: mosaic_imageries → valid_values_*.tif → *_COG.tif; mirrors reference
+            count_valid.py + create_cog.sh). Requires merged_<INDEX>_<year>_doy*.tif unless include_merge_year.
+        include_valid_values_lswi_cog: If True (with include_create_valid_values_cog), also
+            convert valid_values_LSWI_<year>.tif — omit unless that stack exists.
         include_prep_inference: If True, prepend prep_inference (DEM + optional NDVI/LSWI)
         include_s1_preprocess: Whether to include S1 reproject + VV/VH extract steps (default: True)
         include_prepare_pairs: Whether to include prepare_pairs step after prep (default: False)
@@ -1108,6 +1290,41 @@ def generate_inference_steps_for_all_slices(
         svc.run(cfg=cfg, steps=steps)
     """
     steps: List[Dict[str, Any]] = []
+
+    if include_create_valid_values_cog:
+        if include_merge_year:
+            steps.append({
+                "name": "merge_year_ndvi",
+                "type": "merge_year",
+                "config": {"aoi": aoi, "index": "NDVI"},
+            })
+        steps.append({
+            "name": "count_valid_ndvi",
+            "type": "count_valid",
+            "config": {"aoi": aoi, "index": "NDVI"},
+        })
+        steps.append({
+            "name": "create_valid_values_cog_ndvi",
+            "type": "create_valid_values_cog",
+            "config": {"aoi": aoi, "index": "NDVI"},
+        })
+        if include_valid_values_lswi_cog:
+            if include_merge_year:
+                steps.append({
+                    "name": "merge_year_lswi",
+                    "type": "merge_year",
+                    "config": {"aoi": aoi, "index": "LSWI"},
+                })
+            steps.append({
+                "name": "count_valid_lswi",
+                "type": "count_valid",
+                "config": {"aoi": aoi, "index": "LSWI"},
+            })
+            steps.append({
+                "name": "create_valid_values_cog_lswi",
+                "type": "create_valid_values_cog",
+                "config": {"aoi": aoi, "index": "LSWI"},
+            })
 
     if include_prep_inference:
         steps.append({
