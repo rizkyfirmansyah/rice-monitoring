@@ -480,6 +480,7 @@ def run_inference_slice(
     agg.columns = ["_".join([str(x) for x in col if x != ""]).strip("_") for col in agg.columns.to_flat_index()]
     agg = agg.reset_index()
 
+    # fallback row/col if missing (only valid if pixel_id encodes row*W+col)
     if "row" not in agg.columns or "col" not in agg.columns:
         log.warning("[rice_mapper_lib] inference: row/col missing; deriving from pixel_id == row*width + col")
         pid = pd.to_numeric(agg["pixel_id"], errors="coerce").fillna(-1).astype(np.int64)

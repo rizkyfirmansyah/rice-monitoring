@@ -544,11 +544,18 @@ class RiceInferenceService:
                 stats = _ndvi_health(ndvi_path)
 
             if stats["finite_any_rows"] <= 0:
+                extra_hint = ""
+                if int(stats.get("bands", 0)) <= 1:
+                    extra_hint = (
+                        " NDVI source appears single-band (bands<=1), so temporal features like NDVI range "
+                        "cannot be computed reliably. Ensure Step 2 produced multiple merged/count_valid windows "
+                        "(e.g. files_counted>=2 for NDVI) before running inference."
+                    )
                 raise RuntimeError(
                     "Rice inference preflight failed: NDVI parquet has zero finite NDVI values. "
                     f"path={ndvi_path}, rows={stats['rows']}, bands={stats['bands']}, "
                     f"finite_any_rows={stats['finite_any_rows']}, finite_total={stats['finite_total']}. "
-                    "Aborting early to avoid long run with all-zero classification output."
+                    f"Aborting early to avoid long run with all-zero classification output.{extra_hint}"
                 )
 
         def _merge_year_step(*, step_cfg: Dict[str, Any]) -> Dict[str, Any]:
