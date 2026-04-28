@@ -201,6 +201,35 @@ class MergeService:
         for doy in doy_range:
             if doy >= 365:
                 continue
+            # Diagnostic visibility: show per-DOY input counts before attempting merge.
+            # This makes it obvious which windows are empty (e.g. only Jan-Feb data present).
+            if self.logger:
+                s30_n = len(
+                    self._get_files(
+                        doy=int(doy),
+                        workdir=workdir,
+                        year=int(cfg.year),
+                        frequency=int(cfg.frequency),
+                        overlap=bool(cfg.overlap),
+                        index=str(cfg.index),
+                        sensor="S30",
+                    )
+                )
+                l30_n = len(
+                    self._get_files(
+                        doy=int(doy),
+                        workdir=workdir,
+                        year=int(cfg.year),
+                        frequency=int(cfg.frequency),
+                        overlap=bool(cfg.overlap),
+                        index=str(cfg.index),
+                        sensor="L30",
+                    )
+                )
+                self.logger.info(
+                    f"[rs_mapper_lib] merge input counts year={int(cfg.year)} index={str(cfg.index)} "
+                    f"doy={int(doy):03d} S30={s30_n} L30={l30_n}"
+                )
             out = self.merge_doy(cfg=cfg, doy=int(doy))
             if out:
                 written.append(out)
@@ -325,6 +354,21 @@ class MergeService:
                     f"transform={ref_transform} dtype={ref.dtypes}"
                 )
             if int(width) <= 0 or int(height) <= 0:
+                # Focused troubleshooting for known bad window: doy=030
+                if int(doy) == 30 and self.logger:
+                    for p in all_files:
+                        try:
+                            pp = Path(str(p))
+                            if not pp.exists():
+                                self.logger.warning(f"merge doy=030 bad-candidate missing: {pp}")
+                                continue
+                            with rasterio.open(pp) as ds_dbg:
+                                self.logger.warning(
+                                    f"merge doy=030 candidate: path={pp} w={ds_dbg.width} h={ds_dbg.height} "
+                                    f"crs={ds_dbg.crs} transform={ds_dbg.transform}"
+                                )
+                        except Exception as e_dbg:
+                            self.logger.warning(f"merge doy=030 candidate inspect failed: path={p} err={e_dbg}")
                 error_msg = (
                     f"Invalid reference raster dimensions: {ref_path} -> {width}x{height}. "
                     f"This usually means the mosaic or indices steps produced empty or corrupted output. "

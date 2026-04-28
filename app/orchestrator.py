@@ -2227,6 +2227,73 @@ class PipelineOrchestrator:
                 idxs = [x.upper() for x in (_normalize_text_list(index) or ["NDVI"])]
                 step2_cog_outputs = _create_valid_values_cog_from_step2(indexes=idxs)
                 std_logger.info(f"[rs_preprocessing] step2 create_valid_values_cog: {step2_cog_outputs}")
+
+            # Validate Step-2 optical outputs so Step-3 doesn't fail later with all-NaN NDVI/LSWI.
+            require_valid_values = bool(
+                config.get(
+                    "require_valid_values_quality",
+                    config_store.get_bool("RS_PREPROCESS_REQUIRE_VALID_VALUES_QUALITY", True),
+                )
+            )
+            min_count_valid_files = int(
+                config.get(
+                    "min_count_valid_files",
+                    config_store.get_int("RS_PREPROCESS_MIN_COUNT_VALID_FILES", 2),
+                )
+            )
+
+            def _raster_has_any_finite(path_str: str) -> bool:
+                try:
+                    import numpy as np
+                    import rasterio
+                    p = Path(str(path_str))
+                    if not p.exists():
+                        return False
+                    with rasterio.open(p) as ds:
+                        for bidx in range(1, int(ds.count) + 1):
+                            for _, window in ds.block_windows(bidx):
+                                arr = ds.read(bidx, window=window)
+                                valid = np.isfinite(arr)
+                                if ds.nodata is not None:
+                                    valid = valid & (arr != ds.nodata)
+                                if bool(valid.any()):
+                                    return True
+                    return False
+                except Exception:
+                    return False
+
+            if require_valid_values:
+                cv_out = ((outputs or {}).get("outputs") or {}).get("count_valid")
+                cv_map: Dict[str, Any]
+                if isinstance(cv_out, dict) and "out_valid_values" in cv_out:
+                    idx_name = str((cv_out.get("index") or "NDVI")).upper()
+                    cv_map = {idx_name: cv_out}
+                elif isinstance(cv_out, dict):
+                    cv_map = {str(k).upper(): v for k, v in cv_out.items() if isinstance(v, dict)}
+                else:
+                    cv_map = {}
+
+                validation_errors: List[str] = []
+                for idx_name, item in cv_map.items():
+                    files_counted = int(item.get("files_counted", 0) or 0)
+                    out_values = str(item.get("out_valid_values") or "").strip()
+                    if files_counted < min_count_valid_files:
+                        validation_errors.append(
+                            f"{idx_name}: files_counted={files_counted} < min={min_count_valid_files}"
+                        )
+                    if not out_values or not Path(out_values).exists():
+                        validation_errors.append(f"{idx_name}: missing out_valid_values file")
+                        continue
+                    if not _raster_has_any_finite(out_values):
+                        validation_errors.append(f"{idx_name}: out_valid_values has zero finite pixels")
+
+                if validation_errors:
+                    raise RuntimeError(
+                        "Step 2 produced unusable optical outputs for inference: "
+                        + "; ".join(validation_errors)
+                        + ". Suggested fixes: run with broader months/years for HLS, ensure HLSS30/HLSL30 inputs exist, "
+                        "and verify mosaic/indices outputs are not empty before merge/count_valid."
+                    )
             std_logger.info(f"RS preprocessing outputs: {outputs}")
 
             job.status = JobStatus.COMPLETED

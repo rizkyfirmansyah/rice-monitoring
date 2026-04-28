@@ -1494,16 +1494,43 @@ def download_hls(
     downloaded_files: List[str] = []
     granules_to_download = 0
     total_skipped_existing = 0
+    hls_collection_version = str(
+        config_store.get_str("HLS_COLLECTION_VERSION", "2.0")
+    ).strip()
+    use_version = bool(hls_collection_version)
+    if logger and use_version:
+        logger.info(f"HLS search uses collection version={hls_collection_version}")
 
     for wi, (w_start, w_end) in enumerate(windows):
         if logger:
             logger.info(f"HLS window {wi + 1}/{len(windows)}: {w_start} .. {w_end}")
         earthaccess.login(strategy="netrc", persist=False)
-        granules = earthaccess.search_data(
-            short_name=collection,
-            temporal=(w_start, w_end),
-            bounding_box=bbox,
-        )
+        try:
+            if use_version:
+                granules = earthaccess.search_data(
+                    short_name=collection,
+                    version=hls_collection_version,
+                    temporal=(w_start, w_end),
+                    bounding_box=bbox,
+                )
+            else:
+                granules = earthaccess.search_data(
+                    short_name=collection,
+                    temporal=(w_start, w_end),
+                    bounding_box=bbox,
+                )
+        except TypeError:
+            # Backward compatibility if earthaccess build doesn't accept `version=`.
+            if logger and use_version:
+                logger.warning(
+                    "earthaccess.search_data does not accept version=... in this runtime; "
+                    "retrying without explicit collection version filter."
+                )
+            granules = earthaccess.search_data(
+                short_name=collection,
+                temporal=(w_start, w_end),
+                bounding_box=bbox,
+            )
         granules_list = list(granules) if not isinstance(granules, list) else granules
         if logger:
             logger.info(f"HLS search returned {len(granules_list)} granules in this window")
