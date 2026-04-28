@@ -340,6 +340,9 @@ class MasterPipelineRequest(BaseModel):
 # -----------------------------------------------------------------------------
 
 _scheduler: Optional[BackgroundScheduler] = None
+# Safety gate: cron executions are allowed only after user explicitly
+# starts "Run Automatically (all steps)" while cron is enabled.
+_master_cron_armed: bool = False
 
 
 def _next_run_at(hour: int, minute: int) -> datetime:
@@ -602,6 +605,9 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
 
 def _cron_run_master_pipeline():
     """Cron-triggered master pipeline run (creates DB row + runs full pipeline)."""
+    global _master_cron_armed
+    if not _master_cron_armed:
+        return
     if SessionLocal is None:
         return
     db = SessionLocal()
@@ -1215,6 +1221,12 @@ def start_master_pipeline(
     - RS preprocessing (rs-mapper)
     - Rice ML (rice-mapper) training(optional) + inference
     """
+    global _master_cron_armed
+    if not settings.MASTER_PIPELINE_CRON_ENABLED:
+        raise HTTPException(status_code=400, detail="Enable cron job (auto-run) before running master pipeline")
+    _ensure_master_scheduler_running()
+    _master_cron_armed = True
+
     steps = _build_master_steps(req)
 
     pipeline_obj = PipelineExecution(

@@ -410,7 +410,12 @@ export default function PipelineSequential({
           </div>
 
           <div className="pipeline-actions">
-            <button onClick={startMasterPipeline} className="btn btn-primary" disabled={pipelineLoading}>
+            <button
+              onClick={startMasterPipeline}
+              className="btn btn-primary"
+              disabled={pipelineLoading || !autoRunEnabled}
+              title={!autoRunEnabled ? 'Enable cron job (auto-run) first' : ''}
+            >
               {pipelineLoading ? 'Starting...' : 'Run Automatically (all steps)'}
             </button>
             <button
@@ -424,7 +429,7 @@ export default function PipelineSequential({
 
           <div className="pipeline-hint" style={{ marginTop: '0.5rem' }}>
             <div>
-              <strong>Run Automatically (all steps)</strong> executes sequentially (Step 1 → Step 2 → Step 3 → Step 4).
+              <strong>Run Automatically (all steps)</strong> executes sequentially (Step 1 → Step 2 → Step 3 → Step 4) and arms cron runs.
             </div>
             <div>
               <strong>Auto schedule:</strong> {scheduleTime} every {Number(pipelineRequest.frequency || 30)} days ({scheduleTimezone})
