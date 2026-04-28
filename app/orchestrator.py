@@ -2076,6 +2076,45 @@ class PipelineOrchestrator:
                         created[idx]["copied_to"] = str(dst)
                 return created
 
+            def _required_outputs_exist_for_reuse(*, steps_req: List[str], indexes_req: List[str]) -> tuple[bool, str]:
+                """
+                Guard skip_if_exists reuse with required on-disk outputs for requested steps.
+                Prevents reusing stale jobs when outputs were deleted.
+                """
+                steps_uc = {str(s).strip().lower() for s in (steps_req or []) if str(s).strip()}
+                idxs = [str(x).strip().upper() for x in (indexes_req or []) if str(x).strip()] or ["NDVI"]
+                base_data = Path(str(workdir))
+
+                # merge step must leave at least one merged raster per requested index.
+                if "merge" in steps_uc:
+                    for idx in idxs:
+                        if bool(overlap):
+                            ref_dir = base_data / "mosaic_imageries" / "overlap" / f"{int(frequency) * 2}day" / f"{int(year)}"
+                            legacy_dir = base_data / "mosaic_imageries" / f"overlap_{int(frequency) * 2}day"
+                        else:
+                            ref_dir = base_data / "mosaic_imageries" / f"{int(frequency)}day" / f"{int(year)}"
+                            legacy_dir = base_data / "mosaic_imageries" / f"{int(frequency)}day"
+                        merged_ref = list(ref_dir.glob(f"merged_{idx}_{int(year)}_doy*.tif"))
+                        merged_legacy = list(legacy_dir.glob(f"merged_{idx}_{int(year)}_doy*.tif"))
+                        if not merged_ref and not merged_legacy:
+                            return False, f"missing_merge:{idx}"
+
+                # count_valid step must leave valid_values stack per requested index.
+                if "count_valid" in steps_uc:
+                    for idx in idxs:
+                        if bool(overlap):
+                            day_dir = base_data / "mosaic_imageries" / "overlap" / f"{int(frequency) * 2}day"
+                            legacy_day_dir = base_data / "mosaic_imageries" / f"overlap_{int(frequency) * 2}day"
+                        else:
+                            day_dir = base_data / "mosaic_imageries" / f"{int(frequency)}day"
+                            legacy_day_dir = day_dir
+                        valid_values = day_dir / f"valid_values_{idx}_{int(year)}.tif"
+                        valid_values_legacy = legacy_day_dir / f"valid_values_{idx}_{int(year)}.tif"
+                        if (not valid_values.exists()) and (not valid_values_legacy.exists()):
+                            return False, f"missing_count_valid:{idx}"
+
+                return True, "ok"
+
             if skip_if_exists:
                 normalized_steps = [str(s).strip() for s in (steps or []) if str(s).strip()]
                 normalized_index = _normalize_text_list(index) or ["NDVI"]
@@ -2128,6 +2167,16 @@ class PipelineOrchestrator:
                     prev_paths = self._collect_path_strings(prev_outputs)
                     existing_paths = [p for p in prev_paths if Path(p).exists()]
                     if prev_paths and not existing_paths:
+                        continue
+                    ok_reuse, reuse_reason = _required_outputs_exist_for_reuse(
+                        steps_req=normalized_steps,
+                        indexes_req=[x.upper() for x in normalized_index],
+                    )
+                    if not ok_reuse:
+                        std_logger.info(
+                            f"RS preprocessing skip_if_exists=true: previous job {prev.id} matched config "
+                            f"but required outputs are missing ({reuse_reason}); recomputing."
+                        )
                         continue
 
                     std_logger.info(
