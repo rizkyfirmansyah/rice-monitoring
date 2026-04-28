@@ -760,6 +760,28 @@ class PipelineOrchestrator:
                 else:
                     raise ValueError(f"TIME_BOUNDS must be a list of two datetime strings, got: {time_bounds}")
 
+            # Persist a fully usable Step-1 config for downstream Step-2/Step-3 consumers:
+            # ensure both TIME_BOUNDS and YEARS/MONTHS are present in job.config.
+            persisted_cfg = dict(config or {})
+            persisted_cfg["TIME_BOUNDS"] = list(dl_config["TIME_BOUNDS"])
+            persisted_cfg["time_bounds"] = list(dl_config["TIME_BOUNDS"])
+            years_norm = self._to_int_list(persisted_cfg.get("YEARS") or persisted_cfg.get("years"))
+            months_norm = self._to_int_list(persisted_cfg.get("MONTHS") or persisted_cfg.get("months"))
+            if not years_norm or not months_norm:
+                t0 = self._parse_time_bound(dl_config["TIME_BOUNDS"][0])
+                t1 = self._parse_time_bound(dl_config["TIME_BOUNDS"][1])
+                if t0 and t1:
+                    years_norm = years_norm or sorted({int(t0.year), int(t1.year)})
+                    months_norm = months_norm or sorted({int(t0.month), int(t1.month)})
+            if years_norm:
+                persisted_cfg["YEARS"] = list(years_norm)
+                persisted_cfg["years"] = list(years_norm)
+            if months_norm:
+                persisted_cfg["MONTHS"] = list(months_norm)
+                persisted_cfg["months"] = list(months_norm)
+            job.config = persisted_cfg
+            self.db_session.commit()
+
             std_logger.info(f"Download config: {dl_config}")
 
             from app.services.hls_download import download_collections
@@ -1755,21 +1777,25 @@ class PipelineOrchestrator:
             # Step 1 stores HLS tiles under: <SENTINEL_DOWNLOADS_DIR>/hls/<YYYY>/*.tif (flat).
             # Step 2 reads directly from that canonical location (no staging into <workdir>/S30/<YYYYDDD>).
             # -----------------------------------------------------------------
-            step1_job_id = config.get("step1_job_id") or config.get("STEP1_JOB_ID")
+            step1_job_id = (
+                config.get("step1_job_id")
+                or config.get("STEP1_JOB_ID")
+                or config.get("step1_pipeline_id")
+                or config.get("STEP1_PIPELINE_ID")
+            )
             sentinel_base = None
             results_by_collection = None
             step1_config: Dict[str, Any] = {}
-            if step1_job_id:
-                try:
-                    step1_job = self.db_session.query(Job).filter(Job.id == int(step1_job_id)).first()
-                    if step1_job:
-                        step1_config = step1_job.config or {}
-                        if step1_job.job_metadata:
-                            sentinel_base = step1_job.job_metadata.get("outdir_base")
-                            results_by_collection = step1_job.job_metadata.get("results_by_collection")
-                except Exception:
-                    sentinel_base = None
-                    results_by_collection = None
+            step1_job = self._resolve_related_job(
+                current_job=job,
+                explicit_job_id=step1_job_id,
+                job_type="sentinel_download",
+            )
+            if step1_job:
+                step1_config = step1_job.config or {}
+                if step1_job.job_metadata:
+                    sentinel_base = step1_job.job_metadata.get("outdir_base")
+                    results_by_collection = step1_job.job_metadata.get("results_by_collection")
 
             # Derive year from Step-1 DB records: use the years that Step-1
             # actually downloaded rather than the pipeline input (which may
@@ -1783,6 +1809,20 @@ class PipelineOrchestrator:
                             f"Overriding year={year} with year={derived_year} from Step-1 job {step1_job_id}"
                         )
                         year = derived_year
+                if not (step1_config.get("TIME_BOUNDS") or step1_config.get("time_bounds")):
+                    ys = self._to_int_list(step1_config.get("YEARS") or step1_config.get("years"))
+                    ms = self._to_int_list(step1_config.get("MONTHS") or step1_config.get("months"))
+                    if ys and ms:
+                        ys = sorted(ys)
+                        ms = sorted(ms)
+                        tb_derived = [
+                            f"{int(ys[0]):04d}-{int(ms[0]):02d}-01 00:00:00",
+                            f"{int(ys[-1]):04d}-{int(ms[-1]):02d}-28 00:00:00",
+                        ]
+                        step1_config["TIME_BOUNDS"] = tb_derived
+                        std_logger.info(
+                            f"[rs_preprocessing] derived Step-1 TIME_BOUNDS from YEARS/MONTHS: {tb_derived}"
+                        )
                 # Also pull collections from Step-1 if not explicitly configured
                 step1_cols = step1_config.get("COLLECTION") or step1_config.get("collection")
                 if step1_cols and not config.get("collection") and not config.get("collections"):
@@ -2076,6 +2116,13 @@ class PipelineOrchestrator:
                         created[idx]["copied_to"] = str(dst)
                 return created
 
+            min_count_valid_files = int(
+                config.get(
+                    "min_count_valid_files",
+                    config_store.get_int("RS_PREPROCESS_MIN_COUNT_VALID_FILES", 2),
+                )
+            )
+
             def _required_outputs_exist_for_reuse(*, steps_req: List[str], indexes_req: List[str]) -> tuple[bool, str]:
                 """
                 Guard skip_if_exists reuse with required on-disk outputs for requested steps.
@@ -2085,7 +2132,7 @@ class PipelineOrchestrator:
                 idxs = [str(x).strip().upper() for x in (indexes_req or []) if str(x).strip()] or ["NDVI"]
                 base_data = Path(str(workdir))
 
-                # merge step must leave at least one merged raster per requested index.
+                # merge step must leave enough merged rasters per requested index.
                 if "merge" in steps_uc:
                     for idx in idxs:
                         if bool(overlap):
@@ -2096,7 +2143,8 @@ class PipelineOrchestrator:
                             legacy_dir = base_data / "mosaic_imageries" / f"{int(frequency)}day"
                         merged_ref = list(ref_dir.glob(f"merged_{idx}_{int(year)}_doy*.tif"))
                         merged_legacy = list(legacy_dir.glob(f"merged_{idx}_{int(year)}_doy*.tif"))
-                        if not merged_ref and not merged_legacy:
+                        merged_total = len(merged_ref) + len([p for p in merged_legacy if p not in set(merged_ref)])
+                        if merged_total < min_count_valid_files:
                             return False, f"missing_merge:{idx}"
 
                 # count_valid step must leave valid_values stack per requested index.
@@ -2235,13 +2283,6 @@ class PipelineOrchestrator:
                     config_store.get_bool("RS_PREPROCESS_REQUIRE_VALID_VALUES_QUALITY", True),
                 )
             )
-            min_count_valid_files = int(
-                config.get(
-                    "min_count_valid_files",
-                    config_store.get_int("RS_PREPROCESS_MIN_COUNT_VALID_FILES", 2),
-                )
-            )
-
             def _raster_has_any_finite(path_str: str) -> bool:
                 try:
                     import numpy as np
