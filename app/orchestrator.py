@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 import subprocess
 import os
 import sys
+import shutil
 from pathlib import Path
 import runpy
 import json
@@ -2016,6 +2017,65 @@ class PipelineOrchestrator:
                     return out
                 return [str(v).strip()]
 
+            def _create_valid_values_cog_from_step2(*, indexes: List[str]) -> Dict[str, Any]:
+                """
+                Step-2 optical completion:
+                valid_values_<INDEX>_<YEAR>.tif -> valid_values_<INDEX>_<YEAR>_COG.tif
+                and copy into ndvi/ or lswi/ paths consumed by Step-3 prep.
+                """
+                created: Dict[str, Any] = {}
+                base_data = Path(str(workdir))
+                day_dir = (
+                    base_data / "mosaic_imageries" / "overlap" / f"{int(frequency) * 2}day"
+                    if bool(overlap)
+                    else base_data / "mosaic_imageries" / f"{int(frequency)}day"
+                )
+                legacy_overlap_dir = base_data / "mosaic_imageries" / f"overlap_{int(frequency) * 2}day"
+
+                for idx in [str(x).strip().upper() for x in (indexes or []) if str(x).strip()]:
+                    src = day_dir / f"valid_values_{idx}_{int(year)}.tif"
+                    if bool(overlap) and (not src.exists()) and legacy_overlap_dir.exists():
+                        src = legacy_overlap_dir / f"valid_values_{idx}_{int(year)}.tif"
+                    if not src.exists():
+                        created[idx] = {"skipped": True, "reason": f"missing_source:{src}"}
+                        continue
+
+                    out_cog = day_dir / f"valid_values_{idx}_{int(year)}_COG.tif"
+                    if out_cog.exists() and out_cog.stat().st_mtime >= src.stat().st_mtime:
+                        created[idx] = {"skipped": True, "out_cog": str(out_cog), "reason": "up_to_date"}
+                    else:
+                        day_dir.mkdir(parents=True, exist_ok=True)
+                        subprocess.run(
+                            [
+                                "gdal_translate",
+                                "-of",
+                                "COG",
+                                "-co",
+                                "COMPRESS=DEFLATE",
+                                "-co",
+                                "BLOCKSIZE=256",
+                                "-co",
+                                "NUM_THREADS=4",
+                                str(src),
+                                str(out_cog),
+                            ],
+                            check=True,
+                        )
+                        created[idx] = {"out_cog": str(out_cog), "source": str(src)}
+
+                    # Keep Step-3 prep default paths satisfied.
+                    if idx == "NDVI":
+                        dst = base_data / "ndvi" / f"valid_values_NDVI_{int(year)}_COG.tif"
+                    elif idx == "LSWI":
+                        dst = base_data / "lswi" / f"valid_values_LSWI_{int(year)}_COG.tif"
+                    else:
+                        dst = None
+                    if dst is not None:
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(out_cog, dst)
+                        created[idx]["copied_to"] = str(dst)
+                return created
+
             if skip_if_exists:
                 normalized_steps = [str(s).strip() for s in (steps or []) if str(s).strip()]
                 normalized_index = _normalize_text_list(index) or ["NDVI"]
@@ -2073,6 +2133,16 @@ class PipelineOrchestrator:
                     std_logger.info(
                         f"RS preprocessing skip_if_exists=true: reusing outputs from job {prev.id} for matching params"
                     )
+                    auto_cog = bool(
+                        config.get(
+                            "auto_create_valid_values_cog",
+                            config_store.get_bool("AUTO_STEP2_CREATE_VALID_VALUES_COG", True),
+                        )
+                    )
+                    if auto_cog:
+                        idxs = [x.upper() for x in (_normalize_text_list(index) or ["NDVI"])]
+                        cog_result = _create_valid_values_cog_from_step2(indexes=idxs)
+                        std_logger.info(f"[rs_preprocessing] step2 create_valid_values_cog: {cog_result}")
                     job.status = JobStatus.COMPLETED
                     job.completed_at = datetime.utcnow()
                     job.job_metadata = self._with_resolution_metadata({
@@ -2097,6 +2167,17 @@ class PipelineOrchestrator:
                     }, config)
                     return
             outputs = pre.run(cfg=rs_cfg)
+            auto_cog = bool(
+                config.get(
+                    "auto_create_valid_values_cog",
+                    config_store.get_bool("AUTO_STEP2_CREATE_VALID_VALUES_COG", True),
+                )
+            )
+            step2_cog_outputs: Dict[str, Any] = {}
+            if auto_cog:
+                idxs = [x.upper() for x in (_normalize_text_list(index) or ["NDVI"])]
+                step2_cog_outputs = _create_valid_values_cog_from_step2(indexes=idxs)
+                std_logger.info(f"[rs_preprocessing] step2 create_valid_values_cog: {step2_cog_outputs}")
             std_logger.info(f"RS preprocessing outputs: {outputs}")
 
             job.status = JobStatus.COMPLETED
@@ -2106,6 +2187,7 @@ class PipelineOrchestrator:
                 "year": year,
                 "sensor": sensor,
                 "outputs": outputs,
+                "outputs_step2_cog": step2_cog_outputs,
                 "skip_cache_key": {
                     "workdir": str(workdir),
                     "year": int(year),

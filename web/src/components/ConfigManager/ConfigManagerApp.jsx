@@ -8,6 +8,14 @@ import VariablesPanel from './VariablesPanel';
 import { API_BASE_URL, filterHiddenVars, groupedVariables, parseCsvInts, slugifyAoiNames, formatMonths, formatLogEntry, DEFAULT_DISPLAY_TIMEZONE, normalizeDisplayTimezone } from './utils';
 
 const SAFE_WORKER_DEFAULT = 1;
+const parseBoolConfig = (value, defaultValue = false) => {
+  if (value === undefined || value === null || String(value).trim() === '') return !!defaultValue;
+  if (typeof value === 'boolean') return value;
+  const v = String(value).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(v)) return true;
+  if (['0', 'false', 'no', 'off'].includes(v)) return false;
+  return !!defaultValue;
+};
 
 const ConfigManagerApp = () => {
   const [variables, setVariables] = useState({});
@@ -730,6 +738,14 @@ const ConfigManagerApp = () => {
       const inferMaxWorkers = Number(pipelineRequest.infer_max_workers || 0);
       const inferSliceCpuThreads = Number(pipelineRequest.infer_slice_cpu_threads || 0);
       const inferModelNJobs = Number(pipelineRequest.infer_model_n_jobs || 0);
+      const forceOpticalPrep = parseBoolConfig(
+        editing.FORCE_OPTICAL_PREP ?? variables.FORCE_OPTICAL_PREP,
+        false
+      );
+      const includeLswiCog = parseBoolConfig(
+        editing.INCLUDE_VALID_VALUES_LSWI_COG ?? variables.INCLUDE_VALID_VALUES_LSWI_COG,
+        true
+      );
 
       const inference_steps = [
         { name: 'reproject_s1', type: 'reproject_s1', config: { aoi: aoi } },
@@ -753,6 +769,8 @@ const ConfigManagerApp = () => {
             type: 'rice_inference',
             config: {
               steps: inference_steps,
+              force_optical_prep: forceOpticalPrep,
+              include_valid_values_lswi_cog: includeLswiCog,
               env: {},
               ...(selectedStep2JobId && {
                 step2_job_id: String(selectedStep2JobId).startsWith('pipeline_') ? selectedStep2JobId.replace('pipeline_', '') : selectedStep2JobId,
