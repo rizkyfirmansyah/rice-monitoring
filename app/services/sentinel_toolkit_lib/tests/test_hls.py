@@ -1,68 +1,59 @@
 import logging
 import os
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
 from pathlib import Path
-from typing import List
 
 import click
-import earthaccess
-import yaml
-from fsspec.implementations.http import HTTPFileSystem
-from shapely.geometry import box
 
-# sys.path.append("../../sentinel_toolkit")
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
 
-from app.services.sentinel_toolkit_lib.common import fetch_file
-from app.services.sentinel_toolkit_lib.hls_fetcher import get_data_collection
+from app.services.hls_download import download_hls
 
 logging.basicConfig(level=logging.INFO)
 
 
 @click.command()
-@click.option("--config", help="Config file for running processing", required=True)
-def job(config: str):
-    """_summary_
-
-    Args:
-        config (str): _description_
-        option (str): _description_
+@click.option("--collection", default="HLSS30", show_default=True, help="HLSS30 | HLSL30 | ECO_L2T_STARS")
+@click.option("--start", required=True, help="Start date YYYY-MM-DD")
+@click.option("--end", required=True, help="End date YYYY-MM-DD")
+@click.option("--minx", type=float, required=True, help="Bounding box minx (lon)")
+@click.option("--miny", type=float, required=True, help="Bounding box miny (lat)")
+@click.option("--maxx", type=float, required=True, help="Bounding box maxx (lon)")
+@click.option("--maxy", type=float, required=True, help="Bounding box maxy (lat)")
+@click.option("--outdir", default="data/sentinel_downloads/hlss30", show_default=True, help="Download output dir")
+@click.option(
+    "--version",
+    default="2.0",
+    show_default=True,
+    help="HLS collection version passed via HLS_COLLECTION_VERSION env (earthaccess version filter).",
+)
+def job(collection: str, start: str, end: str, minx: float, miny: float, maxx: float, maxy: float, outdir: str, version: str):
     """
-    with open(config, "r") as inp:
-        jobConfig = yaml.safe_load(inp)
+    Manual smoke test for HLS downloads using app.services.hls_download.download_hls.
+    """
+    os.environ["HLS_COLLECTION_VERSION"] = str(version)
+    bounds = [[float(minx), float(miny)], [float(maxx), float(maxy)]
+]
+    result = download_hls(
+        bounds=bounds,
+        time_bounds=[start, end],
+        collection=str(collection).upper(),
+        outdir=str(outdir),
+        logger=logging.getLogger("test_hls"),
+        existing_filenames=None,
+    )
 
-    os.chdir(jobConfig.get("WORKDIR"))
-    bounds = jobConfig.get("BOUNDS")
-
-    (xmin, ymin), (xmax, ymax) = bounds
-    inputBounds = box(xmin, ymin, xmax, ymax)
-
-    startDate = datetime.strptime(jobConfig["TIME_BOUNDS"][0], "%Y-%m-%d %H:%M:%S")
-    endDate = datetime.strptime(jobConfig["TIME_BOUNDS"][1], "%Y-%m-%d %H:%M:%S")
-    logging.info(f"startDate: {startDate} endDate: {endDate}")
-
-    outdir = jobConfig.get("OUTDIR", os.getcwd())
-    filter = jobConfig.get("filter")
-
-    earthaccess.login()
-
-    if filter is not None:
-        rc, response = get_data_collection(
-            jobConfig.get("COLLECTION"), startDate, endDate, inputBounds, filter=filter
-        )
-    else:
-        rc, response = get_data_collection(
-            jobConfig.get("COLLECTION"), startDate, endDate, inputBounds
-        )
-
-    logging.info(f"Downloading {len(rc)} files")
-    try:
-        earthaccess.download(response, outdir)
-    except Exception as e:
-        logging.error("Error downloading data", exc_info=e)
+    logging.info(
+        "HLS smoke result: collection=%s range=%s granules_found=%s files_downloaded=%s outdir=%s",
+        result.collection,
+        result.time_bounds,
+        result.granules_found,
+        result.files_downloaded,
+        result.outdir,
+    )
+    for p in (result.downloaded_files or [])[:10]:
+        logging.info("  downloaded: %s", p)
 
 
 if __name__ == "__main__":
