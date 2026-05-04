@@ -1,6 +1,7 @@
 """Pipeline orchestration service"""
 from typing import Dict, List, Optional, Any
 from datetime import datetime
+from calendar import monthrange
 from sqlalchemy.orm import Session
 import subprocess
 import os
@@ -338,6 +339,71 @@ class PipelineOrchestrator:
                     return src
         except Exception:
             pass
+        try:
+            if current_job.pipeline_id is not None:
+                return (
+                    self.db_session.query(Job)
+                    .filter(
+                        Job.pipeline_id == int(current_job.pipeline_id),
+                        Job.job_type == jt,
+                    )
+                    .order_by(Job.completed_at.desc(), Job.id.desc())
+                    .first()
+                )
+        except Exception:
+            pass
+        return None
+
+    def _resolve_prior_pipeline_job(self, *, current_job: Job, job_type: str) -> Optional[Job]:
+        """
+        Latest job of `job_type` in the same pipeline that was created *before* `current_job`
+        (lower Job.id). Use this so Step 2 binds to the Step 1 run that precedes it in the same
+        pipeline, instead of "most recently completed" sentinel_download which can be a stray rerun.
+        """
+        jt = str(job_type)
+        try:
+            if current_job.pipeline_id is None:
+                return None
+            return (
+                self.db_session.query(Job)
+                .filter(
+                    Job.pipeline_id == int(current_job.pipeline_id),
+                    Job.job_type == jt,
+                    Job.id < int(current_job.id),
+                )
+                .order_by(Job.id.desc())
+                .first()
+            )
+        except Exception:
+            return None
+
+    def _resolve_sentinel_download_for_rs_preprocessing(self, *, current_job: Job, explicit_job_id: Any) -> Optional[Job]:
+        """
+        Resolve Step 1 for RS preprocessing: explicit job/pipeline id first, then the sentinel_download
+        job that precedes this job in the same pipeline (by Job.id), then legacy latest-in-pipeline.
+        """
+        jt = "sentinel_download"
+        try:
+            if explicit_job_id is not None:
+                iid = int(explicit_job_id)
+                src = self.db_session.query(Job).filter(Job.id == iid, Job.job_type == jt).first()
+                if src:
+                    return src
+                src = (
+                    self.db_session.query(Job)
+                    .filter(Job.pipeline_id == iid, Job.job_type == jt)
+                    .order_by(Job.completed_at.desc(), Job.id.desc())
+                    .first()
+                )
+                if src:
+                    return src
+        except Exception:
+            pass
+
+        prior = self._resolve_prior_pipeline_job(current_job=current_job, job_type=jt)
+        if prior:
+            return prior
+
         try:
             if current_job.pipeline_id is not None:
                 return (
@@ -749,7 +815,8 @@ class PipelineOrchestrator:
                 years = sorted(years)
                 months = sorted(months)
                 start_date = datetime(int(years[0]), int(months[0]), 1)
-                end_date = datetime(int(years[-1]), int(months[-1]), 28)
+                last_d = monthrange(int(years[-1]), int(months[-1]))[1]
+                end_date = datetime(int(years[-1]), int(months[-1]), last_d)
                 dl_config["TIME_BOUNDS"] = [
                     start_date.strftime("%Y-%m-%d %H:%M:%S"),
                     end_date.strftime("%Y-%m-%d %H:%M:%S"),
@@ -772,7 +839,11 @@ class PipelineOrchestrator:
                 t1 = self._parse_time_bound(dl_config["TIME_BOUNDS"][1])
                 if t0 and t1:
                     years_norm = years_norm or sorted({int(t0.year), int(t1.year)})
-                    months_norm = months_norm or sorted({int(t0.month), int(t1.month)})
+                    if not months_norm:
+                        if int(t0.year) == int(t1.year):
+                            months_norm = list(range(int(t0.month), int(t1.month) + 1))
+                        else:
+                            months_norm = sorted({int(t0.month), int(t1.month)})
             if years_norm:
                 persisted_cfg["YEARS"] = list(years_norm)
                 persisted_cfg["years"] = list(years_norm)
@@ -1786,27 +1857,38 @@ class PipelineOrchestrator:
             sentinel_base = None
             results_by_collection = None
             step1_config: Dict[str, Any] = {}
-            step1_job = self._resolve_related_job(
+            step1_job = self._resolve_sentinel_download_for_rs_preprocessing(
                 current_job=job,
                 explicit_job_id=step1_job_id,
-                job_type="sentinel_download",
             )
             if step1_job:
                 step1_config = step1_job.config or {}
                 if step1_job.job_metadata:
                     sentinel_base = step1_job.job_metadata.get("outdir_base")
                     results_by_collection = step1_job.job_metadata.get("results_by_collection")
+                std_logger.info(
+                    f"[rs_preprocessing] Step-1 context: sentinel_download job_id={step1_job.id} "
+                    f"pipeline_id={step1_job.pipeline_id} explicit_ref={step1_job_id!r}"
+                )
+                tb_dbg = step1_config.get("TIME_BOUNDS") or step1_config.get("time_bounds")
+                if tb_dbg:
+                    std_logger.info(f"[rs_preprocessing] Step-1 persisted TIME_BOUNDS: {tb_dbg}")
 
             # Derive year from Step-1 DB records: use the years that Step-1
             # actually downloaded rather than the pipeline input (which may
             # default to the current year if omitted).
             if step1_config:
                 step1_years = step1_config.get("YEARS") or step1_config.get("years")
-                if isinstance(step1_years, (list, tuple)) and step1_years:
-                    derived_year = int(step1_years[0])
+                ys_int = self._to_int_list(step1_years if isinstance(step1_years, (list, tuple)) else [])
+                if ys_int:
+                    # Match folder pinning: max calendar year in the download window (not [0], which
+                    # breaks multi-year lists and diverges from Step 1 logs).
+                    derived_year = max(ys_int)
                     if int(year) != derived_year:
                         std_logger.info(
-                            f"Overriding year={year} with year={derived_year} from Step-1 job {step1_job_id}"
+                            f"Overriding year={year} with year={derived_year} from Step-1 job "
+                            f"{step1_job.id if step1_job else step1_job_id} "
+                            f"(resolved_step1_years={sorted(set(ys_int))})"
                         )
                         year = derived_year
                 if not (step1_config.get("TIME_BOUNDS") or step1_config.get("time_bounds")):
@@ -1815,13 +1897,15 @@ class PipelineOrchestrator:
                     if ys and ms:
                         ys = sorted(ys)
                         ms = sorted(ms)
+                        last_d = monthrange(int(ys[-1]), int(ms[-1]))[1]
                         tb_derived = [
                             f"{int(ys[0]):04d}-{int(ms[0]):02d}-01 00:00:00",
-                            f"{int(ys[-1]):04d}-{int(ms[-1]):02d}-28 00:00:00",
+                            f"{int(ys[-1]):04d}-{int(ms[-1]):02d}-{last_d:02d} 23:59:59",
                         ]
                         step1_config["TIME_BOUNDS"] = tb_derived
                         std_logger.info(
-                            f"[rs_preprocessing] derived Step-1 TIME_BOUNDS from YEARS/MONTHS: {tb_derived}"
+                            f"[rs_preprocessing] derived Step-1 TIME_BOUNDS from YEARS/MONTHS "
+                            f"(only when missing in Step-1 job.config): {tb_derived}"
                         )
                 # Also pull collections from Step-1 if not explicitly configured
                 step1_cols = step1_config.get("COLLECTION") or step1_config.get("collection")
