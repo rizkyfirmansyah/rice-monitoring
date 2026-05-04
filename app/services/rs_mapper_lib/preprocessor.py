@@ -100,6 +100,8 @@ class RSPreprocessor:
                     overlap=bool(cfg.overlap),
                     outdir=str(cfg.outdir),
                     index=str(index_list[0]),
+                    aoi_names=cfg.aoi_names,
+                    district_field=str(cfg.district_field or "district"),
                 )
                 result["outputs"]["merge"] = self.merger.merge_year(cfg=mcfg2)
             else:
@@ -112,6 +114,8 @@ class RSPreprocessor:
                         overlap=bool(cfg.overlap),
                         outdir=str(cfg.outdir),
                         index=str(idx),
+                        aoi_names=cfg.aoi_names,
+                        district_field=str(cfg.district_field or "district"),
                     )
                     out_merge[str(idx)] = self.merger.merge_year(cfg=mcfg2)
                 result["outputs"]["merge"] = out_merge
@@ -126,6 +130,8 @@ class RSPreprocessor:
                         overlap=bool(cfg.overlap),
                         index=str(index_list[0]),
                         mosaic_outdir=str(cfg.outdir),
+                        aoi_names=cfg.aoi_names,
+                        district_field=str(cfg.district_field or "district"),
                     )
                     result["outputs"]["count_valid"] = self.counter.run(cfg=ccfg)
                 else:
@@ -138,6 +144,8 @@ class RSPreprocessor:
                             overlap=bool(cfg.overlap),
                             index=str(idx),
                             mosaic_outdir=str(cfg.outdir),
+                            aoi_names=cfg.aoi_names,
+                            district_field=str(cfg.district_field or "district"),
                         )
                         out_cv[str(idx)] = self.counter.run(cfg=ccfg)
                     result["outputs"]["count_valid"] = out_cv

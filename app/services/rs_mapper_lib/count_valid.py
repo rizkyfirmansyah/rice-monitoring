@@ -24,6 +24,8 @@ class CountValidConfig:
     # Must match MergeConfig.outdir (where merge_year writes merged_*_doy*.tif).
     mosaic_outdir: str = "mosaic_imageries"
     min_merged_rasters: int = 1
+    aoi_names: Optional[List[str]] = None
+    district_field: str = "district"
 
 
 class CountValidService:
@@ -63,6 +65,7 @@ class CountValidService:
         merged_paths: List[Path],
     ) -> Dict[str, Any]:
         import rasterio
+        from rasterio.warp import Resampling, reproject
         from rasterio.features import rasterize
         import geopandas as gpd
 
@@ -99,6 +102,16 @@ class CountValidService:
             if gdf.crs is None:
                 gdf = gdf.set_crs("EPSG:4326")
             gdf = gdf.to_crs(ref_crs)
+            if cfg.aoi_names and str(cfg.district_field) in gdf.columns:
+                wanted = {str(x).strip().lower() for x in (cfg.aoi_names or []) if str(x).strip()}
+                if wanted:
+                    gdf = gdf[
+                        gdf[str(cfg.district_field)]
+                        .astype(str)
+                        .str.strip()
+                        .str.lower()
+                        .isin(wanted)
+                    ]
             shapes = [(geom, 1) for geom in gdf.geometry if geom is not None and not geom.is_empty]
             mask = rasterize(shapes=shapes, out_shape=(height, width), transform=transform, fill=0, dtype="uint8")
         else:
@@ -109,6 +122,32 @@ class CountValidService:
         for p in file_list:
             with rasterio.open(p) as src:
                 arr = src.read(1)
+                # Some merged rasters can differ by 1-2 pixels (or transform/crs) across DOY.
+                # Align every raster to the first reference grid to avoid boolean-index shape crashes.
+                if (
+                    arr.shape != (height, width)
+                    or src.crs != ref_crs
+                    or src.transform != transform
+                ):
+                    if self.logger:
+                        self.logger.warning(
+                            "[rs_mapper_lib] count_valid: aligning raster to reference grid: "
+                            f"path={p} src_shape={arr.shape} ref_shape={(height, width)} "
+                            f"src_crs={src.crs} ref_crs={ref_crs}"
+                        )
+                    aligned = np.full((height, width), float(nodata), dtype="float32")
+                    reproject(
+                        source=arr,
+                        destination=aligned,
+                        src_transform=src.transform,
+                        src_crs=src.crs,
+                        dst_transform=transform,
+                        dst_crs=ref_crs,
+                        resampling=Resampling.nearest,
+                        src_nodata=src.nodata,
+                        dst_nodata=float(nodata),
+                    )
+                    arr = aligned
                 valid = np.isfinite(arr)
                 if src.nodata is not None:
                     valid = valid & (arr != src.nodata)
@@ -136,6 +175,24 @@ class CountValidService:
                 for i, p in enumerate(file_list, start=1):
                     with rasterio.open(p) as src:
                         arr = src.read(1)
+                        if (
+                            arr.shape != (height, width)
+                            or src.crs != ref_crs
+                            or src.transform != transform
+                        ):
+                            aligned = np.full((height, width), float(nodata), dtype="float32")
+                            reproject(
+                                source=arr,
+                                destination=aligned,
+                                src_transform=src.transform,
+                                src_crs=src.crs,
+                                dst_transform=transform,
+                                dst_crs=ref_crs,
+                                resampling=Resampling.nearest,
+                                src_nodata=src.nodata,
+                                dst_nodata=float(nodata),
+                            )
+                            arr = aligned
                         arr = arr.astype(out_profile2["dtype"], copy=False)
                         arr = arr.copy()
                         arr[mask == 0] = float(nodata)

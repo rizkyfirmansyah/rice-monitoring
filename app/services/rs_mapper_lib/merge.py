@@ -151,6 +151,8 @@ class MergeConfig:
     outdir: str = "mosaic_imageries"
     index: str = "NDVI"
     enable_gpu: bool = False  # reserved; CPU-only merge is the default in this refactor
+    aoi_names: Optional[List[str]] = None
+    district_field: str = "district"
 
 
 class MergeService:
@@ -176,6 +178,8 @@ class MergeService:
                 outdir=str(cfg.outdir),
                 index=str(cfg.index),
                 doy=int(doy),
+                aoi_names=list(cfg.aoi_names or []),
+                district_field=str(cfg.district_field or "district"),
             )
             return str(out) if out is not None else None
         except Exception as e:
@@ -298,6 +302,8 @@ class MergeService:
         outdir: str,
         index: str,
         doy: int,
+        aoi_names: List[str],
+        district_field: str,
     ) -> Optional["Path"]:
         # Port of the hardened CPU merge from the previous rs-mapper/merger.py
         import os
@@ -384,6 +390,16 @@ class MergeService:
                 if gdf.crs is None:
                     gdf = gdf.set_crs("EPSG:4326")
                 gdf = gdf.to_crs(ref_crs)
+                if aoi_names and str(district_field) in gdf.columns:
+                    wanted = {str(x).strip().lower() for x in aoi_names if str(x).strip()}
+                    if wanted:
+                        gdf = gdf[
+                            gdf[str(district_field)]
+                            .astype(str)
+                            .str.strip()
+                            .str.lower()
+                            .isin(wanted)
+                        ]
                 shapes = [(geom, 1) for geom in gdf.geometry if geom is not None and not geom.is_empty]
                 mask = rasterize(shapes=shapes, out_shape=(height, width), transform=ref_transform, fill=0, dtype="uint8")
             else:
