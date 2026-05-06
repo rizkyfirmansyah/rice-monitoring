@@ -168,36 +168,42 @@ class CountValidService:
             dst.write(frac, 1)
 
         out_values_path = out_dir / f"valid_values_{cfg.index}_{cfg.year}.tif"
-        if not out_values_path.exists():
-            out_profile2 = profile.copy()
-            out_profile2.update(count=len(file_list), nodata=float(nodata))
-            out_profile2 = sanitize_rasterio_profile_for_write(out_profile2, context=f"count_valid values {cfg.index} {cfg.year}")
-            with rasterio.open(out_values_path, "w", **out_profile2) as dst:
-                for i, p in enumerate(file_list, start=1):
-                    with rasterio.open(p) as src:
-                        arr = src.read(1)
-                        if (
-                            arr.shape != (height, width)
-                            or src.crs != ref_crs
-                            or src.transform != transform
-                        ):
-                            aligned = np.full((height, width), float(nodata), dtype="float32")
-                            reproject(
-                                source=arr,
-                                destination=aligned,
-                                src_transform=src.transform,
-                                src_crs=src.crs,
-                                dst_transform=transform,
-                                dst_crs=ref_crs,
-                                resampling=Resampling.nearest,
-                                src_nodata=src.nodata,
-                                dst_nodata=float(nodata),
-                            )
-                            arr = aligned
-                        arr = arr.astype(out_profile2["dtype"], copy=False)
-                        arr = arr.copy()
-                        arr[mask == 0] = float(nodata)
-                        dst.write(arr, i)
+        out_profile2 = profile.copy()
+        out_profile2.update(count=len(file_list), nodata=float(nodata))
+        out_profile2 = sanitize_rasterio_profile_for_write(out_profile2, context=f"count_valid values {cfg.index} {cfg.year}")
+        out_values_tmp = Path(str(out_values_path) + ".part")
+        if out_values_tmp.exists():
+            try:
+                out_values_tmp.unlink()
+            except Exception:
+                pass
+        with rasterio.open(out_values_tmp, "w", **out_profile2) as dst:
+            for i, p in enumerate(file_list, start=1):
+                with rasterio.open(p) as src:
+                    arr = src.read(1)
+                    if (
+                        arr.shape != (height, width)
+                        or src.crs != ref_crs
+                        or src.transform != transform
+                    ):
+                        aligned = np.full((height, width), float(nodata), dtype="float32")
+                        reproject(
+                            source=arr,
+                            destination=aligned,
+                            src_transform=src.transform,
+                            src_crs=src.crs,
+                            dst_transform=transform,
+                            dst_crs=ref_crs,
+                            resampling=Resampling.nearest,
+                            src_nodata=src.nodata,
+                            dst_nodata=float(nodata),
+                        )
+                        arr = aligned
+                    arr = arr.astype(out_profile2["dtype"], copy=False)
+                    arr = arr.copy()
+                    arr[mask == 0] = float(nodata)
+                    dst.write(arr, i)
+        os.replace(out_values_tmp, out_values_path)
 
         return {
             "workdir": workdir,
