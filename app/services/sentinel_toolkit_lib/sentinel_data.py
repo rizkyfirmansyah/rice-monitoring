@@ -19,6 +19,7 @@ from osgeo import gdal, osr
 from pyproj import Proj, transform
 from shapely.geometry import Polygon, box
 from siphon.catalog import TDSCatalog
+import logging
 
 from .build_catalog import get_data_collection
 from .common import get_date_time, get_file_server, get_landsat_prefix
@@ -27,6 +28,8 @@ from .config.config import config
 warnings.filterwarnings("ignore", category=FutureWarning)
 
 os.environ["CPL_ZIP_ENCODING"] = "UTF-8"
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 global has_geostack, Band_Name_Maps, Band_Resolution, GPT_EXE
 global BAND_INDICES
@@ -44,7 +47,7 @@ try:
     import geostack
     has_geostack = True
 except ImportError:
-    print("geostack is not installed")
+    logger.info("geostack is not installed")
 
 if has_geostack:
     from geostack.core import ProjectionParameters
@@ -377,7 +380,7 @@ def process_collection(collection="s2", data_band=None, band_index=None):
         timestamps = get_date_time(dataset, collection=collection)
         sort_idx = np.argsort(timestamps)
         for idx, i in enumerate(sort_idx, 0):
-            print(
+            logger.info(
                 f"Working on {idx}/{len(sort_idx)} time {timestamps[i].strftime('%Y-%m-%dT%H:%M:%S')}"
             )
             if ON_NCI:
@@ -615,4 +618,4 @@ if __name__ == "__main__":
         with mp.Pool(processes=nproc) as pool:
             pool.map(data_processor, chunked_dataset)
     end = time()
-    print(f"Time taken to process = {end - start}")
+    logger.info(f"Time taken to process = {end - start}")

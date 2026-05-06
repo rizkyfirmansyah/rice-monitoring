@@ -309,7 +309,7 @@ class MasterPipelineRequest(BaseModel):
     months: Optional[List[int]] = None
     collection: Any = Field(default_factory=lambda: ["s1", "s2", "HLSS30", "HLSL30", "ECO_L2T_STARS"])
     search_method: str = "intersect"
-    overlap: float = 10.0
+    overlap: float = 25.0
     sentinel_option: str = "fetch"  # fetch | metadata
     sentinel_workdir: Optional[str] = None
 
@@ -367,7 +367,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     # Refresh runtime config from Postgres (so UI changes apply immediately).
     # `.env` is treated as static baseline and is not reloaded at runtime.
     _load_config_vars_from_db_into_environ()
-
+    
     default_bounds = [[114.431628, -8.061622], [115.712436, -8.849259]]
     # Bounds selection priority:
     # 1) explicit req.bounds
