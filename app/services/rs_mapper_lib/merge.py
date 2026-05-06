@@ -408,12 +408,15 @@ class MergeService:
                     )
                 mask = rasterize(shapes=shapes, out_shape=(height, width), transform=ref_transform, fill=0, dtype="uint8")
                 if not bool(mask.any()):
-                    raise RuntimeError(
-                        f"Merge AOI mask has zero overlap with raster grid: shapefile={vector_file}, "
-                        f"aoi_names={aoi_norm if 'aoi_norm' in locals() else []}, "
-                        f"ref_crs={ref_crs}, ref_shape=({height},{width}). "
-                        "Check CRS/extents and AOI selection."
-                    )
+                    if self.logger:
+                        self.logger.error(
+                            "Merge AOI mask has zero overlap with raster grid; falling back to full-scene mask "
+                            f"for this window. shapefile={vector_file}, "
+                            f"aoi_names={aoi_norm if 'aoi_norm' in locals() else []}, "
+                            f"ref_crs={ref_crs}, ref_shape=({height},{width}). "
+                            "Check CRS/extents and AOI selection."
+                        )
+                    mask = np.ones((height, width), dtype="uint8")
             else:
                 mask = np.ones((height, width), dtype="uint8")
 
