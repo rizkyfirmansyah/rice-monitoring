@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Any, Dict, List, Optional
 
 from .utils import normalize_aoi_names, normalize_workdir, sanitize_rasterio_profile_for_write
@@ -77,16 +78,18 @@ def list_merged_index_rasters(
         outdir=outdir,
     )
     idx = str(index).strip()
-    files_ref = list(in_dir_ref.glob(f"merged_{idx}_{int(year)}_doy*.tif"))
-    files_legacy = list(in_dir_legacy.glob(f"merged_{idx}_{int(year)}_doy*.tif"))
+    # Keep only canonical median window files: merged_<INDEX>_<YEAR>_doyNNN.tif
+    files_ref = list(in_dir_ref.glob(f"merged_{idx}_{int(year)}_doy[0-9][0-9][0-9].tif"))
+    files_legacy = list(in_dir_legacy.glob(f"merged_{idx}_{int(year)}_doy[0-9][0-9][0-9].tif"))
     # Prefer reference layout order; append legacy-only files for backward compatibility.
     files = [*files_ref, *[p for p in files_legacy if p not in set(files_ref)]]
 
     def _doy_key(p: Path) -> int:
         stem = p.stem
-        if "doy" not in stem:
+        m = re.search(r"doy(\d{3})$", stem)
+        if not m:
             return 0
-        return int(stem.split("doy", 1)[1])
+        return int(m.group(1))
 
     return sorted(files, key=_doy_key)
 

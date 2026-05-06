@@ -9,6 +9,7 @@ LSWI stack regrid for inference (equivalent to main_lswi.py --inference).
 from __future__ import annotations
 
 import logging
+import re
 import warnings
 from datetime import date, timedelta
 from calendar import month_abbr
@@ -294,7 +295,7 @@ def write_window_composites_from_merged(
     idx_l = str(index_name).lower()
     base = Path(config_store.get_str("VALID_VALUES_DATA_DIR", str(paths.base / "mosaic_imageries")))
     merged_dir = base / f"{int(frequency_days)}day" / f"{int(year)}"
-    med_files = sorted(list(merged_dir.glob(f"merged_{idx_u}_{int(year)}_doy*.tif")))
+    med_files = sorted(list(merged_dir.glob(f"merged_{idx_u}_{int(year)}_doy[0-9][0-9][0-9].tif")))
     if not med_files:
         log.warning(f"[rice_mapper_lib] prep_{idx_l}: no merged window rasters found under {merged_dir}")
         return {"ok": False, "reason": f"missing_merged:{merged_dir}"}
@@ -317,7 +318,10 @@ def write_window_composites_from_merged(
     written: List[str] = []
     for med_path in med_files:
         stem = med_path.stem
-        doy = int(stem.split("doy", 1)[1])
+        m = re.search(r"doy(\d{3})$", stem)
+        if not m:
+            continue
+        doy = int(m.group(1))
         dt = date(int(year), 1, 1) + timedelta(days=int(doy))
         monyy = f"{month_abbr[int(dt.month)]}{str(dt.year)[2:]}"
 
