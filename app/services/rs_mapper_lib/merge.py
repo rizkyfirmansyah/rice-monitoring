@@ -540,6 +540,15 @@ class MergeService:
                 os.replace(tmpfile_max, outfile_max)
                 os.replace(tmpfile_amp, outfile_amp)
                 return outfile
+            except Exception:
+                # Keep output directory clean on failed/interrupted writes.
+                for t in (tmpfile, tmpfile_min, tmpfile_max, tmpfile_amp):
+                    try:
+                        if t.exists():
+                            t.unlink()
+                    except Exception:
+                        pass
+                raise
             finally:
                 for ds in datasets:
                     try:
