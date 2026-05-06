@@ -185,6 +185,16 @@ class PipelineOrchestrator:
                     else:
                         out[cfg_key] = val
 
+        if str(step_type) == "rs_preprocessing" and self._is_missing(out.get("frequency")):
+            for k in ("VALID_VALUES_FREQUENCY", "FREQUENCY"):
+                val = (env_map or {}).get(k)
+                if val is not None and str(val).strip() != "":
+                    try:
+                        out["frequency"] = int(str(val))
+                        break
+                    except Exception:
+                        pass
+
         # YEARS / years fallback from DATA_YEAR (single-item list)
         if str(step_type) == "sentinel_download":
             year_val = env_map.get("DATA_YEAR")
@@ -2105,25 +2115,6 @@ class PipelineOrchestrator:
 
             from app.services.rs_mapper_lib import RSPreprocessor, RSPreprocessConfig
 
-            pre = RSPreprocessor(logger=std_logger)
-            rs_cfg = RSPreprocessConfig(
-                workdir=str(workdir),
-                hls_input_dirs=hls_input_dirs,
-                year=int(year),
-                sensor=str(sensor),
-                frequency=int(frequency),
-                overlap=bool(overlap),
-                index=index,
-                outdir=str(config.get("outdir", "mosaic_imageries")),
-                steps=list(steps) if isinstance(steps, list) else None,
-                s1_input_dirs=s1_input_dirs,
-                aoi_names=config.get("aoi") or config.get("AOI"),
-                template_tif=config.get("template_tif"),
-                district_shp=config.get("district_shp"),
-                district_field=str(config.get("district_field") or "district"),
-            )
-            skip_if_exists = bool(config.get("skip_if_exists", True))
-
             def _normalize_text_list(v: Any) -> List[str]:
                 if v is None:
                     return []
@@ -2140,6 +2131,29 @@ class PipelineOrchestrator:
                         out.extend(_normalize_text_list(item))
                     return out
                 return [str(v).strip()]
+
+            _aoi_norm = _normalize_text_list(config.get("aoi") or config.get("AOI"))
+            _aoi_for_rs = _aoi_norm if _aoi_norm else None
+
+            pre = RSPreprocessor(logger=std_logger)
+            rs_cfg = RSPreprocessConfig(
+                workdir=str(workdir),
+                hls_input_dirs=hls_input_dirs,
+                year=int(year),
+                sensor=str(sensor),
+                frequency=int(frequency),
+                overlap=bool(overlap),
+                index=index,
+                outdir=str(config.get("outdir", "mosaic_imageries")),
+                steps=list(steps) if isinstance(steps, list) else None,
+                s1_input_dirs=s1_input_dirs,
+                aoi_names=_aoi_for_rs,
+                template_tif=config.get("template_tif"),
+                district_shp=config.get("district_shp"),
+                district_field=str(config.get("district_field") or "district"),
+                clip_mosaic_to_aoi=bool(config.get("clip_mosaic_to_aoi", True)),
+            )
+            skip_if_exists = bool(config.get("skip_if_exists", True))
 
             def _create_valid_values_cog_from_step2(*, indexes: List[str]) -> Dict[str, Any]:
                 """

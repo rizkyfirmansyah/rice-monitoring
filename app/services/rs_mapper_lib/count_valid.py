@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from .utils import is_truthy, normalize_workdir
+from .utils import is_truthy, normalize_aoi_names, normalize_workdir
 from .utils import sanitize_rasterio_profile_for_write
 from .merge import require_merged_index_rasters, valid_values_output_dir
 from app.services import config_store
@@ -48,6 +48,7 @@ class CountValidService:
             outdir=str(cfg.mosaic_outdir),
             min_count=int(cfg.min_merged_rasters),
         )
+
         enable_gpu = config_store.get_bool("ENABLE_GPU", False)
         if enable_gpu:
             try:
@@ -102,14 +103,14 @@ class CountValidService:
             if gdf.crs is None:
                 gdf = gdf.set_crs("EPSG:4326")
             gdf = gdf.to_crs(ref_crs)
-            if cfg.aoi_names and str(cfg.district_field) in gdf.columns:
-                wanted = {str(x).strip().lower() for x in (cfg.aoi_names or []) if str(x).strip()}
+            aoi_norm = normalize_aoi_names(cfg.aoi_names) or []
+            if aoi_norm and str(cfg.district_field) in gdf.columns:
+                wanted = {" ".join(str(x).strip().lower().split()) for x in aoi_norm if str(x).strip()}
                 if wanted:
                     gdf = gdf[
                         gdf[str(cfg.district_field)]
                         .astype(str)
-                        .str.strip()
-                        .str.lower()
+                        .map(lambda v: " ".join(str(v).strip().lower().split()))
                         .isin(wanted)
                     ]
             shapes = [(geom, 1) for geom in gdf.geometry if geom is not None and not geom.is_empty]

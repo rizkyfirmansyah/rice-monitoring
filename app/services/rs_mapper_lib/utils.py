@@ -3,12 +3,94 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Any, Iterable, List, Optional, Sequence, Tuple
 
 from app.services import config_store
 
 def is_truthy(v: Optional[str]) -> bool:
     return str(v or "").strip().upper() in ("1", "YES", "TRUE", "ON")
+
+
+def normalize_aoi_names(raw: Optional[Any]) -> Optional[List[str]]:
+    """
+    Coerce AOI config (string, comma-separated string, or sequence) to district names.
+
+    Important: iterating a bare string would split into characters — callers must use this
+    before filtering GeoDataFrames by AOI.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return None
+        if "," in s:
+            return [p.strip() for p in s.split(",") if p.strip()]
+        return [s]
+    if isinstance(raw, (list, tuple, set)):
+        out: List[str] = []
+        for item in raw:
+            if item is None:
+                continue
+            part = str(item).strip()
+            if not part:
+                continue
+            if "," in part:
+                out.extend([p.strip() for p in part.split(",") if p.strip()])
+            else:
+                out.append(part)
+        return out or None
+    s = str(raw).strip()
+    return [s] if s else None
+
+
+def _norm_district_token(value: Any) -> str:
+    return " ".join(str(value or "").strip().lower().split())
+
+
+def aoi_bbox_wgs84_from_shapefile(
+    *,
+    shp_path: Path,
+    aoi_names: Sequence[str],
+    district_field: str = "district",
+) -> Optional[Tuple[float, float, float, float]]:
+    """
+    Union bbox of named districts in EPSG:4326: (minx, miny, maxx, maxy).
+    Same geometry as /api/districts?include_bbox when backed by the same shapefile.
+    """
+    if not aoi_names or not shp_path.exists():
+        return None
+    try:
+        import geopandas as gpd
+    except ImportError:
+        return None
+    gdf = gpd.read_file(shp_path)
+    if getattr(gdf, "empty", True):
+        return None
+    field = district_field if district_field in gdf.columns else None
+    if field is None:
+        for cand in ("district", "name", "NAME", "District", "DISTRICT"):
+            if cand in gdf.columns:
+                field = cand
+                break
+    if not field:
+        return None
+    wanted = {_norm_district_token(n) for n in aoi_names if str(n).strip()}
+    series = gdf[field].dropna().astype(str)
+    mask = series.map(lambda v: _norm_district_token(v) in wanted)
+    sub = gdf.loc[mask]
+    if getattr(sub, "empty", True):
+        return None
+    if getattr(sub, "crs", None) is not None:
+        try:
+            sub = sub.to_crs(epsg=4326)
+        except Exception:
+            pass
+    tb = [float(x) for x in sub.total_bounds.tolist()]
+    if len(tb) != 4:
+        return None
+    minx, miny, maxx, maxy = tb
+    return (minx, miny, maxx, maxy)
 
 
 def normalize_workdir(workdir: str) -> str:

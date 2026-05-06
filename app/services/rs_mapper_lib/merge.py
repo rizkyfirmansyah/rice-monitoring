@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .utils import normalize_workdir, sanitize_rasterio_profile_for_write
+from .utils import normalize_aoi_names, normalize_workdir, sanitize_rasterio_profile_for_write
 
 
 def merged_index_raster_dir(
@@ -178,7 +178,7 @@ class MergeService:
                 outdir=str(cfg.outdir),
                 index=str(cfg.index),
                 doy=int(doy),
-                aoi_names=list(cfg.aoi_names or []),
+                aoi_names=normalize_aoi_names(cfg.aoi_names) or [],
                 district_field=str(cfg.district_field or "district"),
             )
             return str(out) if out is not None else None
@@ -302,11 +302,12 @@ class MergeService:
         outdir: str,
         index: str,
         doy: int,
-        aoi_names: List[str],
+        aoi_names: Optional[List[str]],
         district_field: str,
     ) -> Optional["Path"]:
         # Port of the hardened CPU merge from the previous rs-mapper/merger.py
         import os
+        import warnings
         from pathlib import Path
 
         import geopandas as gpd
@@ -390,14 +391,14 @@ class MergeService:
                 if gdf.crs is None:
                     gdf = gdf.set_crs("EPSG:4326")
                 gdf = gdf.to_crs(ref_crs)
-                if aoi_names and str(district_field) in gdf.columns:
-                    wanted = {str(x).strip().lower() for x in aoi_names if str(x).strip()}
+                aoi_norm = normalize_aoi_names(aoi_names) or []
+                if aoi_norm and str(district_field) in gdf.columns:
+                    wanted = {" ".join(str(x).strip().lower().split()) for x in aoi_norm if str(x).strip()}
                     if wanted:
                         gdf = gdf[
                             gdf[str(district_field)]
                             .astype(str)
-                            .str.strip()
-                            .str.lower()
+                            .map(lambda v: " ".join(str(v).strip().lower().split()))
                             .isin(wanted)
                         ]
                 shapes = [(geom, 1) for geom in gdf.geometry if geom is not None and not geom.is_empty]
@@ -414,7 +415,16 @@ class MergeService:
                 outpath = Path(workdir, outdir, f"{frequency:d}day", f"{year:d}")
             outpath.mkdir(exist_ok=True, parents=True)
             outfile = Path(outpath, f"merged_{index}_{year}_doy{doy:03d}.tif")
+            # Additional deterministic per-window outputs:
+            # - min/max across valid co-incident observations
+            # - amplitude = max - min
+            outfile_min = Path(outpath, f"merged_{index}_{year}_doy{doy:03d}_min.tif")
+            outfile_max = Path(outpath, f"merged_{index}_{year}_doy{doy:03d}_max.tif")
+            outfile_amp = Path(outpath, f"merged_{index}_{year}_doy{doy:03d}_amp.tif")
             tmpfile = Path(str(outfile) + ".part")
+            tmpfile_min = Path(str(outfile_min) + ".part")
+            tmpfile_max = Path(str(outfile_max) + ".part")
+            tmpfile_amp = Path(str(outfile_amp) + ".part")
 
             datasets = [rasterio.open(p) for p in all_files]
             try:
@@ -448,16 +458,15 @@ class MergeService:
                     except Exception:
                         pass
 
-                with rasterio.open(tmpfile, "w", **profile) as dst:
-                    for _, window in dst.block_windows(1):
-                        out_arr = np.zeros((window.height, window.width), dtype="float32")
-                        count_arr = np.zeros((window.height, window.width), dtype="float32")
+                with rasterio.open(tmpfile, "w", **profile) as dst_med, rasterio.open(tmpfile_min, "w", **profile) as dst_min, rasterio.open(tmpfile_max, "w", **profile) as dst_max, rasterio.open(tmpfile_amp, "w", **profile) as dst_amp:
+                    for _, window in dst_med.block_windows(1):
+                        vals: List[np.ndarray] = []
 
                         for src in datasets:
                             src_arr = src.read(1, window=window, masked=False)
                             # Reproject/resample to ref grid if needed
-                            if src.crs != ref_crs or src.transform != ref_transform or src_arr.shape != out_arr.shape:
-                                tmp = np.full(out_arr.shape, float(out_nodata), dtype="float32")
+                            if src.crs != ref_crs or src.transform != ref_transform or src_arr.shape != (window.height, window.width):
+                                tmp = np.full((window.height, window.width), float(out_nodata), dtype="float32")
                                 rasterio.warp.reproject(
                                     source=src_arr,
                                     destination=tmp,
@@ -474,20 +483,59 @@ class MergeService:
                             valid = np.isfinite(src_arr)
                             if src.nodata is not None:
                                 valid = valid & (src_arr != src.nodata)
-                            out_arr[valid] += src_arr[valid].astype("float32")
-                            count_arr[valid] += 1.0
+                            layer = np.full(src_arr.shape, np.nan, dtype="float32")
+                            layer[valid] = src_arr[valid].astype("float32")
+                            vals.append(layer)
 
-                        # Average
-                        with np.errstate(divide="ignore", invalid="ignore"):
-                            out_arr = np.where(count_arr > 0, out_arr / count_arr, float(out_nodata))
+                        # Pixel-wise temporal composite inside this DOY window:
+                        # use median over valid co-incident observations.
+                        if vals:
+                            stack = np.stack(vals, axis=0)
+                            with warnings.catch_warnings():
+                                warnings.simplefilter("ignore", category=RuntimeWarning)
+                                out_med = np.nanmedian(stack, axis=0).astype("float32")
+                                out_min = np.nanmin(stack, axis=0).astype("float32")
+                                out_max = np.nanmax(stack, axis=0).astype("float32")
+                        else:
+                            out_med = np.full((window.height, window.width), float(out_nodata), dtype="float32")
+                            out_min = np.full((window.height, window.width), float(out_nodata), dtype="float32")
+                            out_max = np.full((window.height, window.width), float(out_nodata), dtype="float32")
+                        out_amp = (out_max - out_min).astype("float32")
+
+                        valid_any = np.isfinite(out_med)
+                        out_med = np.where(valid_any, out_med, float(out_nodata))
+                        out_min = np.where(np.isfinite(out_min), out_min, float(out_nodata))
+                        out_max = np.where(np.isfinite(out_max), out_max, float(out_nodata))
+                        out_amp = np.where(np.isfinite(out_amp) & valid_any, out_amp, float(out_nodata))
+
+                        # Reference merger.py: drop values outside (-1.5, 2.5) for spectral indices
+                        idx_u = str(index).upper()
+                        if idx_u in ("NDVI", "LSWI", "NDWI", "MNDWI"):
+                            in_range_med = (out_med > -1.5) & (out_med < 2.5)
+                            in_range_min = (out_min > -1.5) & (out_min < 2.5)
+                            in_range_max = (out_max > -1.5) & (out_max < 2.5)
+                            out_med = np.where(valid_any & in_range_med, out_med, float(out_nodata))
+                            out_min = np.where(valid_any & in_range_min, out_min, float(out_nodata))
+                            out_max = np.where(valid_any & in_range_max, out_max, float(out_nodata))
+                            # amplitude is derived; keep only where we had any valid obs
+                            out_amp = np.where(valid_any, out_amp, float(out_nodata))
 
                         # Apply mask
                         mwin = mask[window.row_off : window.row_off + window.height, window.col_off : window.col_off + window.width]
-                        out_arr = np.where(mwin == 0, float(out_nodata), out_arr)
+                        out_med = np.where(mwin == 0, float(out_nodata), out_med)
+                        out_min = np.where(mwin == 0, float(out_nodata), out_min)
+                        out_max = np.where(mwin == 0, float(out_nodata), out_max)
+                        out_amp = np.where(mwin == 0, float(out_nodata), out_amp)
 
-                        dst.write(out_arr.astype("float32"), 1, window=window)
+                        dst_med.write(out_med.astype("float32"), 1, window=window)
+                        dst_min.write(out_min.astype("float32"), 1, window=window)
+                        dst_max.write(out_max.astype("float32"), 1, window=window)
+                        dst_amp.write(out_amp.astype("float32"), 1, window=window)
 
                 os.replace(tmpfile, outfile)
+                os.replace(tmpfile_min, outfile_min)
+                os.replace(tmpfile_max, outfile_max)
+                os.replace(tmpfile_amp, outfile_amp)
                 return outfile
             finally:
                 for ds in datasets:

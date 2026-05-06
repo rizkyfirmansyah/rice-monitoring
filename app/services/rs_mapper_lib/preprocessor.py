@@ -7,7 +7,7 @@ from .indices import IndicesConfig, IndicesService
 from .mosaic import HLSMosaicer, MosaicConfig
 from .merge import MergeConfig, MergeService
 from .count_valid import CountValidConfig, CountValidService
-from .utils import ensure_opencl_disabled_if_needed, normalize_workdir
+from .utils import ensure_opencl_disabled_if_needed, normalize_aoi_names, normalize_workdir
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,8 @@ class RSPreprocessConfig:
     template_tif: Optional[str] = None
     district_shp: Optional[str] = None
     district_field: str = "district"
+    # Crop daily HLS mosaics to AOI district bbox (WGS84 from district.shp); aligns with API bbox.
+    clip_mosaic_to_aoi: bool = True
 
 
 class RSPreprocessor:
@@ -66,11 +68,16 @@ class RSPreprocessor:
             # For parity with the historical pipeline, always attempt both sensors (S30 + L30)
             # when HLS provides them; missing inputs are handled as no-ops.
             out_mosaic: Dict[str, Any] = {}
+            aoi_for_mosaic = normalize_aoi_names(cfg.aoi_names)
             for sensor_code in ("S30", "L30"):
                 mcfg = MosaicConfig(
                     sensor=sensor_code,
                     workdir=workdir,
                     input_hls_dirs=list(cfg.hls_input_dirs or []),
+                    clip_to_aoi=bool(cfg.clip_mosaic_to_aoi),
+                    aoi_names=aoi_for_mosaic,
+                    district_shp=cfg.district_shp,
+                    district_field=str(cfg.district_field or "district"),
                 )
                 out_mosaic[sensor_code] = self.mosaicer.mosaic_year(sensor=sensor_code, year=int(cfg.year), cfg=mcfg)
             result["outputs"]["mosaic"] = out_mosaic
@@ -91,6 +98,8 @@ class RSPreprocessor:
         if not index_list:
             index_list = ["NDVI", "LSWI"]
 
+        aoi_merge = normalize_aoi_names(cfg.aoi_names)
+
         if "merge" in steps:
             if len(index_list) == 1:
                 mcfg2 = MergeConfig(
@@ -100,7 +109,7 @@ class RSPreprocessor:
                     overlap=bool(cfg.overlap),
                     outdir=str(cfg.outdir),
                     index=str(index_list[0]),
-                    aoi_names=cfg.aoi_names,
+                    aoi_names=aoi_merge,
                     district_field=str(cfg.district_field or "district"),
                 )
                 result["outputs"]["merge"] = self.merger.merge_year(cfg=mcfg2)
@@ -114,7 +123,7 @@ class RSPreprocessor:
                         overlap=bool(cfg.overlap),
                         outdir=str(cfg.outdir),
                         index=str(idx),
-                        aoi_names=cfg.aoi_names,
+                        aoi_names=aoi_merge,
                         district_field=str(cfg.district_field or "district"),
                     )
                     out_merge[str(idx)] = self.merger.merge_year(cfg=mcfg2)
@@ -130,7 +139,7 @@ class RSPreprocessor:
                         overlap=bool(cfg.overlap),
                         index=str(index_list[0]),
                         mosaic_outdir=str(cfg.outdir),
-                        aoi_names=cfg.aoi_names,
+                        aoi_names=aoi_merge,
                         district_field=str(cfg.district_field or "district"),
                     )
                     result["outputs"]["count_valid"] = self.counter.run(cfg=ccfg)
@@ -144,7 +153,7 @@ class RSPreprocessor:
                             overlap=bool(cfg.overlap),
                             index=str(idx),
                             mosaic_outdir=str(cfg.outdir),
-                            aoi_names=cfg.aoi_names,
+                            aoi_names=aoi_merge,
                             district_field=str(cfg.district_field or "district"),
                         )
                         out_cv[str(idx)] = self.counter.run(cfg=ccfg)
@@ -161,7 +170,7 @@ class RSPreprocessor:
                 workdir=workdir,
                 s1_input_dirs=cfg.s1_input_dirs,
                 year=int(cfg.year),
-                aoi_names=cfg.aoi_names,
+                aoi_names=aoi_merge,
                 template_tif=cfg.template_tif,
                 district_shp=cfg.district_shp,
                 district_field=str(cfg.district_field or "district"),
@@ -180,7 +189,7 @@ class RSPreprocessor:
             fp_cfg = FeatureParquetConfig(
                 workdir=workdir,
                 year=int(cfg.year),
-                aoi_names=cfg.aoi_names,
+                aoi_names=aoi_merge,
                 template_tif=cfg.template_tif,
                 district_shp=cfg.district_shp,
                 district_field=str(cfg.district_field or "district"),
