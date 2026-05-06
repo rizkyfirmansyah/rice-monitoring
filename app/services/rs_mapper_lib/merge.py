@@ -319,6 +319,7 @@ class MergeService:
         import rasterio.warp
         from rasterio.enums import Resampling
         from rasterio.features import rasterize
+        from rasterio.windows import transform as window_transform
 
         all_files = [*s30_files, *l30_files]
         if not all_files:
@@ -477,22 +478,30 @@ class MergeService:
                         vals: List[np.ndarray] = []
 
                         for src in datasets:
-                            src_arr = src.read(1, window=window, masked=False)
-                            # Reproject/resample to ref grid if needed
-                            if src.crs != ref_crs or src.transform != ref_transform or src_arr.shape != (window.height, window.width):
-                                tmp = np.full((window.height, window.width), float(out_nodata), dtype="float32")
+                            # Read/reproject directly into this destination window.
+                            # Important: when source grids differ, reading src with the destination
+                            # window indices is incorrect and can create empty slices.
+                            if src.crs != ref_crs or src.transform != ref_transform:
+                                src_arr = np.full((window.height, window.width), float(out_nodata), dtype="float32")
                                 rasterio.warp.reproject(
-                                    source=src_arr,
-                                    destination=tmp,
+                                    source=rasterio.band(src, 1),
+                                    destination=src_arr,
                                     src_transform=src.transform,
                                     src_crs=src.crs,
-                                    dst_transform=ref_transform,
+                                    dst_transform=window_transform(window, ref_transform),
                                     dst_crs=ref_crs,
                                     resampling=Resampling.nearest,
                                     src_nodata=src.nodata,
                                     dst_nodata=float(out_nodata),
                                 )
-                                src_arr = tmp
+                            else:
+                                src_arr = src.read(
+                                    1,
+                                    window=window,
+                                    boundless=True,
+                                    fill_value=float(out_nodata),
+                                    masked=False,
+                                )
 
                             valid = np.isfinite(src_arr)
                             if src.nodata is not None:
