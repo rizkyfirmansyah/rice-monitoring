@@ -398,13 +398,25 @@ class MergeService:
                 if aoi_norm and str(district_field) in gdf.columns:
                     wanted = {" ".join(str(x).strip().lower().split()) for x in aoi_norm if str(x).strip()}
                     if wanted:
-                        gdf = gdf[
+                        gdf_f = gdf[
                             gdf[str(district_field)]
                             .astype(str)
                             .map(lambda v: " ".join(str(v).strip().lower().split()))
                             .isin(wanted)
                         ]
+                        if gdf_f.empty:
+                            raise RuntimeError(
+                                f"AOI filter matched zero districts in merge: aoi_names={aoi_norm}, "
+                                f"district_field={district_field!r}, shapefile={vector_file}. "
+                                "Check AOI names exactly match district attributes."
+                            )
+                        gdf = gdf_f
                 shapes = [(geom, 1) for geom in gdf.geometry if geom is not None and not geom.is_empty]
+                if not shapes:
+                    raise RuntimeError(
+                        f"Merge AOI mask is empty (no valid geometries): shapefile={vector_file}, "
+                        f"aoi_names={aoi_norm if 'aoi_norm' in locals() else []}"
+                    )
                 mask = rasterize(shapes=shapes, out_shape=(height, width), transform=ref_transform, fill=0, dtype="uint8")
             else:
                 mask = np.ones((height, width), dtype="uint8")

@@ -107,13 +107,24 @@ class CountValidService:
             if aoi_norm and str(cfg.district_field) in gdf.columns:
                 wanted = {" ".join(str(x).strip().lower().split()) for x in aoi_norm if str(x).strip()}
                 if wanted:
-                    gdf = gdf[
+                    gdf_f = gdf[
                         gdf[str(cfg.district_field)]
                         .astype(str)
                         .map(lambda v: " ".join(str(v).strip().lower().split()))
                         .isin(wanted)
                     ]
+                    if gdf_f.empty:
+                        raise RuntimeError(
+                            f"AOI filter matched zero districts in count_valid: aoi_names={aoi_norm}, "
+                            f"district_field={cfg.district_field!r}, shapefile={vector_file}. "
+                            "Check AOI names exactly match district attributes."
+                        )
+                    gdf = gdf_f
             shapes = [(geom, 1) for geom in gdf.geometry if geom is not None and not geom.is_empty]
+            if not shapes:
+                raise RuntimeError(
+                    f"count_valid AOI mask is empty (no valid geometries): shapefile={vector_file}, aoi_names={aoi_norm}"
+                )
             mask = rasterize(shapes=shapes, out_shape=(height, width), transform=transform, fill=0, dtype="uint8")
         else:
             mask = np.ones((height, width), dtype="uint8")
