@@ -126,6 +126,12 @@ class CountValidService:
                     f"count_valid AOI mask is empty (no valid geometries): shapefile={vector_file}, aoi_names={aoi_norm}"
                 )
             mask = rasterize(shapes=shapes, out_shape=(height, width), transform=transform, fill=0, dtype="uint8")
+            if not bool(mask.any()):
+                raise RuntimeError(
+                    f"count_valid AOI mask has zero overlap with raster grid: shapefile={vector_file}, "
+                    f"aoi_names={aoi_norm}, ref_crs={ref_crs}, ref_shape=({height},{width}). "
+                    "Check CRS/extents and AOI selection."
+                )
         else:
             mask = np.ones((height, width), dtype="uint8")
 

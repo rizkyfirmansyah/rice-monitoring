@@ -331,22 +331,29 @@ class MergeService:
                 )
             return None
 
-        ref_path = Path(all_files[0])
-        if not ref_path.exists():
-            raise RuntimeError(f"Reference raster not found: {ref_path}")
-
-        # Validate that the reference raster is readable
-        try:
-            ref_size = ref_path.stat().st_size
-        except Exception:
-            ref_size = -1
-        if ref_size <= 0:
+        # Filter to readable, non-degenerate rasters and select a stable reference grid.
+        valid_files: List[str] = []
+        for p in all_files:
+            pp = Path(str(p))
+            if not pp.exists():
+                continue
+            try:
+                if pp.stat().st_size <= 0:
+                    continue
+                with rasterio.open(pp) as ds_chk:
+                    if int(ds_chk.width) <= 0 or int(ds_chk.height) <= 0:
+                        continue
+                valid_files.append(str(pp))
+            except Exception:
+                continue
+        if not valid_files:
             if self.logger:
                 self.logger.warning(
-                    f"merge: reference raster is empty/missing: {ref_path} ({ref_size} bytes), "
-                    f"skipping doy={doy} year={year} index={index}"
+                    f"merge: no valid rasters after filtering for doy={doy} year={year} index={index}. "
+                    f"candidates={len(all_files)}"
                 )
             return None
+        ref_path = Path(valid_files[0])
 
         vector_file = Path(workdir) / "boundaries" / "administrative" / "district.shp"
         if not vector_file.exists():
@@ -364,30 +371,12 @@ class MergeService:
                     f"transform={ref_transform} dtype={ref.dtypes}"
                 )
             if int(width) <= 0 or int(height) <= 0:
-                # Focused troubleshooting for known bad window: doy=030
-                if int(doy) == 30 and self.logger:
-                    for p in all_files:
-                        try:
-                            pp = Path(str(p))
-                            if not pp.exists():
-                                self.logger.warning(f"merge doy=030 bad-candidate missing: {pp}")
-                                continue
-                            with rasterio.open(pp) as ds_dbg:
-                                self.logger.warning(
-                                    f"merge doy=030 candidate: path={pp} w={ds_dbg.width} h={ds_dbg.height} "
-                                    f"crs={ds_dbg.crs} transform={ds_dbg.transform}"
-                                )
-                        except Exception as e_dbg:
-                            self.logger.warning(f"merge doy=030 candidate inspect failed: path={p} err={e_dbg}")
-                error_msg = (
-                    f"Invalid reference raster dimensions: {ref_path} -> {width}x{height}. "
-                    f"This usually means the mosaic or indices steps produced empty or corrupted output. "
-                    f"Verify: (1) Step 1 downloaded HLS data, (2) HLS files are valid, "
-                    f"(3) AOI overlaps with available HLS tiles, (4) Year {year} has data."
-                )
                 if self.logger:
-                    self.logger.error(error_msg)
-                raise RuntimeError(error_msg)
+                    self.logger.warning(
+                        f"merge: reference raster degenerate after filtering ({width}x{height}) "
+                        f"doy={doy} year={year} index={index} ref={ref_path}"
+                    )
+                return None
 
             if vector_file.exists() and ref_crs is not None:
                 gdf = gpd.read_file(vector_file)
@@ -418,6 +407,13 @@ class MergeService:
                         f"aoi_names={aoi_norm if 'aoi_norm' in locals() else []}"
                     )
                 mask = rasterize(shapes=shapes, out_shape=(height, width), transform=ref_transform, fill=0, dtype="uint8")
+                if not bool(mask.any()):
+                    raise RuntimeError(
+                        f"Merge AOI mask has zero overlap with raster grid: shapefile={vector_file}, "
+                        f"aoi_names={aoi_norm if 'aoi_norm' in locals() else []}, "
+                        f"ref_crs={ref_crs}, ref_shape=({height},{width}). "
+                        "Check CRS/extents and AOI selection."
+                    )
             else:
                 mask = np.ones((height, width), dtype="uint8")
 
@@ -441,7 +437,7 @@ class MergeService:
             tmpfile_max = Path(str(outfile_max) + ".part")
             tmpfile_amp = Path(str(outfile_amp) + ".part")
 
-            datasets = [rasterio.open(p) for p in all_files]
+            datasets = [rasterio.open(p) for p in valid_files]
             try:
                 profile = ref.profile.copy()
                 use_tiling = not (width < 16 or height < 16)
