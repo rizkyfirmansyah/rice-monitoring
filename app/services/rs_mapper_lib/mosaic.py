@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -220,12 +221,24 @@ class HLSMosaicer:
                             f"bounds_wgs84={clip_bounds}"
                         )
                 else:
-                    row_off = int(win.row_off)
-                    col_off = int(win.col_off)
-                    row_max = min(h, row_off + int(win.height))
-                    col_max = min(w, col_off + int(win.width))
-                    mosaic = mosaic[:, row_off:row_max, col_off:col_max]
-                    out_trans = window_transform(win, out_trans)
+                    # Keep array slicing and geotransform strictly aligned:
+                    # build an integer window first, then use the SAME window for both.
+                    row_off = max(0, int(math.floor(win.row_off)))
+                    col_off = max(0, int(math.floor(win.col_off)))
+                    row_max = min(h, int(math.ceil(win.row_off + win.height)))
+                    col_max = min(w, int(math.ceil(win.col_off + win.width)))
+                    int_h = max(0, row_max - row_off)
+                    int_w = max(0, col_max - col_off)
+                    if int_h <= 0 or int_w <= 0:
+                        if self.logger:
+                            self.logger.warning(
+                                f"mosaic AOI clip produced non-positive integer window band={band} date={date_doy} "
+                                f"raw_window={win}"
+                            )
+                    else:
+                        win_i = Window(col_off=col_off, row_off=row_off, width=int_w, height=int_h)
+                        mosaic = mosaic[:, row_off:row_max, col_off:col_max]
+                        out_trans = window_transform(win_i, out_trans)
                     if self.logger:
                         self.logger.debug(
                             f"mosaic AOI clip band={band} date={date_doy} window=({row_off},{col_off},{row_max},{col_max})"
