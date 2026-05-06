@@ -334,6 +334,7 @@ class MergeService:
 
         # Filter to readable, non-degenerate rasters and select a stable reference grid.
         valid_files: List[str] = []
+        ref_scores: Dict[str, float] = {}
         for p in all_files:
             pp = Path(str(p))
             if not pp.exists():
@@ -344,6 +345,14 @@ class MergeService:
                 with rasterio.open(pp) as ds_chk:
                     if int(ds_chk.width) <= 0 or int(ds_chk.height) <= 0:
                         continue
+                    # Score candidate reference by finite coverage (quick subsample).
+                    h_s = max(1, min(512, int(ds_chk.height)))
+                    w_s = max(1, min(512, int(ds_chk.width)))
+                    arr_s = ds_chk.read(1, out_shape=(h_s, w_s), masked=False)
+                    v_s = np.isfinite(arr_s)
+                    if ds_chk.nodata is not None:
+                        v_s = v_s & (arr_s != ds_chk.nodata)
+                    ref_scores[str(pp)] = float(np.mean(v_s)) if arr_s.size else 0.0
                 valid_files.append(str(pp))
             except Exception:
                 continue
@@ -354,7 +363,14 @@ class MergeService:
                     f"candidates={len(all_files)}"
                 )
             return None
-        ref_path = Path(valid_files[0])
+        # Choose reference with highest finite coverage; fall back to first.
+        ref_path = Path(max(valid_files, key=lambda x: ref_scores.get(str(x), 0.0)))
+        if self.logger:
+            self.logger.info(
+                f"[rs_mapper_lib] merge selected reference: doy={doy:03d} index={index} "
+                f"ref={ref_path.name} finite_score~{ref_scores.get(str(ref_path), 0.0):.4f} "
+                f"candidates={len(valid_files)}"
+            )
 
         vector_file = Path(workdir) / "boundaries" / "administrative" / "district.shp"
         if not vector_file.exists():
