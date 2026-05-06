@@ -337,9 +337,10 @@ def write_window_composites_from_merged(
     subprov_sel = subprov_sel.to_crs(tpl_crs)
     shapes = [(geom, 1) for geom in subprov_sel.geometry if geom is not None and not geom.is_empty]
     mask = rasterize(shapes, out_shape=(H_t, W_t), transform=transform, fill=0, dtype="uint8")
-    nodata = float(tpl_profile.get("nodata", np.nan))
+    nodata_raw = tpl_profile.get("nodata", np.nan)
+    nodata = np.nan if nodata_raw is None else float(nodata_raw)
     out_profile = tpl_profile.copy()
-    out_profile.update(count=1, dtype="float32", nodata=np.nan, compress="DEFLATE", tiled=True)
+    out_profile.update(count=1, dtype="float32", nodata=nodata, compress="DEFLATE", tiled=True)
 
     written: List[str] = []
     for med_path in med_files:
