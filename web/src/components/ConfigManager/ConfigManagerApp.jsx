@@ -124,7 +124,7 @@ const ConfigManagerApp = () => {
   const uploadTrainingSamplesZip = async () => {
     if (!trainingSamplesUploadFile) {
       setMessage({ type: 'error', text: 'Please choose a .zip shapefile first.' });
-      return;
+      return false;
     }
     try {
       setTrainingSamplesUploading(true);
@@ -149,6 +149,7 @@ const ConfigManagerApp = () => {
           'Training samples uploaded. BALI_TRAIN_SAMPLES_SHP has been updated.',
       });
       setTimeout(() => setMessage({ type: '', text: '' }), 3500);
+      return true;
     } catch (error) {
       const detail = error?.response?.data?.detail;
       const errorMsg = error.response
@@ -158,6 +159,7 @@ const ConfigManagerApp = () => {
         : `Network error: ${error.message}`;
       setMessage({ type: 'error', text: `Failed to upload training samples: ${errorMsg}` });
       console.error('uploadTrainingSamplesZip error:', error);
+      return false;
     } finally {
       setTrainingSamplesUploading(false);
     }

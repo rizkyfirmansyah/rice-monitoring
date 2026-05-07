@@ -1756,9 +1756,14 @@ async def training_samples_upload(file: UploadFile = File(...)):
             raise HTTPException(status_code=400, detail=f"Invalid zip file: {e}")
 
         shp_files = sorted(extract_dir.rglob("*.shp"))
-        if not shp_files:
+        valid_shp_files = [
+            p
+            for p in shp_files
+            if "__MACOSX" not in p.parts and not p.name.startswith("._")
+        ]
+        if not valid_shp_files:
             raise HTTPException(status_code=400, detail="No .shp file found in uploaded zip.")
-        selected_shp = shp_files[0]
+        selected_shp = valid_shp_files[0]
 
         try:
             gdf = gpd.read_file(selected_shp)

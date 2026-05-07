@@ -89,6 +89,20 @@ export default function PipelinePanel({
   const [trainingSamplesGeojson, setTrainingSamplesGeojson] = useState(null);
   const [trainingSamplesMapLoading, setTrainingSamplesMapLoading] = useState(false);
 
+  const loadTrainingSamplesGeojson = async () => {
+    try {
+      setTrainingSamplesMapLoading(true);
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.get(`${apiUrl}/api/training-samples/geojson`, { timeout: 30000 });
+      setTrainingSamplesGeojson(resp?.data?.geojson || null);
+    } catch (e) {
+      console.error('Failed to fetch training samples geojson:', e);
+      setTrainingSamplesGeojson(null);
+    } finally {
+      setTrainingSamplesMapLoading(false);
+    }
+  };
+
   const buildTrainingSamplesMapSrcDoc = (geojson) => {
     const payload = JSON.stringify(geojson || { type: 'FeatureCollection', features: [] }).replace(/<\/script>/gi, '<\\/script>');
     return `<!doctype html>
@@ -207,17 +221,18 @@ export default function PipelinePanel({
     setShowTrainingSamplesMap(opening);
     if (!opening) return;
     if (trainingSamplesMeta?.geojson || trainingSamplesGeojson) return;
-    try {
-      setTrainingSamplesMapLoading(true);
-      const apiUrl = API_BASE_URL || '';
-      const resp = await axios.get(`${apiUrl}/api/training-samples/geojson`, { timeout: 30000 });
-      setTrainingSamplesGeojson(resp?.data?.geojson || null);
-    } catch (e) {
-      console.error('Failed to fetch training samples geojson:', e);
-      setTrainingSamplesGeojson(null);
-    } finally {
-      setTrainingSamplesMapLoading(false);
-    }
+    await loadTrainingSamplesGeojson();
+  };
+
+  const handleUploadTrainingSamplesZip = async () => {
+    const uploaded = await onUploadTrainingSamplesZip();
+    if (!uploaded) return;
+
+    setShowTrainingSamplesUploadModal(false);
+    setTrainingSamplesUploadFile(null);
+    setShowTrainingSamplesMap(true);
+    setTrainingSamplesGeojson(null);
+    await loadTrainingSamplesGeojson();
   };
 
   const handleConfirmCancel = () => {
@@ -829,7 +844,7 @@ export default function PipelinePanel({
             >
               Cancel
             </Button>
-            <Button variant="primary" onClick={onUploadTrainingSamplesZip} disabled={trainingSamplesUploading}>
+            <Button variant="primary" onClick={handleUploadTrainingSamplesZip} disabled={trainingSamplesUploading}>
               {trainingSamplesUploading ? 'Uploading...' : 'Upload & Use for Training'}
             </Button>
           </Modal.Footer>
