@@ -289,6 +289,8 @@ services:
       context: .
       dockerfile: Dockerfile.worker
     platform: linux/amd64
+    mem_limit: ${RICE_INFERENCE_MEM_LIMIT:-10g}
+    memswap_limit: ${RICE_INFERENCE_MEMSWAP_LIMIT:-10g}
     environment:
       - REDIS_HOST=${REDIS_HOST:-redis}
       - REDIS_PORT=${REDIS_PORT:-6379}
