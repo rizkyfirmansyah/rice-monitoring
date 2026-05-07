@@ -1761,7 +1761,21 @@ class PipelineOrchestrator:
             std_logger.info(f"Starting RS preprocessing job {job.id}")
 
             # Get preprocessing steps from config
-            steps = config.get("steps", ["mosaic", "indices", "merge"])
+            hls_preprocessing_enabled = bool(config.get("hls_preprocessing_enabled", True))
+            s2_l2a_ndvi_enabled = bool(config.get("s2_l2a_ndvi_enabled", False))
+
+            raw_steps = config.get("steps", ["mosaic", "indices", "merge"])
+            if isinstance(raw_steps, list):
+                steps = [str(s).strip() for s in raw_steps if str(s).strip()]
+            else:
+                steps = [str(raw_steps).strip()] if str(raw_steps).strip() else []
+            if not hls_preprocessing_enabled:
+                _hls_only = {"mosaic", "indices", "merge", "count_valid"}
+                steps = [s for s in steps if s.lower() not in _hls_only]
+                std_logger.info(
+                    "[rs_preprocessing] HLS S30/L30 preprocessing disabled: stripped mosaic/indices/merge/count_valid steps."
+                )
+
             year = config.get("year", 2024)
             sensor = config.get("sensor", "sentinel30")  # or "landsat30"
             workdir = config.get("workdir", str(Path(settings.BALI_BASE_DIR)))
@@ -1939,8 +1953,11 @@ class PipelineOrchestrator:
             non_hls_selected = [c for c in selected_collections_uc if c not in hls_collection_set]
             if not selected_collections_uc:
                 hls_selected = ["HLSS30", "HLSL30", "ECO_L2T_STARS"]
+            if not hls_preprocessing_enabled:
+                hls_selected = []
 
-            if "S2" in non_hls_selected:
+            # Legacy SNAP/COG "process" parity for S2 — skip when using L2A BOA NDVI pipeline.
+            if "S2" in non_hls_selected and not s2_l2a_ndvi_enabled:
                 try:
                     from app.services.hls_download import download_collections
 
@@ -2071,8 +2088,7 @@ class PipelineOrchestrator:
             # If Step 2 is asked to run mosaicking (or anything downstream) but Step 1 didn't download HLS,
             # fail early with a clear message. (S2 downloads live under <sentinel_base>/s2/... and are not
             # consumed by rs_mapper_lib yet.)
-            requested_steps = config.get("steps") or steps
-            requested_steps = list(requested_steps) if isinstance(requested_steps, list) else [str(requested_steps)]
+            requested_steps = list(steps) if isinstance(steps, list) else [str(steps)]
             needs_hls = any(s in ("mosaic", "indices", "merge", "count_valid") for s in requested_steps)
             if needs_hls and hls_selected:
                 def _detect_hls_years(dirs: List[str]) -> List[int]:
@@ -2276,6 +2292,8 @@ class PipelineOrchestrator:
                     "hls_input_dirs": sorted([str(p) for p in (hls_input_dirs or [])]),
                     "s1_input_dirs": sorted([str(p) for p in (s1_input_dirs or [])]),
                     "aoi": normalized_aoi,
+                    "hls_preprocessing_enabled": hls_preprocessing_enabled,
+                    "s2_l2a_ndvi_enabled": s2_l2a_ndvi_enabled,
                 }
 
                 candidates = (
@@ -2306,6 +2324,8 @@ class PipelineOrchestrator:
                             "hls_input_dirs": sorted([str(p) for p in (_normalize_text_list(prev_inputs.get("hls_input_dirs")) or hls_input_dirs)]),
                             "s1_input_dirs": sorted([str(p) for p in (_normalize_text_list(prev_inputs.get("s1_input_dirs")) or s1_input_dirs)]),
                             "aoi": _normalize_text_list(prev_cfg.get("aoi") or prev_cfg.get("AOI")),
+                            "hls_preprocessing_enabled": bool(prev_cfg.get("hls_preprocessing_enabled", True)),
+                            "s2_l2a_ndvi_enabled": bool(prev_cfg.get("s2_l2a_ndvi_enabled", False)),
                         }
                     if prev_cache_key != skip_cache_key:
                         continue
@@ -2362,6 +2382,141 @@ class PipelineOrchestrator:
                     }, config)
                     return
             outputs = pre.run(cfg=rs_cfg)
+
+            s2_l2a_outputs: Dict[str, Any] = {}
+            if s2_l2a_ndvi_enabled:
+                if "S2" not in non_hls_selected:
+                    std_logger.warning(
+                        "[rs_preprocessing] s2_l2a_ndvi_enabled=true but Step-1 collection did not include S2; "
+                        "enable Sentinel-2 (S2) under Collection and re-run Step 1."
+                    )
+                else:
+                    s2_year_dir = Path(sb) / "s2" / str(int(year))
+                    if not s2_year_dir.is_dir():
+                        std_logger.warning(
+                            f"[rs_preprocessing] S2 L2A NDVI: expected downloads under {s2_year_dir}; skipping."
+                        )
+                    else:
+                        import tempfile
+
+                        import geopandas as gpd
+
+                        from app.services.sentinel_toolkit_lib.sentinel_pre_processing import (
+                            composite_all_methods,
+                            process_local_parallel,
+                            sanitize_slug,
+                        )
+
+                        district_shp = Path(
+                            str(
+                                config.get("district_shp")
+                                or config_store.get_str(
+                                    "BALI_SUBPROV_SHP",
+                                    str(Path(workdir) / "boundaries" / "administrative" / "district.shp"),
+                                )
+                            )
+                        )
+                        district_field = str(
+                            config.get("district_field")
+                            or config_store.get_str("BALI_SUBPROV_FIELD", "district")
+                        )
+                        tpl_raw = config.get("s2_l2a_template_tif")
+                        if tpl_raw:
+                            template_tif: Optional[str] = str(tpl_raw)
+                        else:
+                            tpl_guess = Path(workdir) / "boundaries" / "bali_10m_template.tif"
+                            template_tif = str(tpl_guess) if tpl_guess.is_file() else None
+
+                        workers = max(
+                            1,
+                            int(
+                                config.get(
+                                    "s2_l2a_ndvi_workers",
+                                    config_store.get_int("S2_L2A_NDVI_WORKERS", 2),
+                                )
+                            ),
+                        )
+                        use_strict = bool(config.get("s2_l2a_strict_scl", True))
+                        cloud_dil = int(config.get("s2_l2a_cloud_dilation_px", 1))
+                        aoi_list: List[str] = list(_aoi_for_rs) if _aoi_for_rs else []
+                        if not aoi_list:
+                            _fallback_aoi = config_store.get_str("BALI_AOI_NAMES", "Tabanan").split(",")[0].strip()
+                            aoi_list = [_fallback_aoi or "Tabanan"]
+
+                        out_root = Path(workdir) / "s2_l2a_ndvi" / str(int(year))
+                        out_root.mkdir(parents=True, exist_ok=True)
+
+                        if not district_shp.is_file():
+                            std_logger.warning(
+                                f"[rs_preprocessing] S2 L2A NDVI: district shapefile not found at {district_shp}"
+                            )
+                        else:
+                            tmpdir = tempfile.mkdtemp(prefix="s2_l2a_aoi_")
+                            try:
+                                per_aoi: List[Dict[str, Any]] = []
+                                for one_aoi in aoi_list:
+                                    gdf = gpd.read_file(district_shp)
+                                    sub = gdf[
+                                        gdf[district_field].astype(str).str.strip().str.lower()
+                                        == str(one_aoi).strip().lower()
+                                    ]
+                                    if sub.empty:
+                                        std_logger.warning(
+                                            f"[rs_preprocessing] S2 L2A NDVI: no feature for AOI={one_aoi!r} in {district_shp}"
+                                        )
+                                        continue
+                                    aoi_geo = Path(tmpdir) / f"{sanitize_slug(one_aoi)}.geojson"
+                                    sub.to_file(aoi_geo, driver="GeoJSON")
+                                    slug = sanitize_slug(one_aoi)
+                                    aoi_out = out_root / slug
+                                    aoi_out.mkdir(parents=True, exist_ok=True)
+                                    std_logger.info(
+                                        f"[rs_preprocessing] S2 L2A BOA NDVI: scenes for AOI={one_aoi} -> {aoi_out}"
+                                    )
+                                    scene_res = process_local_parallel(
+                                        input_dir=str(s2_year_dir),
+                                        output_dir=str(aoi_out),
+                                        aoi_path=str(aoi_geo),
+                                        aoi_name=one_aoi,
+                                        template_tif=template_tif,
+                                        use_strict_scl=use_strict,
+                                        cloud_dilation_px=cloud_dil,
+                                        workers=workers,
+                                        overwrite=bool(config.get("s2_l2a_overwrite", False)),
+                                    )
+                                    comp_dir = aoi_out / "composites"
+                                    comp_dir.mkdir(parents=True, exist_ok=True)
+                                    comp_res = composite_all_methods(
+                                        ndvi_dir=str(aoi_out / "scenes"),
+                                        output_dir=str(comp_dir),
+                                        aoi_name=one_aoi,
+                                        year=int(year),
+                                    )
+                                    per_aoi.append(
+                                        {
+                                            "aoi": one_aoi,
+                                            "scenes": scene_res,
+                                            "composites": comp_res,
+                                            "output_base": str(aoi_out),
+                                        }
+                                    )
+                                s2_l2a_outputs = {
+                                    "per_aoi": per_aoi,
+                                    "s2_input_dir": str(s2_year_dir),
+                                }
+                                std_logger.info(
+                                    f"[rs_preprocessing] S2 L2A BOA NDVI finished: {len(per_aoi)} AOI(s)"
+                                )
+                            finally:
+                                shutil.rmtree(tmpdir, ignore_errors=True)
+
+            if s2_l2a_outputs:
+                out_wrap: Dict[str, Any] = dict(outputs) if isinstance(outputs, dict) else {}
+                inner_out = dict(out_wrap.get("outputs") or {})
+                inner_out["s2_l2a_ndvi"] = s2_l2a_outputs
+                out_wrap["outputs"] = inner_out
+                outputs = out_wrap
+
             auto_cog = bool(
                 config.get(
                     "auto_create_valid_values_cog",
@@ -2401,7 +2556,8 @@ class PipelineOrchestrator:
                 except Exception:
                     return False
 
-            if require_valid_values:
+            steps_lower = {str(s).strip().lower() for s in (steps or []) if str(s).strip()}
+            if require_valid_values and "count_valid" in steps_lower:
                 cv_out = ((outputs or {}).get("outputs") or {}).get("count_valid")
                 cv_map: Dict[str, Any]
                 if isinstance(cv_out, dict) and "out_valid_values" in cv_out:
@@ -2433,6 +2589,10 @@ class PipelineOrchestrator:
                         + ". Suggested fixes: run with broader months/years for HLS, ensure HLSS30/HLSL30 inputs exist, "
                         "and verify mosaic/indices outputs are not empty before merge/count_valid."
                     )
+            elif require_valid_values and "count_valid" not in steps_lower:
+                std_logger.info(
+                    "[rs_preprocessing] Skipping valid_values quality check (count_valid not in steps)."
+                )
             std_logger.info(f"RS preprocessing outputs: {outputs}")
 
             job.status = JobStatus.COMPLETED
@@ -2454,6 +2614,8 @@ class PipelineOrchestrator:
                     "hls_input_dirs": sorted([str(p) for p in (hls_input_dirs or [])]),
                     "s1_input_dirs": sorted([str(p) for p in (s1_input_dirs or [])]),
                     "aoi": _normalize_text_list(config.get("aoi") or config.get("AOI")),
+                    "hls_preprocessing_enabled": hls_preprocessing_enabled,
+                    "s2_l2a_ndvi_enabled": s2_l2a_ndvi_enabled,
                 },
                 "inputs": {
                     "step1_job_id": int(step1_job_id) if step1_job_id else None,

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import Select from "react-select";
+import { Card, Form } from "react-bootstrap";
 import { monthOptions, monthsSelectOptions, allMonthsValue } from "./utils";
 import { formatDateTimeWithTZ } from "./utils";
 
@@ -125,6 +126,9 @@ export default function PipelineSequential({
           </div>
 
           <div className="pipeline-control-row">
+            <div className="pipeline-hint w-100" style={{ marginBottom: '0.35rem' }}>
+              <strong>Sentinel-2 L2A</strong> is not selected by default — add <strong>S2</strong> here only when you want L2A granules for the BOA NDVI path for rice classification.
+            </div>
             <label className="pipeline-label">Collection</label>
             <Select
               isMulti
@@ -153,7 +157,7 @@ export default function PipelineSequential({
               }}
               options={[
                 { value: 's1', label: 'Sentinel-1 (S1)' },
-                { value: 's2', label: 'Sentinel-2 (S2)' },
+                { value: 's2', label: 'Sentinel-2 L2A products (S2) — required for BOA NDVI stacks below' },
                 { value: 'HLSS30', label: 'HLS Sentinel-30 (HLSS30)' },
                 { value: 'HLSL30', label: 'HLS Landsat-30 (HLSL30)' },
                 { value: 'ECO_L2T_STARS', label: 'ECOSTRESS (ECO_L2T_STARS)' },
@@ -361,52 +365,111 @@ export default function PipelineSequential({
             />
           </div>
 
-          <div className="pipeline-control-row pipeline-checkbox">
-            <label>
-              <input
-                type="checkbox"
-                checked={pipelineRequest.include_training !== false}
-                onChange={(e) => setPipelineRequest((prev) => ({ ...prev, include_training: e.target.checked }))}
-              />
-              Include training step (optional; use for scheduled model refresh)
-            </label>
+          <div className="pipeline-control mt-2">
+
+            <Card className="pipeline-s2-l2a-card border-primary shadow-sm mb-3">
+              <Card.Header className="bg-primary bg-opacity-10 border-primary py-2 px-3">
+                <Card.Title as="h6" className="mb-0 text-primary fw-semibold">
+                  Sentinel-2 L2A — BOA NDVI
+                </Card.Title>
+                <Card.Subtitle className="text-muted small mt-1 mb-0">
+                  Separate from HLS: per-scene cloud-masked NDVI and monthly composites under{' '}
+                  <code className="small">s2_l2a_ndvi/</code>
+                </Card.Subtitle>
+              </Card.Header>
+              <Card.Body className="py-3 px-3">
+                <div className="pipeline-checkbox mb-0">
+                  <label title="Sentinel-2 L2A BOA reflectance: per-scene cloud-masked NDVI and monthly min/median/max composites under data/s2_l2a_ndvi/.">
+                    <input
+                      className="me-2"
+                      type="checkbox"
+                      checked={!!pipelineRequest.s2_l2a_ndvi_enabled}
+                      onChange={(e) =>
+                        setPipelineRequest((prev) => ({ ...prev, s2_l2a_ndvi_enabled: e.target.checked }))
+                      }
+                    />
+                    Enable processing — masked scenes + temporal composites (min / median / max)
+                  </label>
+                </div>
+                {pipelineRequest.s2_l2a_ndvi_enabled &&
+                  !(Array.isArray(pipelineRequest.collection) ? pipelineRequest.collection : []).some(
+                    (c) => String(c).toLowerCase() === 's2'
+                  ) && (
+                    <div className="alert alert-warning py-2 px-3 mb-0 mt-3 small" role="alert">
+                      Add <strong>S2</strong> to Collection and run Step 1 so L2A granules exist under{' '}
+                      <code>sentinel_downloads/s2/</code>.
+                    </div>
+                  )}
+              </Card.Body>
+            </Card>
           </div>
 
           <div className="pipeline-control-row pipeline-checkbox">
-            <label title="Enable the cron job. Run Automatically (all steps) triggers the pipeline immediately.">
-              <input
-                type="checkbox"
-                checked={!!autoRunEnabled}
-                onChange={(e) => {
-                  const enabled = !!e.target.checked;
-                  setAutoRunEnabled(enabled);
-                  if (enabled) {
-                    applyMasterSchedule();
-                  } else {
-                    disableMasterSchedule();
-                  }
-                }}
-              />
-              Enable cron job (auto-run)
-            </label>
+            <Form.Check
+              type="switch"
+              id="pipeline-hls-preprocessing-switch"
+              className="mb-0"
+              title="HLS S30/L30/ECO: mosaic, indices, merge, and count_valid (existing RS-mapper path)."
+              label="HLS (S30 / L30 / ECOSTRESS) → mosaic, indices, merge, temporal valid-values stack"
+              checked={pipelineRequest.hls_preprocessing_enabled !== false}
+              onChange={(e) =>
+                setPipelineRequest((prev) => ({ ...prev, hls_preprocessing_enabled: e.target.checked }))
+              }
+            />
           </div>
 
           <div className="pipeline-control-row pipeline-checkbox">
-            <label title="When enabled, the server will delete raw/intermediate data and downloaded imagery after a successful run (typically after publish).">
-              <input
-                type="checkbox"
-                checked={pipelineRequest.cleanup_raw !== false}
-                onChange={(e) => {
-                  if (e.target.checked) {
-                    setCleanupToCancel(true);
-                    setShowCleanupConfirm(true);
-                    return;
-                  }
-                  setPipelineRequest((prev) => ({ ...prev, cleanup_raw: false }));
-                }}
-              />
-              Sanity cleanup (delete raw/intermediate + downloaded imagery after successful publish)
-            </label>
+            <Form.Check
+              type="switch"
+              id="pipeline-auto-run-switch"
+              className="mb-0"
+              title="When enabled, the master pipeline can repeat on a schedule (time + frequency above). Run Automatically (all steps) also requires this to be on."
+              label="Run master pipeline on a schedule (cron / auto-run)"
+              checked={!!autoRunEnabled}
+              onChange={(e) => {
+                const enabled = !!e.target.checked;
+                setAutoRunEnabled(enabled);
+                if (enabled) {
+                  applyMasterSchedule();
+                } else {
+                  disableMasterSchedule();
+                }
+              }}
+            />
+            <div className="pipeline-hint ms-5 mt-0">
+              Uses <strong>Frequency (days)</strong> and <strong>Schedule time</strong> above. Disabling this turns off
+              scheduled repeats; individual Step 1–3 buttons still work.
+            </div>
+          </div>
+
+          <div className="pipeline-control-row pipeline-checkbox">
+            <Form.Check
+              type="switch"
+              id="pipeline-include-training-switch"
+              className="mb-0"
+              label="Include training step (optional; use for scheduled model refresh)"
+              checked={pipelineRequest.include_training !== false}
+              onChange={(e) => setPipelineRequest((prev) => ({ ...prev, include_training: e.target.checked }))}
+            />
+          </div>
+
+          <div className="pipeline-control-row pipeline-checkbox">
+            <Form.Check
+              type="switch"
+              id="pipeline-cleanup-raw-switch"
+              title="When enabled, the server will delete raw/intermediate data and downloaded imagery after a successful run (typically after publish)."
+              className="mb-0"
+              label="Sanity cleanup (delete raw/intermediate + downloaded imagery after successful publish)"
+              checked={pipelineRequest.cleanup_raw !== false}
+              onChange={(e) => {
+                if (e.target.checked) {
+                  setCleanupToCancel(true);
+                  setShowCleanupConfirm(true);
+                  return;
+                }
+                setPipelineRequest((prev) => ({ ...prev, cleanup_raw: false }));
+              }}
+            />
           </div>
 
           <div className="pipeline-actions">
@@ -414,7 +477,7 @@ export default function PipelineSequential({
               onClick={startMasterPipeline}
               className="btn btn-primary"
               disabled={pipelineLoading || !autoRunEnabled}
-              title={!autoRunEnabled ? 'Enable cron job (auto-run) first' : ''}
+              title={!autoRunEnabled ? 'Enable “Run master pipeline on a schedule (cron / auto-run)” first' : ''}
             >
               {pipelineLoading ? 'Starting...' : 'Run Automatically (all steps)'}
             </button>

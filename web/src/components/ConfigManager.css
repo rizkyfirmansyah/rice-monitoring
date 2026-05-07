@@ -273,6 +273,8 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  font-weight: 600;
+  margin-top: 1rem;
 }
 
 .pipeline-group .group-title {
@@ -300,6 +302,11 @@
 
 .pipeline-control-row.pipeline-checkbox {
   grid-template-columns: 1fr;
+}
+
+/* Hints after label+control should span both grid columns (Bootstrap w-100 alone only fills the grid cell). */
+.pipeline-control-row > .pipeline-hint {
+  grid-column: 1 / -1;
 }
 
 .pipeline-label {
@@ -1341,6 +1348,40 @@
   margin-bottom: 0.75rem;
   color: #374151;
   font-size: 0.9rem;
+}
+
+.pipeline-modal-preprocess-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+  align-items: stretch;
+}
+
+@media (max-width: 640px) {
+  .pipeline-modal-preprocess-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pipeline-modal-preprocess-panel {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 0.65rem 0.75rem;
+  background: #f9fafb;
+}
+
+.pipeline-modal-preprocess-panel-title {
+  font-weight: 700;
+  font-size: 0.88rem;
+  color: #111827;
+  margin-bottom: 0.25rem;
+}
+
+.pipeline-modal-preprocess-panel code {
+  font-size: 0.78rem;
+  background: #eef2ff;
+  padding: 0.05rem 0.25rem;
+  border-radius: 4px;
 }
 
 .pipeline-modal-subtext {

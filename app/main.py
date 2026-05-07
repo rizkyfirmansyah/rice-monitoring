@@ -307,7 +307,8 @@ class MasterPipelineRequest(BaseModel):
     bounds: Optional[List[List[float]]] = None
     years: Optional[List[int]] = None
     months: Optional[List[int]] = None
-    collection: Any = Field(default_factory=lambda: ["s1", "s2", "HLSS30", "HLSL30", "ECO_L2T_STARS"])
+    # Default downloads: S1 + HLS optical; Sentinel-2 L2A (s2) and ECOSTRESS are opt-in via UI.
+    collection: Any = Field(default_factory=lambda: ["s1", "HLSS30", "HLSL30"])
     search_method: str = "intersect"
     overlap: float = 25.0
     sentinel_option: str = "fetch"  # fetch | metadata
@@ -320,6 +321,9 @@ class MasterPipelineRequest(BaseModel):
     rs_overlap: bool = False
     index: str = "NDVI"
     rs_steps: Optional[List[str]] = None
+    # Step 2: HLS S30/L30 mosaic→merge path vs Sentinel-2 L2A BOA NDVI temporal stacks (explicit toggles).
+    hls_preprocessing_enabled: bool = True
+    s2_l2a_ndvi_enabled: bool = False
 
     # Rice ML
     include_training: bool = False
@@ -572,6 +576,8 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                 "steps": rs_steps,
                 "skip_if_exists": True,
                 "outdir": "merged_L30_S30",
+                "hls_preprocessing_enabled": bool(req.hls_preprocessing_enabled),
+                "s2_l2a_ndvi_enabled": bool(req.s2_l2a_ndvi_enabled),
                 "env": {"workdir": str(Path(settings.BALI_BASE_DIR))},
             },
         },

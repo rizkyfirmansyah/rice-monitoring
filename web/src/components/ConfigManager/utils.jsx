@@ -73,7 +73,7 @@ export const groupedVariables = {
     'CDSE_CLIENT_SECRET',
   ],
   'Sentinel-1 Configuration': ['S1_INDIR', 'S1_OUTDIR'],
-  'Data Processing': ['HLS_YEAR', 'DATA_YEAR', 'DATA_YEAR_INFERENCE', 'HLS_DATA_DIR', 'INTERSECTION_THRESHOLD', 'SENSOR', 'FREQUENCY', 'INDEX'],
+  'Data Processing': ['HLS_YEAR', 'DATA_YEAR', 'DATA_YEAR_INFERENCE', 'HLS_DATA_DIR', 'INTERSECTION_THRESHOLD', 'SENSOR', 'FREQUENCY', 'INDEX', 'S2_L2A_NDVI_WORKERS'],
   'Model Configuration': ['XGB_MODEL_PATH', 'BALI_TRAIN_SAMPLES_SHP'],
   Redis: ['REDIS_HOST', 'REDIS_PORT', 'REDIS_DB', 'REDIS_PASSWORD', 'REDIS_URL'],
   'API & Services': ['DOMAIN_NAME', 'NGINX_PORT'],

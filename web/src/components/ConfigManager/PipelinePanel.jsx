@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
+import { Alert, Badge, Button, Card, Col, Modal, Row } from 'react-bootstrap';
 
 import { API_BASE_URL, monthOptions, monthsSelectOptions, allMonthsValue, formatDateTimeWithTZ } from './utils';
 import PipelineSequential from './PipelineSequential';
@@ -251,7 +252,24 @@ export default function PipelinePanel({
     const willProcessToolkit = normalized.filter((c) => c === 'S2');
     const willProcessRsMapper = normalized.filter((c) => c !== 'S2' && supported.has(c));
     const willSkip = normalized.filter((c) => !supported.has(c));
-    return { normalized, willProcess, willProcessToolkit, willProcessRsMapper, willSkip };
+    const hlsPrepEnabled = pipelineRequest?.hls_preprocessing_enabled !== false;
+    const s2L2aNdvi = !!pipelineRequest?.s2_l2a_ndvi_enabled;
+    const hlsCollectionIds = new Set(['HLSS30', 'HLSL30', 'ECO_L2T_STARS']);
+    const hlsInCollection = normalized.filter((c) => hlsCollectionIds.has(c));
+    const hasS1InCollection = normalized.includes('S1');
+    const hasS2InCollection = normalized.includes('S2');
+    return {
+      normalized,
+      willProcess,
+      willProcessToolkit,
+      willProcessRsMapper,
+      willSkip,
+      hlsPrepEnabled,
+      s2L2aNdvi,
+      hlsInCollection,
+      hasS1InCollection,
+      hasS2InCollection,
+    };
   }, [pipelineRequest]);
 
   const sortedRecentPipelines = useMemo(() => {
@@ -540,85 +558,163 @@ export default function PipelinePanel({
 
   return (
     <div id={getGroupId('Master Pipeline')} className="config-group pipeline-group">
-      {showStep2Confirm && (
-        <div
-          className="pipeline-modal-backdrop"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) {
-              setShowStep2Confirm(false);
-            }
-          }}
-        >
-          <div className="pipeline-modal">
-            <div className="pipeline-modal-title">Confirm Step 2: RS Preprocessing</div>
-            <div className="pipeline-modal-body">
-              <div className="pipeline-modal-section">
-                <strong>Selected collections</strong>
-                <div className="pipeline-modal-pills">
-                  {step2Selection.normalized.map((c) => (
-                    <span key={c} className="pipeline-modal-pill">
-                      {c}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              <div className="pipeline-modal-section">
-                <strong>Will process in Step 2</strong>
-                <div className="pipeline-modal-pills">
-                  {step2Selection.willProcess.length > 0 ? (
-                    step2Selection.willProcess.map((c) => (
-                      <span key={c} className="pipeline-modal-pill supported">
-                        {c}
-                      </span>
-                    ))
-                  ) : (
-                    <span className="pipeline-modal-pill muted">None</span>
-                  )}
-                </div>
-                {step2Selection.willProcessToolkit.length > 0 && (
-                  <div className="pipeline-modal-subtext" style={{ marginTop: '0.35rem' }}>
-                    S2 is processed via Sentinel Toolkit parity path (not RS-mapper mosaic/indices).
-                  </div>
-                )}
-              </div>
-              <div className="pipeline-modal-section">
-                <strong>Will skip (not yet supported)</strong>
-                <div className="pipeline-modal-pills">
-                  {step2Selection.willSkip.length > 0 ? (
-                    step2Selection.willSkip.map((c) => (
-                      <span key={c} className="pipeline-modal-pill unsupported">
-                        {c}
-                      </span>
-                    ))
-                  ) : (
-                    <span className="pipeline-modal-pill muted">None</span>
-                  )}
-                </div>
-              </div>
-              {selectedStep1JobId && (
-                <div className="pipeline-modal-section">
-                  <strong>Step 1 job</strong>
-                  <div className="pipeline-modal-subtext">{selectedStep1JobId}</div>
-                </div>
-              )}
-            </div>
-            <div className="pipeline-modal-actions">
-              <button className="btn btn-secondary" onClick={() => setShowStep2Confirm(false)}>
-                Cancel
-              </button>
-              <button
-                className="btn btn-primary"
-                onClick={() => {
-                  setShowStep2Confirm(false);
-                  runStep2();
-                }}
-              >
-                Confirm & Run Step 2
-              </button>
+      <Modal show={showStep2Confirm} onHide={() => setShowStep2Confirm(false)} centered size="xl">
+        <Modal.Header closeButton>
+          <Modal.Title>Confirm Step 2: RS Preprocessing</Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          <div className="mb-3">
+            <div className="fw-semibold mb-2">Selected collections</div>
+            <div className="d-flex flex-wrap gap-2">
+              {step2Selection.normalized.map((c) => (
+                <Badge key={c} bg="secondary" pill>
+                  {c}
+                </Badge>
+              ))}
             </div>
           </div>
-        </div>
-      )}
+
+          <div className="mb-2 fw-semibold">Step 2 execution plan</div>
+          <div className="text-muted small mb-3">
+            HLS / ECOSTRESS and Sentinel-2 L2A BOA NDVI run as two independent execution paths.
+          </div>
+
+          <Row className="g-3">
+            <Col md={6}>
+              <Card border={step2Selection.hlsPrepEnabled ? 'success' : 'secondary'} className="h-100">
+                <Card.Header className="d-flex justify-content-between align-items-center">
+                  <span className="fw-semibold">Execution A: HLS S30/L30/ECOSTRESS</span>
+                  <Badge bg={step2Selection.hlsPrepEnabled ? 'success' : 'secondary'}>
+                    {step2Selection.hlsPrepEnabled ? 'Enabled' : 'Disabled'}
+                  </Badge>
+                </Card.Header>
+                <Card.Body>
+                  <div className="small text-muted mb-2">
+                    RS-mapper path: mosaic → indices → merge → valid-values stack.
+                  </div>
+                  <div className="d-flex flex-wrap gap-2 mb-2">
+                    {step2Selection.hlsInCollection.length > 0 ? (
+                      step2Selection.hlsInCollection.map((c) => (
+                        <Badge key={c} bg="success-subtle" text="success" pill>
+                          {c}
+                        </Badge>
+                      ))
+                    ) : (
+                      <Badge bg="light" text="dark" pill>
+                        None in Step 1 collection
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="small">
+                    {step2Selection.hlsPrepEnabled ? (
+                      <>
+                        Preprocessing is <strong>on</strong>.
+                        {step2Selection.hlsInCollection.length === 0
+                          ? ' Add HLSS30, HLSL30, or ECOSTRESS to Collection and rerun Step 1 to feed this path.'
+                          : ' Runs when Step 1 has delivered HLS tiles for the selected year.'}
+                      </>
+                    ) : (
+                      <>
+                        Preprocessing is <strong>off</strong> — mosaic / indices / merge for HLS will not run.
+                      </>
+                    )}
+                  </div>
+                </Card.Body>
+              </Card>
+            </Col>
+
+            <Col md={6}>
+              <Card border={step2Selection.s2L2aNdvi ? 'primary' : 'secondary'} className="h-100">
+                <Card.Header className="d-flex justify-content-between align-items-center">
+                  <span className="fw-semibold">Execution B: Sentinel-2 L2A BOA NDVI</span>
+                  <Badge bg={step2Selection.s2L2aNdvi ? 'primary' : 'secondary'}>
+                    {step2Selection.s2L2aNdvi ? 'Enabled' : 'Disabled'}
+                  </Badge>
+                </Card.Header>
+                <Card.Body>
+                  <div className="small text-muted mb-2">
+                    Separate pipeline: cloud-masked BOA NDVI per scene + monthly min / median / max composites.
+                  </div>
+                  <div className="d-flex flex-wrap gap-2 mb-2">
+                    {step2Selection.hasS2InCollection ? (
+                      <Badge bg="primary-subtle" text="primary" pill>
+                        S2 in Step 1 collection
+                      </Badge>
+                    ) : (
+                      <Badge bg="light" text="dark" pill>
+                        S2 not in Step 1 collection
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="small">
+                    {step2Selection.s2L2aNdvi ? (
+                      <>
+                        BOA NDVI path is <strong>on</strong>. Outputs go to <code>s2_l2a_ndvi/</code> and require
+                        L2A granules under <code>s2/&lt;year&gt;/</code>.
+                      </>
+                    ) : (
+                      <>
+                        BOA NDVI path is <strong>off</strong>. Enable it in the sequential panel when you want
+                        Sentinel-2 BOA temporal composites.
+                      </>
+                    )}
+                  </div>
+                  {!step2Selection.s2L2aNdvi && step2Selection.hasS2InCollection && (
+                    <Alert variant="warning" className="mt-3 mb-0 py-2 small">
+                      S2 is selected, but BOA NDVI is off. Legacy Sentinel Toolkit COG parity may still run for S2.
+                    </Alert>
+                  )}
+                </Card.Body>
+              </Card>
+            </Col>
+          </Row>
+
+          {step2Selection.hasS1InCollection && (
+            <Alert variant="info" className="mt-3 mb-2 py-2">
+              <strong>Sentinel-1 (Step 2):</strong> COG normalization and downstream S1 pixel / feature steps run
+              independently of the two optical executions above.
+            </Alert>
+          )}
+
+          <div className="mt-3">
+            <div className="fw-semibold mb-2">Will skip (not yet supported)</div>
+            <div className="d-flex flex-wrap gap-2">
+              {step2Selection.willSkip.length > 0 ? (
+                step2Selection.willSkip.map((c) => (
+                  <Badge key={c} bg="danger" pill>
+                    {c}
+                  </Badge>
+                ))
+              ) : (
+                <Badge bg="light" text="dark" pill>
+                  None
+                </Badge>
+              )}
+            </div>
+          </div>
+
+          {selectedStep1JobId && (
+            <div className="mt-3">
+              <div className="fw-semibold mb-1">Step 1 job</div>
+              <code>{selectedStep1JobId}</code>
+            </div>
+          )}
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="secondary" onClick={() => setShowStep2Confirm(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            onClick={() => {
+              setShowStep2Confirm(false);
+              runStep2();
+            }}
+          >
+            Confirm & Run Step 2
+          </Button>
+        </Modal.Footer>
+      </Modal>
 
       {/* Include all this modal here */}
       {showCleanupConfirm && cleanupToCancel && (
@@ -656,43 +752,44 @@ export default function PipelinePanel({
       )}
 
       {showCancelPipelineConfirm && pipelineToCancel && (
-          <PipelineModal
-            title={`Cancel pipeline ${pipelineToCancel.id}`}
-            onClose={() => {
-              if (cancelingPipelineId !== null) return;
-              setShowCancelPipelineConfirm(false);
-              setPipelineToCancel(null);
-            }}
-            closeOnBackdrop={true}
-            disableBackdropClose={cancelingPipelineId !== null}
-            actions={
-              <>
-                <button
-                  className="btn btn-secondary"
-                  onClick={() => {
-                    setShowCancelPipelineConfirm(false);
-                    setPipelineToCancel(null);
-                  }}
-                  disabled={cancelingPipelineId !== null}
-                >
-                  Close
-                </button>
-                <button
-                  className="btn btn-primary"
-                  onClick={handleConfirmCancel}
-                  disabled={cancelingPipelineId !== null}
-                >
-                  {cancelingPipelineId ? 'Cancelling...' : 'Confirm cancel'}
-                </button>
-              </>
-            }
-          >
-            <ModalSection>
-              Are you sure you want to cancel pipeline <strong>{pipelineToCancel.pipeline_name || pipelineToCancel.id}</strong>?
-            </ModalSection>
-            <ModalSubtext>Only pending/running executions can be cancelled.</ModalSubtext>
-          </PipelineModal>
-        )}
+        <Modal
+          show
+          centered
+          backdrop={cancelingPipelineId !== null ? 'static' : true}
+          keyboard={cancelingPipelineId === null}
+          onHide={() => {
+            if (cancelingPipelineId !== null) return;
+            setShowCancelPipelineConfirm(false);
+            setPipelineToCancel(null);
+          }}
+        >
+          <Modal.Header closeButton={cancelingPipelineId === null}>
+            <Modal.Title>{`Cancel pipeline ${pipelineToCancel.id}`}</Modal.Title>
+          </Modal.Header>
+          <Modal.Body>
+            <div>
+              Are you sure you want to cancel pipeline{' '}
+              <strong>{pipelineToCancel.pipeline_name || pipelineToCancel.id}</strong>?
+            </div>
+            <div className="text-muted small mt-2">Only pending/running executions can be cancelled.</div>
+          </Modal.Body>
+          <Modal.Footer>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setShowCancelPipelineConfirm(false);
+                setPipelineToCancel(null);
+              }}
+              disabled={cancelingPipelineId !== null}
+            >
+              Close
+            </Button>
+            <Button variant="primary" onClick={handleConfirmCancel} disabled={cancelingPipelineId !== null}>
+              {cancelingPipelineId ? 'Cancelling...' : 'Confirm cancel'}
+            </Button>
+          </Modal.Footer>
+        </Modal>
+      )}
 
       {showTrainingSamplesUploadModal && (
         <PipelineModal
