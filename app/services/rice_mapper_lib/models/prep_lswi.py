@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import rasterio
 from rasterio.features import rasterize
 
@@ -40,6 +42,7 @@ SUBPROV_SHP_KEY = "BALI_SUBPROV_SHP"
 SUBPROV_FIELD_KEY = "BALI_SUBPROV_FIELD"
 AOI_NAMES_KEY = "BALI_AOI_NAMES"
 LSWI_TRAIN_PARQUET_KEY = "BALI_LSWI_TRAIN_PARQUET"
+INFERENCE_EXPORT_CHUNK_ROWS_KEY = "INFERENCE_EXPORT_CHUNK_ROWS"
 
 
 def reproject_lswi_stack_to_template(
@@ -192,41 +195,75 @@ def build_inference_data(
     )
     valid = subprov_id > 0
 
-    lswi_inf = lswi_stack.copy()
-    for b in range(nbands):
-        band = lswi_inf[b]
-        band[~valid] = np.nan
-        lswi_inf[b] = band
-
     infer_tif = paths.lswi_dir / f"{paths.aoi_slug}_lswi.tif"
     if write_inference_tif:
-        write_multiband_tif(infer_tif, lswi_inf, tmpl_profile, band_prefix="LSWI_", start_idx=1)
+        tif_profile = tmpl_profile.copy()
+        tif_profile.update(
+            count=nbands,
+            dtype="float32",
+            compress="DEFLATE",
+        )
+        infer_tif.parent.mkdir(parents=True, exist_ok=True)
+        with rasterio.open(infer_tif, "w", **tif_profile) as dst:
+            for b in range(nbands):
+                band = lswi_stack[b].astype("float32", copy=True)
+                band[~valid] = np.nan
+                dst.write(band, b + 1)
         log.info(f"[rice_mapper_lib] prep_lswi: wrote inference LSWI GeoTIFF: {infer_tif}")
 
     infer_parquet = paths.lswi_inference_parquet
     r, c = np.where(valid)
-    ids = subprov_id[r, c]
-    names_arr = np.vectorize(id_to_name.get)(ids)
-    pixel_id = r.astype("int64") * W_t + c.astype("int64")
-    vals = lswi_inf[:, r, c].T
-
-    inf_df = pd.DataFrame({
-        "row": r.astype("int32"),
-        "col": c.astype("int32"),
-        "pixel_id": pixel_id,
-        "subprov_id": ids.astype("uint16"),
-        "subprov": names_arr,
-    })
-    for b in range(nbands):
-        inf_df[f"lswi_b{b + 1:02d}"] = vals[:, b].astype("float32")
-
     infer_parquet.parent.mkdir(parents=True, exist_ok=True)
-    inf_df.to_parquet(infer_parquet, index=False)
-    log.info(f"[rice_mapper_lib] prep_lswi: wrote inference parquet: {infer_parquet} rows: {len(inf_df)}")
+    chunk_rows = max(1, int(config_store.get_int(INFERENCE_EXPORT_CHUNK_ROWS_KEY, 200000) or 200000))
+    total_rows = int(r.size)
+    writer: Optional[pq.ParquetWriter] = None
+    try:
+        for start in range(0, total_rows, chunk_rows):
+            end = min(start + chunk_rows, total_rows)
+            rr = r[start:end]
+            cc = c[start:end]
+            ids = subprov_id[rr, cc].astype("uint16", copy=False)
+            subprov_names = np.array([id_to_name.get(int(v), "") for v in ids], dtype=object)
+
+            chunk_dict: Dict[str, Any] = {
+                "row": rr.astype("int32", copy=False),
+                "col": cc.astype("int32", copy=False),
+                "pixel_id": rr.astype("int64", copy=False) * int(W_t) + cc.astype("int64", copy=False),
+                "subprov_id": ids,
+                "subprov": subprov_names,
+            }
+            for b in range(nbands):
+                chunk_dict[f"lswi_b{b + 1:02d}"] = lswi_stack[b, rr, cc].astype("float32", copy=False)
+
+            table = pa.Table.from_pydict(chunk_dict)
+            if writer is None:
+                writer = pq.ParquetWriter(str(infer_parquet), table.schema)
+            writer.write_table(table)
+        if writer is None:
+            writer = pq.ParquetWriter(
+                str(infer_parquet),
+                pa.schema(
+                    [
+                        pa.field("row", pa.int32()),
+                        pa.field("col", pa.int32()),
+                        pa.field("pixel_id", pa.int64()),
+                        pa.field("subprov_id", pa.uint16()),
+                        pa.field("subprov", pa.string()),
+                    ]
+                    + [pa.field(f"lswi_b{b + 1:02d}", pa.float32()) for b in range(nbands)]
+                ),
+            )
+        log.info(
+            f"[rice_mapper_lib] prep_lswi: wrote inference parquet: {infer_parquet} "
+            f"rows: {total_rows} chunk_rows: {chunk_rows}"
+        )
+    finally:
+        if writer is not None:
+            writer.close()
     return {
         "lswi_parquet": str(infer_parquet),
         "lswi_tif": str(infer_tif) if write_inference_tif else None,
-        "nrows": len(inf_df),
+        "nrows": total_rows,
     }
 
 
