@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import Select from "react-select";
-import { Card, Form } from "react-bootstrap";
+import { Button, Card, Form, Modal } from "react-bootstrap";
 import { monthOptions, monthsSelectOptions, allMonthsValue } from "./utils";
 import { formatDateTimeWithTZ } from "./utils";
 
@@ -63,6 +63,8 @@ export default function PipelineSequential({
     setCleanupToCancel,
     setShowStep2Confirm,
 }) {
+    const [showStep3Confirm, setShowStep3Confirm] = useState(false);
+    const canRunStep3 = step3Enabled && !step3Loading && (availableStep2JobIds.length === 0 || selectedStep2JobId);
 
     return (
       <div className="pipeline-panel">
@@ -473,21 +475,14 @@ export default function PipelineSequential({
           </div>
 
           <div className="pipeline-actions">
-            <button
+            <Button
               onClick={startMasterPipeline}
-              className="btn btn-primary"
+              variant="primary"
               disabled={pipelineLoading || !autoRunEnabled}
               title={!autoRunEnabled ? 'Enable “Run master pipeline on a schedule (cron / auto-run)” first' : ''}
             >
               {pipelineLoading ? 'Starting...' : 'Run Automatically (all steps)'}
-            </button>
-            <button
-              onClick={onRefreshOutputs}
-              className="btn btn-secondary"
-              title="Refresh inference outputs, pipeline statuses, and available Step 1/2 job IDs"
-            >
-              Refresh Outputs & Status
-            </button>
+            </Button>
           </div>
 
           <div className="pipeline-hint" style={{ marginTop: '0.5rem' }}>
@@ -683,9 +678,10 @@ export default function PipelineSequential({
                     </div>
                   )
                 )}
-                <button
-                  onClick={runStep3}
-                  className="btn btn-primary btn-step"
+                <Button
+                  onClick={() => setShowStep3Confirm(true)}
+                  variant="primary"
+                  className="btn-step"
                   disabled={step3Loading || !step3Enabled || (availableStep2JobIds.length > 0 && !selectedStep2JobId)}
                   title={
                     !step3Enabled
@@ -697,13 +693,13 @@ export default function PipelineSequential({
                       : 'Run rice inference'
                   }
                   style={{
-                    opacity: step3Enabled && !step3Loading && (availableStep2JobIds.length === 0 || selectedStep2JobId) ? 1 : 0.5,
+                    opacity: canRunStep3 ? 1 : 0.5,
                     cursor:
-                      step3Enabled && !step3Loading && (availableStep2JobIds.length === 0 || selectedStep2JobId) ? 'pointer' : 'not-allowed',
+                      canRunStep3 ? 'pointer' : 'not-allowed',
                   }}
                 >
                   {step3Loading ? 'Running...' : step3Completed ? '✓ Completed (Re-run)' : 'Run Step 3'}
-                </button>
+                </Button>
               </div>
 
               <div className="sequential-step">
@@ -763,6 +759,39 @@ export default function PipelineSequential({
               </div>
             </div>
           </div>
+          <Modal
+            show={showStep3Confirm}
+            onHide={() => setShowStep3Confirm(false)}
+            centered
+          >
+            <Modal.Header closeButton>
+              <Modal.Title>{step3Completed ? 'Re-run Step 3?' : 'Run Step 3?'}</Modal.Title>
+            </Modal.Header>
+            <Modal.Body>
+              <div>
+                {step3Completed
+                  ? 'This will run rice inference again using the selected Step 2 output.'
+                  : 'This will start rice inference using the selected Step 2 output.'}
+              </div>
+              <div className="text-muted small mt-2">
+                Make sure the correct Step 2 Job ID is selected before continuing.
+              </div>
+            </Modal.Body>
+            <Modal.Footer>
+              <Button variant="secondary" onClick={() => setShowStep3Confirm(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setShowStep3Confirm(false);
+                  runStep3();
+                }}
+              >
+                {step3Completed ? 'Confirm Re-run Step 3' : 'Confirm Run Step 3'}
+              </Button>
+            </Modal.Footer>
+          </Modal>
       </div>
       
     );

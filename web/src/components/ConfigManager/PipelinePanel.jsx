@@ -833,42 +833,53 @@ export default function PipelinePanel({
       )}
 
       {sentinelDeleteTarget && (
-        <div
-          className="pipeline-modal-backdrop"
-          onClick={(event) => {
-            if (event.target === event.currentTarget && !sentinelDeleteBusy) {
-              setSentinelDeleteTarget(null);
-            }
+        <Modal
+          show
+          centered
+          backdrop={sentinelDeleteBusy ? 'static' : true}
+          keyboard={!sentinelDeleteBusy}
+          onHide={() => {
+            if (sentinelDeleteBusy) return;
+            setSentinelDeleteTarget(null);
           }}
         >
-          <div className="pipeline-modal">
-            <div className="pipeline-modal-title">Confirm Delete (Imageries downloads)</div>
-            <div className="pipeline-modal-body">
-              <div className="pipeline-modal-section">
-                This will permanently delete{' '}
-                <strong>{sentinelDeleteTarget?.is_dir ? 'the folder' : 'the file'}</strong>:
-                <div className="pipeline-modal-subtext">{sentinelDeleteTarget?.path}</div>
-              </div>
-              <div className="pipeline-modal-section">This action cannot be undone.</div>
+          <Modal.Header closeButton={!sentinelDeleteBusy}>
+            <Modal.Title>Confirm Delete (Imageries downloads)</Modal.Title>
+          </Modal.Header>
+          <Modal.Body>
+            <div>
+              This will permanently delete{' '}
+              <strong>{sentinelDeleteTarget?.is_dir ? 'the folder' : 'the file'}</strong>:
             </div>
-            <div className="pipeline-modal-actions">
-              <button className="btn btn-secondary" onClick={() => setSentinelDeleteTarget(null)} disabled={sentinelDeleteBusy}>
-                Cancel
-              </button>
-              <button
-                className="btn btn-primary pipeline-output-delete-btn"
-                onClick={() => deleteSentinelItem(sentinelDeleteTarget?.path)}
-                disabled={sentinelDeleteBusy}
-              >
-                {sentinelDeleteBusy ? 'Deleting...' : '🗑️ Delete'}
-              </button>
-            </div>
-          </div>
-        </div>
+            <div className="text-muted small mt-1">{sentinelDeleteTarget?.path}</div>
+            <div className="mt-3">This action cannot be undone.</div>
+          </Modal.Body>
+          <Modal.Footer>
+            <Button variant="secondary" onClick={() => setSentinelDeleteTarget(null)} disabled={sentinelDeleteBusy}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              className="pipeline-output-delete-btn"
+              onClick={() => deleteSentinelItem(sentinelDeleteTarget?.path)}
+              disabled={sentinelDeleteBusy}
+            >
+              {sentinelDeleteBusy ? 'Deleting...' : 'Delete'}
+            </Button>
+          </Modal.Footer>
+        </Modal>
       )}
-      <h3 className="group-title">
-        Configuration Manager
-      </h3>
+      <div className="d-flex align-items-center justify-content-between gap-2 flex-wrap">
+        <h3 className="group-title mb-0">Configuration Manager</h3>
+        <Button
+          variant="outline-secondary"
+          size="sm"
+          onClick={onRefreshOutputs}
+          title="Refresh inference outputs, pipeline statuses, and available Step 1/2 job IDs"
+        >
+          Refresh Outputs & Status
+        </Button>
+      </div>
 
       <div className="pipeline-status">
         <div className="pipeline-status-row">
@@ -1044,16 +1055,18 @@ export default function PipelinePanel({
               <span style={{ fontSize: '0.85rem', color: '#666' }}>({imageriesTree.get('')?.items?.length || 0} items)</span>
             )}
           </div>
-          <button
+          <Button
             onClick={(e) => {
               e.stopPropagation();
               refreshSentinelRoot();
             }}
-            className="btn btn-secondary btn-mini"
+            variant="secondary"
+            size="sm"
+            className="btn-mini"
             title="Refresh imageries downloads listing"
           >
             Refresh
-          </button>
+          </Button>
         </div>
 
         {isImageriesExpanded && (
