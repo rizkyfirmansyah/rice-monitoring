@@ -1220,7 +1220,7 @@ const ConfigManagerApp = () => {
                 : 'Message'}
             </strong>
           </Toast.Header>
-          <Toast.Body className={message.type === 'error' ? 'text-white' : ''}>{message.text}</Toast.Body>
+          <Toast.Body className="text-white">{message.text}</Toast.Body>
         </Toast>
       </ToastContainer>
 
