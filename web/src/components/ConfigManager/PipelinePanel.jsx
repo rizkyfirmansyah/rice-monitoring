@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { Alert, Badge, Button, Card, Col, Modal, Row } from 'react-bootstrap';
+import { Alert, Badge, Button, Card, Col, Form, Modal, Row } from 'react-bootstrap';
 
 import { API_BASE_URL, monthOptions, monthsSelectOptions, allMonthsValue, formatDateTimeWithTZ } from './utils';
 import PipelineSequential from './PipelineSequential';
@@ -66,6 +66,7 @@ export default function PipelinePanel({
   trainingSamplesLoading,
   onRefreshTrainingSamplesMeta,
   onUploadTrainingSamplesZip,
+  onSelectTrainingSamplesDataset,
   trainingSamplesUploading,
   setTrainingSamplesUploadFile,
 }) {
@@ -88,6 +89,10 @@ export default function PipelinePanel({
   const [showTrainingSamplesUploadModal, setShowTrainingSamplesUploadModal] = useState(false);
   const [trainingSamplesGeojson, setTrainingSamplesGeojson] = useState(null);
   const [trainingSamplesMapLoading, setTrainingSamplesMapLoading] = useState(false);
+  const [trainingSamplesDatasets, setTrainingSamplesDatasets] = useState([]);
+  const [trainingSamplesDatasetsLoading, setTrainingSamplesDatasetsLoading] = useState(false);
+  const [selectingTrainingSamples, setSelectingTrainingSamples] = useState(false);
+  const [selectedTrainingSamplesPath, setSelectedTrainingSamplesPath] = useState('');
 
   const loadTrainingSamplesGeojson = async () => {
     try {
@@ -224,6 +229,24 @@ export default function PipelinePanel({
     await loadTrainingSamplesGeojson();
   };
 
+  const loadTrainingSamplesDatasets = async () => {
+    try {
+      setTrainingSamplesDatasetsLoading(true);
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.get(`${apiUrl}/api/training-samples/datasets`, { timeout: 15000 });
+      const datasets = Array.isArray(resp?.data?.datasets) ? resp.data.datasets : [];
+      setTrainingSamplesDatasets(datasets);
+      const current = datasets.find((d) => d?.is_current)?.path || '';
+      setSelectedTrainingSamplesPath((prev) => prev || current || '');
+    } catch (e) {
+      console.error('Failed to load training samples datasets:', e);
+      setTrainingSamplesDatasets([]);
+      setSelectedTrainingSamplesPath('');
+    } finally {
+      setTrainingSamplesDatasetsLoading(false);
+    }
+  };
+
   const handleUploadTrainingSamplesZip = async () => {
     const uploaded = await onUploadTrainingSamplesZip();
     if (!uploaded) return;
@@ -233,6 +256,26 @@ export default function PipelinePanel({
     setShowTrainingSamplesMap(true);
     setTrainingSamplesGeojson(null);
     await loadTrainingSamplesGeojson();
+    await loadTrainingSamplesDatasets();
+  };
+
+  const handleSelectTrainingSamplesDataset = async () => {
+    if (!selectedTrainingSamplesPath) return;
+    try {
+      setSelectingTrainingSamples(true);
+      const ok = await onSelectTrainingSamplesDataset(selectedTrainingSamplesPath);
+      if (!ok) return;
+      setShowTrainingSamplesUploadModal(false);
+      setShowTrainingSamplesMap(true);
+      setTrainingSamplesGeojson(null);
+      await Promise.all([
+        loadTrainingSamplesGeojson(),
+        loadTrainingSamplesDatasets(),
+        onRefreshTrainingSamplesMeta?.(),
+      ]);
+    } finally {
+      setSelectingTrainingSamples(false);
+    }
   };
 
   const handleConfirmCancel = () => {
@@ -810,27 +853,94 @@ export default function PipelinePanel({
         <Modal
           show
           centered
-          backdrop={trainingSamplesUploading ? 'static' : true}
-          keyboard={!trainingSamplesUploading}
+          size="lg"
+          backdrop={trainingSamplesUploading || selectingTrainingSamples ? 'static' : true}
+          keyboard={!(trainingSamplesUploading || selectingTrainingSamples)}
           onHide={() => {
-            if (trainingSamplesUploading) return;
+            if (trainingSamplesUploading || selectingTrainingSamples) return;
             setShowTrainingSamplesUploadModal(false);
           }}
+          onShow={loadTrainingSamplesDatasets}
         >
-          <Modal.Header closeButton={!trainingSamplesUploading}>
+          <Modal.Header closeButton={!(trainingSamplesUploading || selectingTrainingSamples)}>
             <Modal.Title>Change Training Samples Shapefile</Modal.Title>
           </Modal.Header>
           <Modal.Body>
-            <div>
-            Choose a zipped shapefile (.zip) containing at least `.shp`, `.shx`, `.prj`, and `.dbf`.
-            </div>
-            <div style={{ marginTop: '0.6rem' }}>
-              <input
-                type="file"
-                accept=".zip,application/zip"
-                onChange={(e) => setTrainingSamplesUploadFile(e.target.files?.[0] || null)}
-                disabled={trainingSamplesUploading}
-              />
+            <Row className="g-3">
+              <Col md={7}>
+                <Card>
+                  <Card.Header className="d-flex justify-content-between align-items-center">
+                    <span className="fw-semibold">Use Existing Dataset</span>
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      onClick={loadTrainingSamplesDatasets}
+                      disabled={trainingSamplesDatasetsLoading || trainingSamplesUploading || selectingTrainingSamples}
+                    >
+                      Refresh
+                    </Button>
+                  </Card.Header>
+                  <Card.Body>
+                    {trainingSamplesDatasetsLoading ? (
+                      <div className="text-muted small">Loading available shapefiles...</div>
+                    ) : trainingSamplesDatasets.length === 0 ? (
+                      <Alert variant="warning" className="mb-0 py-2">
+                        No existing training sample shapefiles found.
+                      </Alert>
+                    ) : (
+                      <div style={{ maxHeight: 260, overflowY: 'auto' }}>
+                        {trainingSamplesDatasets.map((ds) => (
+                          <Form.Check
+                            key={String(ds.path)}
+                            type="radio"
+                            id={`training-samples-ds-${String(ds.path).replace(/[^a-zA-Z0-9_-]/g, '_')}`}
+                            name="training-samples-dataset"
+                            className="mb-2"
+                            disabled={trainingSamplesUploading || selectingTrainingSamples}
+                            checked={String(selectedTrainingSamplesPath) === String(ds.path)}
+                            onChange={() => setSelectedTrainingSamplesPath(String(ds.path))}
+                            label={
+                              <span>
+                                <span className="fw-semibold">{String(ds.name || ds.path)}</span>
+                                {ds.is_current && (
+                                  <Badge bg="success" className="ms-2">
+                                    Current
+                                  </Badge>
+                                )}
+                                <div className="text-muted small" style={{ wordBreak: 'break-all' }}>
+                                  {String(ds.path)}
+                                </div>
+                              </span>
+                            }
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </Card.Body>
+                </Card>
+              </Col>
+              <Col md={5}>
+                <Card>
+                  <Card.Header className="fw-semibold">Upload New Dataset</Card.Header>
+                  <Card.Body>
+                    <div className="small text-muted">
+                      Choose a zipped shapefile (.zip) containing at least <code>.shp</code>, <code>.shx</code>,{' '}
+                      <code>.prj</code>, and <code>.dbf</code>.
+                    </div>
+                    <div className="mt-2">
+                      <input
+                        type="file"
+                        accept=".zip,application/zip"
+                        onChange={(e) => setTrainingSamplesUploadFile(e.target.files?.[0] || null)}
+                        disabled={trainingSamplesUploading || selectingTrainingSamples}
+                      />
+                    </div>
+                  </Card.Body>
+                </Card>
+              </Col>
+            </Row>
+            <div className="text-muted small mt-3">
+              Tip: select an existing uploaded dataset first; upload only when none of the existing files are suitable.
             </div>
           </Modal.Body>
           <Modal.Footer>
@@ -839,12 +949,29 @@ export default function PipelinePanel({
               onClick={() => {
                 setShowTrainingSamplesUploadModal(false);
                 setTrainingSamplesUploadFile(null);
+                setSelectedTrainingSamplesPath('');
               }}
-              disabled={trainingSamplesUploading}
+              disabled={trainingSamplesUploading || selectingTrainingSamples}
             >
               Cancel
             </Button>
-            <Button variant="primary" onClick={handleUploadTrainingSamplesZip} disabled={trainingSamplesUploading}>
+            <Button
+              variant="outline-primary"
+              onClick={handleSelectTrainingSamplesDataset}
+              disabled={
+                trainingSamplesUploading ||
+                selectingTrainingSamples ||
+                trainingSamplesDatasetsLoading ||
+                !selectedTrainingSamplesPath
+              }
+            >
+              {selectingTrainingSamples ? 'Applying...' : 'Use Selected Dataset'}
+            </Button>
+            <Button
+              variant="primary"
+              onClick={handleUploadTrainingSamplesZip}
+              disabled={trainingSamplesUploading || selectingTrainingSamples}
+            >
               {trainingSamplesUploading ? 'Uploading...' : 'Upload & Use for Training'}
             </Button>
           </Modal.Footer>

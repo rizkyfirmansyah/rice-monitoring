@@ -190,6 +190,38 @@ const ConfigManagerApp = () => {
     }
   };
 
+  const selectTrainingSamplesDataset = async (shpPath) => {
+    const target = String(shpPath || '').trim();
+    if (!target) {
+      setMessage({ type: 'error', text: 'Please select a shapefile first.' });
+      return false;
+    }
+    try {
+      setMessage({ type: '', text: '' });
+      const apiUrl = API_BASE_URL || '';
+      const response = await axios.post(
+        `${apiUrl}/api/training-samples/select`,
+        { path: target },
+        { timeout: 15000, headers: { 'Content-Type': 'application/json' } }
+      );
+      setEditing((prev) => ({ ...prev, BALI_TRAIN_SAMPLES_SHP: target }));
+      await Promise.all([loadTrainingSamplesMeta(), loadConfig(), loadSchema()]);
+      setMessage({
+        type: 'success',
+        text: response?.data?.message || 'Training samples source updated.',
+      });
+      setTimeout(() => setMessage({ type: '', text: '' }), 3500);
+      return true;
+    } catch (error) {
+      const detail = error?.response?.data?.detail;
+      const errorMsg = error.response
+        ? detail || `Server error: ${error.response.status} - ${error.message}`
+        : `Network error: ${error.message}`;
+      setMessage({ type: 'error', text: `Failed to select training samples: ${errorMsg}` });
+      return false;
+    }
+  };
+
   const loadMasterSchedule = () => {
     setScheduleTime('01:00');
     setScheduleNextRunTime(null);
@@ -1267,6 +1299,7 @@ const ConfigManagerApp = () => {
             trainingSamplesLoading={trainingSamplesLoading}
             onRefreshTrainingSamplesMeta={loadTrainingSamplesMeta}
             onUploadTrainingSamplesZip={uploadTrainingSamplesZip}
+            onSelectTrainingSamplesDataset={selectTrainingSamplesDataset}
             trainingSamplesUploading={trainingSamplesUploading}
             setTrainingSamplesUploadFile={setTrainingSamplesUploadFile}
           />

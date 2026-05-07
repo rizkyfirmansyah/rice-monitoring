@@ -688,6 +688,10 @@ class MasterPipelineScheduleRequest(BaseModel):
     interval_days: int = 30
 
 
+class TrainingSamplesSelectRequest(BaseModel):
+    path: str
+
+
 def _parse_hhmm(value: str) -> tuple[int, int]:
     try:
         parts = (value or "").strip().split(":")
@@ -1613,6 +1617,29 @@ def _resolve_training_samples_shp() -> Path:
     return _project_root_dir() / p
 
 
+def _training_samples_base_dir() -> Path:
+    base_dir = Path(os.environ.get("BALI_BASE_DIR", "/app/data"))
+    return base_dir / "training"
+
+
+def _list_training_samples_candidates() -> List[Path]:
+    base = _training_samples_base_dir()
+    if not base.exists():
+        return []
+    out: List[Path] = []
+    try:
+        # Keep this bounded and focused to training assets only.
+        for p in base.rglob("*.shp"):
+            if not p.is_file():
+                continue
+            if "__MACOSX" in p.parts or p.name.startswith("._"):
+                continue
+            out.append(p.resolve())
+    except Exception:
+        return []
+    return out
+
+
 def _safe_label_counts(gdf) -> Dict[str, int]:
     import pandas as pd
 
@@ -1722,6 +1749,101 @@ def training_samples_preview():
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to preview training samples: {e}")
+
+
+@app.get("/api/training-samples/datasets")
+def training_samples_datasets():
+    current = _resolve_training_samples_shp().resolve()
+    candidates = _list_training_samples_candidates()
+    if current.exists() and current not in candidates:
+        candidates.append(current)
+
+    entries: List[Dict[str, Any]] = []
+    for p in candidates:
+        try:
+            st = p.stat()
+            entries.append(
+                {
+                    "path": str(p),
+                    "name": p.stem,
+                    "dir": str(p.parent),
+                    "size_bytes": int(st.st_size),
+                    "updated_at": datetime.utcfromtimestamp(st.st_mtime).isoformat() + "Z",
+                    "is_current": bool(p == current),
+                }
+            )
+        except Exception:
+            continue
+
+    entries.sort(
+        key=lambda x: (
+            0 if bool(x.get("is_current")) else 1,
+            str(x.get("updated_at") or ""),
+        ),
+        reverse=False,
+    )
+    # Keep current first; others newest-first.
+    if len(entries) > 1:
+        current_entries = [e for e in entries if e.get("is_current")]
+        other_entries = [e for e in entries if not e.get("is_current")]
+        other_entries.sort(key=lambda e: str(e.get("updated_at") or ""), reverse=True)
+        entries = current_entries + other_entries
+
+    return {
+        "base_dir": str(_training_samples_base_dir()),
+        "current_path": str(current),
+        "datasets": entries,
+    }
+
+
+@app.post("/api/training-samples/select")
+def training_samples_select(req: TrainingSamplesSelectRequest):
+    raw = str(req.path or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="path is required")
+    target = Path(raw).resolve()
+    if not target.exists() or not target.is_file() or target.suffix.lower() != ".shp":
+        raise HTTPException(status_code=400, detail=f"Invalid shapefile path: {target}")
+
+    allowed_root = _training_samples_base_dir().resolve()
+    try:
+        target.relative_to(allowed_root)
+    except Exception:
+        # For safety, only allow selecting datasets from training base dir.
+        raise HTTPException(status_code=400, detail=f"Selected file must be under {allowed_root}")
+
+    if SessionLocal is None:
+        raise HTTPException(status_code=500, detail="Database not configured; cannot persist BALI_TRAIN_SAMPLES_SHP.")
+
+    db = SessionLocal()
+    try:
+        key = "BALI_TRAIN_SAMPLES_SHP"
+        row = db.query(ConfigVar).filter(ConfigVar.key == key).first()
+        if row is None:
+            row = ConfigVar(key=key, value=str(target))
+            db.add(row)
+        else:
+            row.value = str(target)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to save config var: {e}")
+    finally:
+        db.close()
+
+    os.environ["BALI_TRAIN_SAMPLES_SHP"] = str(target)
+    try:
+        from app.services import config_store
+
+        config_store.refresh()
+    except Exception:
+        pass
+
+    return {
+        "success": True,
+        "message": "Training samples source updated successfully.",
+        "shp_path": str(target),
+    }
 
 
 @app.get("/api/training-samples/geojson")
