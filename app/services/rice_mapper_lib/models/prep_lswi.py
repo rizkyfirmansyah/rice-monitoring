@@ -8,6 +8,7 @@ LSWI stack regrid for inference (equivalent to main_lswi.py --inference).
 
 from __future__ import annotations
 
+import gc
 import logging
 import re
 import warnings
@@ -23,6 +24,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import rasterio
 from rasterio.features import rasterize
+from rasterio.windows import Window
 
 from .paths import RiceMapperPaths
 from .prep_common import (
@@ -43,6 +45,7 @@ SUBPROV_FIELD_KEY = "BALI_SUBPROV_FIELD"
 AOI_NAMES_KEY = "BALI_AOI_NAMES"
 LSWI_TRAIN_PARQUET_KEY = "BALI_LSWI_TRAIN_PARQUET"
 INFERENCE_EXPORT_CHUNK_ROWS_KEY = "INFERENCE_EXPORT_CHUNK_ROWS"
+PREP_TEMPORAL_ROW_CHUNK_KEY = "PREP_TEMPORAL_ROW_CHUNK"
 
 
 def reproject_lswi_stack_to_template(
@@ -281,29 +284,56 @@ def write_temporal_summary_rasters(
     prof = profile.copy()
     prof.update(count=1, dtype="float32", nodata=nodata, compress="DEFLATE")
 
-    valid = np.isfinite(stack)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", category=RuntimeWarning)
-        med = np.nanmedian(stack, axis=0).astype("float32")
-        mn = np.nanmin(stack, axis=0).astype("float32")
-        mx = np.nanmax(stack, axis=0).astype("float32")
-    amp = (mx - mn).astype("float32")
+    nb, H, W = int(stack.shape[0]), int(stack.shape[1]), int(stack.shape[2])
+    prof.setdefault("height", H)
+    prof.setdefault("width", W)
+    chunk_rows = max(64, int(config_store.get_int(PREP_TEMPORAL_ROW_CHUNK_KEY, 384) or 384))
 
-    no_valid = ~np.any(valid, axis=0)
-    med[no_valid] = nodata
-    mn[no_valid] = nodata
-    mx[no_valid] = nodata
-    amp[no_valid] = nodata
+    log.info(
+        f"[rice_mapper_lib] prep_lswi: temporal composites row_chunk={chunk_rows} grid={H}x{W} bands={nb}"
+    )
 
     out_median = paths.lswi_dir / f"{aoi_slug}_lswi_temporal_median.tif"
     out_min = paths.lswi_dir / f"{aoi_slug}_lswi_temporal_min.tif"
     out_max = paths.lswi_dir / f"{aoi_slug}_lswi_temporal_max.tif"
     out_amp = paths.lswi_dir / f"{aoi_slug}_lswi_temporal_amp.tif"
 
-    for out_path, arr in ((out_median, med), (out_min, mn), (out_max, mx), (out_amp, amp)):
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        with rasterio.open(out_path, "w", **prof) as dst:
-            dst.write(arr, 1)
+    for p in (out_median, out_min, out_max, out_amp):
+        p.parent.mkdir(parents=True, exist_ok=True)
+
+    # Stripe along rows: avoids full-plane (bands,H,W) boolean/float temporaries from global nanmedian/isfinite.
+    with (
+        rasterio.open(out_median, "w", **prof) as dst_med,
+        rasterio.open(out_min, "w", **prof) as dst_mn,
+        rasterio.open(out_max, "w", **prof) as dst_mx,
+        rasterio.open(out_amp, "w", **prof) as dst_amp,
+    ):
+        for hs in range(0, H, chunk_rows):
+            he = min(hs + chunk_rows, H)
+            sub = stack[:, hs:he, :]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", category=RuntimeWarning)
+                stripe_med = np.nanmedian(sub, axis=0).astype("float32", copy=False)
+                stripe_mn = np.nanmin(sub, axis=0).astype("float32", copy=False)
+                stripe_mx = np.nanmax(sub, axis=0).astype("float32", copy=False)
+            stripe_amp = (stripe_mx - stripe_mn).astype("float32", copy=False)
+            nv = ~np.isfinite(stripe_med)
+            stripe_med = np.asarray(stripe_med, dtype="float32", order="C")
+            stripe_mn = np.asarray(stripe_mn, dtype="float32", order="C")
+            stripe_mx = np.asarray(stripe_mx, dtype="float32", order="C")
+            stripe_amp = np.asarray(stripe_amp, dtype="float32", order="C")
+            stripe_med[nv] = nodata
+            stripe_mn[nv] = nodata
+            stripe_mx[nv] = nodata
+            stripe_amp[nv] = nodata
+
+            win = Window(col_off=0, row_off=hs, width=W, height=he - hs)
+            dst_med.write(stripe_med, 1, window=win)
+            dst_mn.write(stripe_mn, 1, window=win)
+            dst_mx.write(stripe_mx, 1, window=win)
+            dst_amp.write(stripe_amp, 1, window=win)
+
+    for out_path in (out_median, out_min, out_max, out_amp):
         log.info(f"[rice_mapper_lib] prep_lswi: wrote temporal composite {out_path}")
 
     return {
@@ -475,6 +505,8 @@ def run_lswi_prep_inference(
         profile=tmpl_profile,
         logger=log,
     )
+    del stack
+    gc.collect()
     window_outputs = write_window_composites_from_merged(
         paths=paths,
         year=int(year),
