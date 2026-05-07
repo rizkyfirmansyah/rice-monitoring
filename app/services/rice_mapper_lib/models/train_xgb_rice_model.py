@@ -22,6 +22,8 @@ from xgboost import XGBClassifier
 
 from .paths import RiceMapperPaths
 from .prep_dem import run_dem_prep_inference
+from .prep_ndvi import run_ndvi_prep_inference
+from .prep_lswi import run_lswi_prep_inference
 from app.services import config_store
 
 std_logger = logging.getLogger(__name__)
@@ -433,6 +435,37 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     ndvi_path = next((p for p in ndvi_candidates if _parquet_has_col(p, "pixel_id")), ndvi_path)
     lswi_candidates = [lswi_path, paths.lswi_inference_parquet, paths.lswi_dir / "_lswi.parquet"]
     lswi_path = next((p for p in lswi_candidates if _parquet_has_col(p, "pixel_id")), lswi_path)
+
+    # Auto-build NDVI/LSWI parquet fallback when legacy training parquet is missing.
+    if not _parquet_has_col(ndvi_path, "pixel_id"):
+        try:
+            ndvi_build = run_ndvi_prep_inference(
+                paths=paths,
+                aoi_names=list(paths.aoi_names or [paths.aoi_slug]),
+                write_inference_tif=True,
+                logger=log,
+            )
+            built_ndvi = Path(str(ndvi_build.get("ndvi_parquet") or ""))
+            if _parquet_has_col(built_ndvi, "pixel_id"):
+                ndvi_path = built_ndvi
+                log.info(f"[rice_mapper_lib] train_xgb: NDVI auto-build fallback -> {ndvi_path}")
+        except Exception as e:
+            log.warning(f"[rice_mapper_lib] train_xgb: NDVI auto-build fallback failed: {e}")
+
+    if not _parquet_has_col(lswi_path, "pixel_id"):
+        try:
+            lswi_build = run_lswi_prep_inference(
+                paths=paths,
+                aoi_names=list(paths.aoi_names or [paths.aoi_slug]),
+                write_inference_tif=True,
+                logger=log,
+            )
+            built_lswi = Path(str(lswi_build.get("lswi_parquet") or ""))
+            if _parquet_has_col(built_lswi, "pixel_id"):
+                lswi_path = built_lswi
+                log.info(f"[rice_mapper_lib] train_xgb: LSWI auto-build fallback -> {lswi_path}")
+        except Exception as e:
+            log.warning(f"[rice_mapper_lib] train_xgb: LSWI auto-build fallback failed: {e}")
 
     # Ensure DEM parquet is also compatible.
     if not _parquet_has_col(dem_path, "pixel_id"):
