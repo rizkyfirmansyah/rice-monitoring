@@ -6,7 +6,7 @@ from fastapi.responses import HTMLResponse, FileResponse
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from datetime import timedelta
 import logging
@@ -1628,6 +1628,57 @@ def _safe_label_counts(gdf) -> Dict[str, int]:
     return {str(int(k)): int(v) for k, v in vc.items()}
 
 
+def _json_safe_scalar(value: Any) -> Any:
+    """Normalize scalars that are not JSON serializable (Timestamp/date/time-like, NaN)."""
+    try:
+        import pandas as pd
+    except Exception:
+        pd = None  # type: ignore
+
+    if value is None:
+        return None
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if pd is not None:
+        # pandas Timestamp/NaT and similar extension scalars
+        if isinstance(value, pd.Timestamp):
+            return None if pd.isna(value) else value.to_pydatetime().isoformat()
+        if isinstance(value, pd.Timedelta):
+            return None if pd.isna(value) else str(value)
+        try:
+            if pd.isna(value):
+                return None
+        except Exception:
+            pass
+    # Convert numpy scalars (int64/float64/bool_) to plain Python types.
+    try:
+        return value.item()  # type: ignore[attr-defined]
+    except Exception:
+        return value
+
+
+def _gdf_geojson_safe(gdf) -> Dict[str, Any]:
+    """
+    Convert GeoDataFrame to GeoJSON dict while sanitizing non-JSON column values
+    (notably pandas Timestamp/NaT in attribute columns).
+    """
+    import pandas as pd
+
+    safe = gdf.copy()
+    geom_col = safe.geometry.name if getattr(safe, "geometry", None) is not None else "geometry"
+    for col in safe.columns:
+        if str(col) == str(geom_col):
+            continue
+        s = safe[col]
+        if pd.api.types.is_datetime64_any_dtype(s):
+            safe[col] = s.apply(lambda x: None if pd.isna(x) else pd.Timestamp(x).isoformat())
+        elif pd.api.types.is_timedelta64_dtype(s):
+            safe[col] = s.apply(lambda x: None if pd.isna(x) else str(x))
+        else:
+            safe[col] = s.apply(_json_safe_scalar)
+    return json.loads(safe.to_json())
+
+
 @app.get("/api/training-samples/preview")
 def training_samples_preview():
     try:
@@ -1656,7 +1707,7 @@ def training_samples_preview():
             )
         # Include vector layer payload so the UI can render a true map preview
         # with current training samples.
-        geojson = json.loads(gdf_4326.to_json())
+        geojson = _gdf_geojson_safe(gdf_4326)
         return {
             "path": str(shp_path),
             "exists": True,
@@ -1688,7 +1739,7 @@ def training_samples_geojson():
         if gdf.crs is None:
             raise HTTPException(status_code=400, detail="Training samples shapefile has no CRS.")
         gdf_4326 = gdf.to_crs(epsg=4326)
-        return {"geojson": json.loads(gdf_4326.to_json())}
+        return {"geojson": _gdf_geojson_safe(gdf_4326)}
     except HTTPException:
         raise
     except Exception as e:
