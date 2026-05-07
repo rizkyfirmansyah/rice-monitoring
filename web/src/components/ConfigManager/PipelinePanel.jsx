@@ -802,8 +802,8 @@ export default function PipelinePanel({
           disableBackdropClose={trainingSamplesUploading}
           actions={
             <>
-              <button
-                className="btn btn-secondary"
+              <Button
+                variant="secondary"
                 onClick={() => {
                   setShowTrainingSamplesUploadModal(false);
                   setTrainingSamplesUploadFile(null);
@@ -811,10 +811,10 @@ export default function PipelinePanel({
                 disabled={trainingSamplesUploading}
               >
                 Cancel
-              </button>
-              <button className="btn btn-primary" onClick={onUploadTrainingSamplesZip} disabled={trainingSamplesUploading}>
+              </Button>
+              <Button variant="primary" onClick={onUploadTrainingSamplesZip} disabled={trainingSamplesUploading}>
                 {trainingSamplesUploading ? 'Uploading...' : 'Upload & Use for Training'}
-              </button>
+              </Button>
             </>
           }
         >

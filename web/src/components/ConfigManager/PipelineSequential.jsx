@@ -155,7 +155,12 @@ export default function PipelineSequential({
               }
               onChange={(selectedOptions) => {
                 const values = selectedOptions ? selectedOptions.map((opt) => opt.value) : ['s1'];
-                setPipelineRequest((prev) => ({ ...prev, collection: values }));
+                const hasS2 = values.includes('s2');
+                setPipelineRequest((prev) => ({
+                  ...prev,
+                  collection: values,
+                  s2_l2a_ndvi_enabled: hasS2,
+                }));
               }}
               options={[
                 { value: 's1', label: 'Sentinel-1 (S1)' },
