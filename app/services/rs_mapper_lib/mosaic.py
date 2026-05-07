@@ -2,18 +2,25 @@ from __future__ import annotations
 
 import os
 import re
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 import numpy as np
 import rasterio
 from rasterio.crs import CRS
 from rasterio.io import MemoryFile
 from rasterio.merge import merge
-from rasterio.warp import Resampling, calculate_default_transform, reproject
+from rasterio.warp import Resampling, calculate_default_transform, reproject, transform_bounds
+from rasterio.windows import Window, from_bounds, transform as window_transform
 
-from .utils import iter_date_doy_dirs, normalize_workdir
+from .utils import (
+    aoi_bbox_wgs84_from_shapefile,
+    iter_date_doy_dirs,
+    normalize_aoi_names,
+    normalize_workdir,
+)
 from .utils import sanitize_rasterio_profile_for_write
 
 
@@ -46,6 +53,12 @@ class MosaicConfig:
     dst_res: float = 30.0
     reproject_threads: int = 2
     skip_if_exists: bool = True
+    # When True and aoi_names is set, crop each daily mosaic to the WGS84 bbox of those
+    # districts (same source as /api/districts?include_bbox=true + district.shp).
+    clip_to_aoi: bool = True
+    aoi_names: Optional[List[str]] = None
+    district_shp: Optional[str] = None
+    district_field: str = "district"
 
 
 class HLSMosaicer:
@@ -179,6 +192,62 @@ class HLSMosaicer:
             if self.logger:
                 self.logger.warning(f"mosaic produced empty output: band={band} date={date_doy} shape={mosaic.shape}")
             return None
+
+        aoi_list = normalize_aoi_names(cfg.aoi_names)
+        if cfg.clip_to_aoi and aoi_list:
+            vshp = Path(str(cfg.district_shp)) if cfg.district_shp else Path(workdir) / "boundaries" / "administrative" / "district.shp"
+            if not vshp.exists():
+                fb = Path("/app/data/boundaries/administrative/district.shp")
+                vshp = fb if fb.exists() else vshp
+            clip_bounds = aoi_bbox_wgs84_from_shapefile(
+                shp_path=vshp,
+                aoi_names=aoi_list,
+                district_field=str(cfg.district_field or "district"),
+            )
+            if clip_bounds is not None:
+                west, south, east, north = clip_bounds
+                try:
+                    x0, y0, x1, y1 = transform_bounds(
+                        CRS.from_epsg(4326), dst_crs, west, south, east, north, densify_pts=21
+                    )
+                except Exception:
+                    x0, y0, x1, y1 = transform_bounds(CRS.from_epsg(4326), dst_crs, west, south, east, north)
+                h, w = int(mosaic.shape[1]), int(mosaic.shape[2])
+                win = from_bounds(x0, y0, x1, y1, out_trans).intersection(Window(0, 0, w, h))
+                if win.width <= 0 or win.height <= 0:
+                    if self.logger:
+                        self.logger.warning(
+                            f"mosaic AOI clip empty window band={band} date={date_doy} "
+                            f"bounds_wgs84={clip_bounds}"
+                        )
+                else:
+                    # Keep array slicing and geotransform strictly aligned:
+                    # build an integer window first, then use the SAME window for both.
+                    row_off = max(0, int(math.floor(win.row_off)))
+                    col_off = max(0, int(math.floor(win.col_off)))
+                    row_max = min(h, int(math.ceil(win.row_off + win.height)))
+                    col_max = min(w, int(math.ceil(win.col_off + win.width)))
+                    int_h = max(0, row_max - row_off)
+                    int_w = max(0, col_max - col_off)
+                    if int_h <= 0 or int_w <= 0:
+                        if self.logger:
+                            self.logger.warning(
+                                f"mosaic AOI clip produced non-positive integer window band={band} date={date_doy} "
+                                f"raw_window={win}"
+                            )
+                    else:
+                        win_i = Window(col_off=col_off, row_off=row_off, width=int_w, height=int_h)
+                        mosaic = mosaic[:, row_off:row_max, col_off:col_max]
+                        out_trans = window_transform(win_i, out_trans)
+                    if self.logger:
+                        self.logger.debug(
+                            f"mosaic AOI clip band={band} date={date_doy} window=({row_off},{col_off},{row_max},{col_max})"
+                        )
+            elif self.logger:
+                self.logger.warning(
+                    f"mosaic AOI clip skipped (no bbox match) band={band} date={date_doy} aoi={aoi_list} shp={vshp}"
+                )
+
         first_profile.update(
             {
                 "height": mosaic.shape[1],

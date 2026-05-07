@@ -9,6 +9,10 @@ NDVI stack regrid for inference (equivalent to main_ndvi.py --inference).
 from __future__ import annotations
 
 import logging
+import re
+import warnings
+from datetime import date, timedelta
+from calendar import month_abbr
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -22,6 +26,7 @@ from .paths import RiceMapperPaths
 from .prep_common import (
     read_template_profile,
     reproject_multiband_to_template,
+    reproject_to_template,
     write_multiband_tif,
 )
 
@@ -238,6 +243,137 @@ def build_inference_data(
     }
 
 
+def write_temporal_summary_rasters(
+    *,
+    paths: RiceMapperPaths,
+    aoi_slug: str,
+    stack: np.ndarray,
+    profile: Dict[str, Any],
+    logger: Optional[Any] = None,
+) -> Dict[str, str]:
+    """
+    Write deterministic AOI temporal composites from NDVI stack bands.
+    - median across valid bands
+    - min/max across valid bands
+    - amplitude = max - min
+    """
+    log = logger or std_logger
+    nodata = float(profile.get("nodata", np.nan))
+    prof = profile.copy()
+    prof.update(count=1, dtype="float32", nodata=nodata, compress="DEFLATE")
+
+    valid = np.isfinite(stack)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        med = np.nanmedian(stack, axis=0).astype("float32")
+        mn = np.nanmin(stack, axis=0).astype("float32")
+        mx = np.nanmax(stack, axis=0).astype("float32")
+    amp = (mx - mn).astype("float32")
+
+    no_valid = ~np.any(valid, axis=0)
+    med[no_valid] = nodata
+    mn[no_valid] = nodata
+    mx[no_valid] = nodata
+    amp[no_valid] = nodata
+
+    out_median = paths.ndvi_dir / f"{aoi_slug}_ndvi_temporal_median.tif"
+    out_min = paths.ndvi_dir / f"{aoi_slug}_ndvi_temporal_min.tif"
+    out_max = paths.ndvi_dir / f"{aoi_slug}_ndvi_temporal_max.tif"
+    out_amp = paths.ndvi_dir / f"{aoi_slug}_ndvi_temporal_amp.tif"
+
+    for out_path, arr in ((out_median, med), (out_min, mn), (out_max, mx), (out_amp, amp)):
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with rasterio.open(out_path, "w", **prof) as dst:
+            dst.write(arr, 1)
+        log.info(f"[rice_mapper_lib] prep_ndvi: wrote temporal composite {out_path}")
+
+    return {
+        "median": str(out_median),
+        "min": str(out_min),
+        "max": str(out_max),
+        "amp": str(out_amp),
+    }
+
+
+def write_window_composites_from_merged(
+    *,
+    paths: RiceMapperPaths,
+    year: int,
+    frequency_days: int,
+    tpl_path: Path,
+    shp_path: Path,
+    subprov_field: str,
+    aoi_names: List[str],
+    index_name: str = "NDVI",
+    logger: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Write AOI single-band composites per temporal window, named like:
+      <AOI>_ndvi_temporal_{median|min|max|amp}_{MonYY}_{XXXd}.tif
+
+    Sources are Step-2 merge outputs:
+      merged_<INDEX>_<YEAR>_doyXXX.tif          (median)
+      merged_<INDEX>_<YEAR>_doyXXX_{min|max|amp}.tif
+    """
+    log = logger or std_logger
+    idx_u = str(index_name).upper()
+    idx_l = str(index_name).lower()
+    base = Path(config_store.get_str("VALID_VALUES_DATA_DIR", str(paths.base / "mosaic_imageries")))
+    merged_dir = base / f"{int(frequency_days)}day" / f"{int(year)}"
+    med_files = sorted(list(merged_dir.glob(f"merged_{idx_u}_{int(year)}_doy[0-9][0-9][0-9].tif")))
+    if not med_files:
+        log.warning(f"[rice_mapper_lib] prep_{idx_l}: no merged window rasters found under {merged_dir}")
+        return {"ok": False, "reason": f"missing_merged:{merged_dir}"}
+
+    subprov = gpd.read_file(shp_path)
+    subprov_sel = subprov[subprov[subprov_field].isin(aoi_names)]
+    if subprov_sel.empty:
+        raise ValueError(f"No sub-province in {aoi_names} found in {shp_path}.")
+    with rasterio.open(tpl_path) as tmpl:
+        tpl_crs = tmpl.crs
+        H_t, W_t = tmpl.height, tmpl.width
+        transform = tmpl.transform
+        tpl_profile = tmpl.profile.copy()
+    subprov_sel = subprov_sel.to_crs(tpl_crs)
+    shapes = [(geom, 1) for geom in subprov_sel.geometry if geom is not None and not geom.is_empty]
+    mask = rasterize(shapes, out_shape=(H_t, W_t), transform=transform, fill=0, dtype="uint8")
+    nodata_raw = tpl_profile.get("nodata", np.nan)
+    nodata = np.nan if nodata_raw is None else float(nodata_raw)
+    out_profile = tpl_profile.copy()
+    out_profile.update(count=1, dtype="float32", nodata=nodata, compress="DEFLATE", tiled=True)
+
+    written: List[str] = []
+    for med_path in med_files:
+        stem = med_path.stem
+        m = re.search(r"doy(\d{3})$", stem)
+        if not m:
+            continue
+        doy = int(m.group(1))
+        dt = date(int(year), 1, 1) + timedelta(days=int(doy))
+        monyy = f"{month_abbr[int(dt.month)]}{str(dt.year)[2:]}"
+
+        src_map = {
+            "median": med_path,
+            "min": Path(str(med_path).replace(".tif", "_min.tif")),
+            "max": Path(str(med_path).replace(".tif", "_max.tif")),
+            "amp": Path(str(med_path).replace(".tif", "_amp.tif")),
+        }
+        for stat, src in src_map.items():
+            if not src.exists():
+                log.warning(f"[rice_mapper_lib] prep_{idx_l}: missing merged stat raster: {src}")
+                continue
+            arr, _ = reproject_to_template(src, tpl_path, dtype="float32")
+            arr = arr.astype("float32", copy=False)
+            arr[mask == 0] = np.nan
+
+            out_path = paths.ndvi_dir / f"{paths.aoi_slug}_{idx_l}_temporal_{stat}_{monyy}_{int(frequency_days)}d.tif"
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            with rasterio.open(out_path, "w", **out_profile) as dst:
+                dst.write(arr, 1)
+            written.append(str(out_path))
+    return {"ok": True, "written": len(written), "outputs": written, "merged_dir": str(merged_dir)}
+
+
 def run_ndvi_prep_inference(
     *,
     paths: RiceMapperPaths,
@@ -310,11 +446,36 @@ def run_ndvi_prep_inference(
 
     infer_parquet = paths.ndvi_inference_parquet
     infer_tif = paths.ndvi_dir / f"{paths.aoi_slug}_ndvi.tif"
+    composite_days = int(config_store.get_int("VALID_VALUES_FREQUENCY", 30))
+    temporal = write_temporal_summary_rasters(
+        paths=paths,
+        aoi_slug=paths.aoi_slug,
+        stack=stack,
+        profile=tmpl_profile,
+        logger=log,
+    )
+    window_outputs = write_window_composites_from_merged(
+        paths=paths,
+        year=int(year),
+        frequency_days=int(composite_days),
+        tpl_path=tpl_path,
+        shp_path=shp_path,
+        subprov_field=field,
+        aoi_names=names,
+        index_name="NDVI",
+        logger=log,
+    )
 
     return {
         "ndvi_template_tif": str(template_tif_path),
         "ndvi_parquet": str(infer_parquet),
         "ndvi_tif": str(infer_tif) if write_inference_tif else None,
+        "ndvi_temporal_median_tif": temporal["median"],
+        "ndvi_temporal_min_tif": temporal["min"],
+        "ndvi_temporal_max_tif": temporal["max"],
+        "ndvi_temporal_amp_tif": temporal["amp"],
+        "temporal_composite_days": composite_days,
+        "ndvi_window_composites": window_outputs,
         "aoi_slug": paths.aoi_slug,
         "nbands": nbands,
     }
