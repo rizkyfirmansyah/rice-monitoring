@@ -1,8 +1,14 @@
 import React, { useState } from "react";
 import Select from "react-select";
 import { Button, Card, Form, Modal } from "react-bootstrap";
-import { monthOptions, monthsSelectOptions, allMonthsValue } from "./utils";
-import { formatDateTimeWithTZ } from "./utils";
+import {
+    monthOptions,
+    monthsSelectOptions,
+    allMonthsValue,
+    formatDateTimeWithTZ,
+    MIN_FREQUENCY_DAYS,
+    clampFrequencyDays,
+} from "./utils";
 
 export default function PipelineSequential({
     pipelineSummary,
@@ -271,11 +277,17 @@ export default function PipelineSequential({
                 disabled={frequencyLocked}
                 onChange={(e) => setPipelineRequest((prev) => ({ ...prev, frequency: e.target.value }))}
                 onBlur={() => {
-                  if (!frequencyLocked) applyMasterSchedule();
+                  if (frequencyLocked) return;
+                  const clamped = clampFrequencyDays(pipelineRequest.frequency);
+                  if (Number(pipelineRequest.frequency) !== clamped) {
+                    setPipelineRequest((prev) => ({ ...prev, frequency: clamped }));
+                  }
+                  applyMasterSchedule();
                 }}
-                min="1"
+                min={MIN_FREQUENCY_DAYS}
+                step="1"
                 style={{ width: '140px' }}
-                title="Scheduler repeat interval in days"
+                title={`Scheduler repeat interval in days (minimum ${MIN_FREQUENCY_DAYS})`}
               />
               {frequencyLocked ? (
                 <button
@@ -299,7 +311,7 @@ export default function PipelineSequential({
                 </button>
               )}
               <span style={{ fontSize: '0.85rem', color: '#666' }}>
-                Applies to auto schedule interval
+                Applies to auto schedule interval (minimum {MIN_FREQUENCY_DAYS} days)
               </span>
             </div>
           </div>
@@ -320,7 +332,7 @@ export default function PipelineSequential({
                 title={`Master pipeline schedule time (${scheduleTimezone})`}
               />
               <span style={{ fontSize: '0.85rem', color: '#666' }}>
-                Uses <strong>Frequency (days)</strong> above (every {Number(pipelineRequest.frequency || 30)} days)
+                Uses <strong>Frequency (days)</strong> above (every {clampFrequencyDays(pipelineRequest.frequency)} days)
               </span>
               {scheduleLocked ? (
                 <button
@@ -495,7 +507,7 @@ export default function PipelineSequential({
               <strong>Run Automatically (all steps)</strong> executes sequentially (Step 1 → Step 2 → Step 3 → Step 4) and arms cron runs.
             </div>
             <div>
-              <strong>Auto schedule:</strong> {scheduleTime} every {Number(pipelineRequest.frequency || 30)} days ({scheduleTimezone})
+              <strong>Auto schedule:</strong> {scheduleTime} every {clampFrequencyDays(pipelineRequest.frequency)} days ({scheduleTimezone})
               {scheduleNextRunTime ? ` • next: ${formatDateTimeWithTZ(scheduleNextRunTime, displayTimezone)}` : ''}
               {scheduleLocked ? '' : ' • not applied yet'}
             </div>

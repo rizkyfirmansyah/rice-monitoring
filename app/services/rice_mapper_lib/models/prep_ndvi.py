@@ -383,11 +383,18 @@ def run_ndvi_prep_inference(
     subprov_field: Optional[str] = None,
     aoi_names: Optional[List[str]] = None,
     data_year: Optional[int] = None,
+    frequency_days: Optional[int] = None,
     write_inference_tif: bool = True,
     logger: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Run NDVI stack regrid for inference (equivalent to main_ndvi.py --inference).
+
+    Args:
+        frequency_days: Composite cadence (days) for window composites. When provided,
+            this overrides the VALID_VALUES_FREQUENCY env fallback so the cadence
+            stays consistent with the resolved step config from service.py
+            (merge_year / count_valid / create_valid_values_cog).
 
     Returns:
         Dict with keys: ndvi_template_tif, ndvi_parquet, ndvi_tif (if written), aoi_slug, nbands.
@@ -446,7 +453,11 @@ def run_ndvi_prep_inference(
 
     infer_parquet = paths.ndvi_inference_parquet
     infer_tif = paths.ndvi_dir / f"{paths.aoi_slug}_ndvi.tif"
-    composite_days = int(config_store.get_int("VALID_VALUES_FREQUENCY", 30))
+    composite_days = (
+        int(frequency_days)
+        if frequency_days is not None
+        else int(config_store.get_int("VALID_VALUES_FREQUENCY", 30))
+    )
     temporal = write_temporal_summary_rasters(
         paths=paths,
         aoi_slug=paths.aoi_slug,

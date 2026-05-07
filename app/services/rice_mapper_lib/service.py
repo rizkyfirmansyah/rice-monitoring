@@ -525,6 +525,9 @@ class RiceInferenceService:
             )
             if auto_rebuild_ndvi:
                 data_year = _resolve_data_year(step_cfg)
+                frequency_days = int(
+                    step_cfg.get("frequency", config_store.get_int("VALID_VALUES_FREQUENCY", 30))
+                )
                 if self.logger:
                     self.logger.warning(
                         f"[rice_mapper_lib] ndvi_preflight: invalid NDVI parquet at {ndvi_path}; "
@@ -539,6 +542,7 @@ class RiceInferenceService:
                     run_lswi_script=False,
                     script_base_dir=base,
                     data_year=data_year,
+                    frequency_days=frequency_days,
                     logger=self.logger,
                 )
                 stats = _ndvi_health(ndvi_path)
@@ -742,6 +746,9 @@ class RiceInferenceService:
                 run_lswi_script = step_cfg.get("run_lswi_script", False)
                 script_base = step_cfg.get("script_base_dir") or base
                 data_year = _resolve_data_year(step_cfg)
+                frequency_days = int(
+                    step_cfg.get("frequency", config_store.get_int("VALID_VALUES_FREQUENCY", 30))
+                )
                 result = run_prep_inference(
                     paths=p2,
                     run_dem=run_dem,
@@ -751,6 +758,7 @@ class RiceInferenceService:
                     run_lswi_script=run_lswi_script,
                     script_base_dir=script_base,
                     data_year=data_year,
+                    frequency_days=frequency_days,
                     logger=self.logger,
                 )
                 executed.append({"type": step_type, "ok": True, "result": result})

@@ -91,6 +91,22 @@ export const groupedVariables = {
   Other: [],
 };
 
+// Master pipeline frequency (days) bounds. Mosaic-imageries layout uses
+// `<frequency>day` subdirectories (see service.py `_create_valid_values_cog_step`)
+// and prep_ndvi/prep_lswi build temporal windows on the same cadence, so
+// values below ~5 days produce empty / degenerate composites.
+export const MIN_FREQUENCY_DAYS = 5;
+export const DEFAULT_FREQUENCY_DAYS = 30;
+
+export const clampFrequencyDays = (value, fallback = DEFAULT_FREQUENCY_DAYS) => {
+  const n = parseInt(value, 10);
+  if (!Number.isFinite(n)) {
+    const fb = parseInt(fallback, 10);
+    return Number.isFinite(fb) && fb >= MIN_FREQUENCY_DAYS ? fb : MIN_FREQUENCY_DAYS;
+  }
+  return Math.max(MIN_FREQUENCY_DAYS, n);
+};
+
 export const parseCsvInts = (value) => {
   if (!value || !String(value).trim()) return null;
   const parts = String(value)

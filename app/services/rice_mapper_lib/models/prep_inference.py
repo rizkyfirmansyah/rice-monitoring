@@ -38,6 +38,7 @@ def run_prep_inference(
     run_lswi_script: bool = False,
     script_base_dir: Optional[str] = None,
     data_year: Optional[int] = None,
+    frequency_days: Optional[int] = None,
     logger: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
@@ -52,6 +53,12 @@ def run_prep_inference(
     - run_ndvi_script: run main_ndvi.py with --inference.
     - run_lswi_script: run main_lswi.py with --inference.
 
+    Args:
+        frequency_days: Composite cadence (days) forwarded to prep_ndvi / prep_lswi.
+            Caller should pass the resolved step_cfg.frequency so the temporal-window
+            stack matches the mosaic-imageries layout produced by Step 2. When None,
+            the prep modules fall back to the VALID_VALUES_FREQUENCY env value.
+
     Returns:
         Dict with keys: dem, ndvi, lswi (each result or None), ndvi_ok, lswi_ok (for script runs).
     """
@@ -64,10 +71,14 @@ def run_prep_inference(
         results["dem"] = run_dem_prep_inference(paths=paths, logger=log)
 
     if run_ndvi:
-        results["ndvi"] = run_ndvi_prep_inference(paths=paths, data_year=year, logger=log)
+        results["ndvi"] = run_ndvi_prep_inference(
+            paths=paths, data_year=year, frequency_days=frequency_days, logger=log
+        )
 
     if run_lswi:
-        results["lswi"] = run_lswi_prep_inference(paths=paths, data_year=year, logger=log)
+        results["lswi"] = run_lswi_prep_inference(
+            paths=paths, data_year=year, frequency_days=frequency_days, logger=log
+        )
 
     if run_ndvi_script:
         main_ndvi = Path(base) / "main_ndvi.py"

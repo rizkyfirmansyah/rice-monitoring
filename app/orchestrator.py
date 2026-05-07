@@ -185,7 +185,12 @@ class PipelineOrchestrator:
                     else:
                         out[cfg_key] = val
 
-        if str(step_type) == "rs_preprocessing" and self._is_missing(out.get("frequency")):
+        # Fill `frequency` from VALID_VALUES_FREQUENCY for any step type that consumes a
+        # composite cadence: rs_preprocessing (Step 2 mosaic/count_valid/COG) and
+        # prep_inference / rice_inference (Step 3 prep_ndvi/prep_lswi window composites).
+        # Keeping this here ensures the temporal-window code in prep_ndvi/prep_lswi sees
+        # the same cadence that produced the mosaic_imageries layout.
+        if str(step_type) in ("rs_preprocessing", "prep_inference", "rice_inference") and self._is_missing(out.get("frequency")):
             for k in ("VALID_VALUES_FREQUENCY", "FREQUENCY"):
                 val = (env_map or {}).get(k)
                 if val is not None and str(val).strip() != "":

@@ -6,7 +6,20 @@ import NavSidebar from './NavSidebar';
 import PipelinePanel from './PipelinePanel';
 import VariablesPanel from './VariablesPanel';
 
-import { API_BASE_URL, filterHiddenVars, groupedVariables, parseCsvInts, slugifyAoiNames, formatMonths, formatLogEntry, DEFAULT_DISPLAY_TIMEZONE, normalizeDisplayTimezone } from './utils';
+import {
+  API_BASE_URL,
+  filterHiddenVars,
+  groupedVariables,
+  parseCsvInts,
+  slugifyAoiNames,
+  formatMonths,
+  formatLogEntry,
+  DEFAULT_DISPLAY_TIMEZONE,
+  normalizeDisplayTimezone,
+  MIN_FREQUENCY_DAYS,
+  DEFAULT_FREQUENCY_DAYS,
+  clampFrequencyDays,
+} from './utils';
 
 const SAFE_WORKER_DEFAULT = 1;
 const parseBoolConfig = (value, defaultValue = false) => {
@@ -39,7 +52,7 @@ const ConfigManagerApp = () => {
     months: [new Date().getMonth() + 1],
     sentinel_option: 'fetch',
     sensor: 'sentinel30',
-    frequency: 30,
+    frequency: DEFAULT_FREQUENCY_DAYS,
     index: ['NDVI', 'LSWI'],
     // Default Step 1: S1 + HLS optical tiles. Sentinel-2 L2A (s2) and ECOSTRESS are opt-in in Collection.
     collection: ['s1', 'HLSS30', 'HLSL30'],
@@ -106,6 +119,18 @@ const ConfigManagerApp = () => {
   useEffect(() => {
     if (message.text) setShowToast(true);
   }, [message.text]);
+
+  // Seed the master pipeline frequency from the persisted config (VALID_VALUES_FREQUENCY)
+  // so the dashboard reflects the source of truth on first load and after edits in
+  // the Variables panel. Clamped to MIN_FREQUENCY_DAYS to avoid degenerate composites.
+  useEffect(() => {
+    const raw = variables.VALID_VALUES_FREQUENCY;
+    if (raw === undefined || raw === null || String(raw).trim() === '') return;
+    const clamped = clampFrequencyDays(raw);
+    setPipelineRequest((prev) =>
+      Number(prev.frequency) === clamped ? prev : { ...prev, frequency: clamped }
+    );
+  }, [variables.VALID_VALUES_FREQUENCY]);
 
   const loadTrainingSamplesMeta = async () => {
     try {
@@ -177,8 +202,30 @@ const ConfigManagerApp = () => {
     setScheduleSaving(true);
     setScheduleLocked(true);
     setFrequencyLocked(true);
-    setMessage({ type: 'info', text: 'Schedule changes saved locally.' });
-    setTimeout(() => setMessage({ type: '', text: '' }), 2000);
+
+    // Clamp frequency to the supported minimum and reflect it back into local state
+    // so subsequent step requests pick up the corrected value.
+    const clamped = clampFrequencyDays(
+      pipelineRequest.frequency,
+      variables.VALID_VALUES_FREQUENCY ?? DEFAULT_FREQUENCY_DAYS
+    );
+    if (Number(pipelineRequest.frequency) !== clamped) {
+      setPipelineRequest((prev) => ({ ...prev, frequency: clamped }));
+    }
+
+    // Persist VALID_VALUES_FREQUENCY so the dashboard's Frequency is the source of truth
+    // for cron / scheduled runs and any backend code path that still reads the env var.
+    const persistedValue = String(clamped);
+    const currentValue = String(variables.VALID_VALUES_FREQUENCY ?? '').trim();
+    if (currentValue !== persistedValue) {
+      autoSaveConfigUpdates(
+        { VALID_VALUES_FREQUENCY: persistedValue },
+        `Master schedule applied (frequency=${clamped} days, time=${scheduleTime} ${scheduleTimezone})`
+      );
+    } else {
+      setMessage({ type: 'info', text: 'Schedule changes saved locally.' });
+      setTimeout(() => setMessage({ type: '', text: '' }), 2000);
+    }
     setTimeout(() => setScheduleSaving(false), 400);
   };
 
@@ -640,7 +687,7 @@ const ConfigManagerApp = () => {
               years: years,
               months: months,
               collection: collections.length === 1 ? collections[0] : collections,
-              frequency: Number(pipelineRequest.frequency || 30),
+              frequency: clampFrequencyDays(pipelineRequest.frequency),
               index: pipelineRequest.index || 'NDVI',
               sensor: pipelineRequest.sensor || 'sentinel30',
               search_method: 'intersect',
@@ -705,7 +752,7 @@ const ConfigManagerApp = () => {
               workdir: 'data',
               year: rs_year,
               sensor: pipelineRequest.sensor || 'sentinel30',
-              frequency: Number(pipelineRequest.frequency || 30),
+              frequency: clampFrequencyDays(pipelineRequest.frequency),
               overlap: false,
               index: pipelineRequest.index || 'NDVI',
               hls_preprocessing_enabled: pipelineRequest.hls_preprocessing_enabled !== false,
@@ -923,7 +970,7 @@ const ConfigManagerApp = () => {
         months: Array.isArray(pipelineRequest.months) && pipelineRequest.months.length ? pipelineRequest.months : null,
         sentinel_option: pipelineRequest.sentinel_option || 'fetch',
         sensor: pipelineRequest.sensor || 'sentinel30',
-        frequency: Number(pipelineRequest.frequency || 30),
+        frequency: clampFrequencyDays(pipelineRequest.frequency),
         index: String(indexValue),
         collection: Array.isArray(pipelineRequest.collection) ? (pipelineRequest.collection.length > 0 ? pipelineRequest.collection : ['s1']) : [pipelineRequest.collection || 's1'],
         hls_preprocessing_enabled: pipelineRequest.hls_preprocessing_enabled !== false,
