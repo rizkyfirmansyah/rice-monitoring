@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
+import { Button, Modal } from 'react-bootstrap';
 
 import NavSidebar from './NavSidebar';
 import PipelinePanel from './PipelinePanel';
@@ -26,6 +27,8 @@ const ConfigManagerApp = () => {
   const [editing, setEditing] = useState({});
   const [activeGroup, setActiveGroup] = useState(null);
   const [showMobileNav, setShowMobileNav] = useState(false);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [showSaveConfirm, setShowSaveConfirm] = useState(false);
 
   // Master pipeline UI state
   const [pipelineRequest, setPipelineRequest] = useState({
@@ -1048,14 +1051,61 @@ const ConfigManagerApp = () => {
       <div className="config-header">
         <h2>Environment Variables</h2>
         <div className="config-actions">
-          <button onClick={handleReset} className="btn btn-secondary">
+          <Button variant="secondary" onClick={() => setShowResetConfirm(true)}>
             Reset
-          </button>
-          <button onClick={handleSave} className="btn btn-primary" disabled={saving}>
+          </Button>
+          <Button variant="primary" onClick={() => setShowSaveConfirm(true)} disabled={saving}>
             {saving ? 'Saving...' : 'Save to Database'}
-          </button>
+          </Button>
         </div>
       </div>
+
+      <Modal show={showResetConfirm} onHide={() => setShowResetConfirm(false)} centered>
+        <Modal.Header closeButton>
+          <Modal.Title>Reset unsaved changes?</Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          This will discard all unsaved edits in the Environment Variables panel and restore the latest loaded values.
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="secondary" onClick={() => setShowResetConfirm(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="warning"
+            onClick={() => {
+              handleReset();
+              setShowResetConfirm(false);
+            }}
+          >
+            Confirm Reset
+          </Button>
+        </Modal.Footer>
+      </Modal>
+
+      <Modal show={showSaveConfirm} onHide={() => (saving ? null : setShowSaveConfirm(false))} centered>
+        <Modal.Header closeButton={!saving}>
+          <Modal.Title>Save configuration to database?</Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          This will persist current environment variable edits to <code>config_vars</code> and apply them to new runs.
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="secondary" onClick={() => setShowSaveConfirm(false)} disabled={saving}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            onClick={async () => {
+              await handleSave();
+              setShowSaveConfirm(false);
+            }}
+            disabled={saving}
+          >
+            {saving ? 'Saving...' : 'Confirm Save'}
+          </Button>
+        </Modal.Footer>
+      </Modal>
 
       {message.text && <div className={`message message-${message.type}`}>{message.text}</div>}
 
