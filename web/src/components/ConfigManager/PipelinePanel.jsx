@@ -792,44 +792,48 @@ export default function PipelinePanel({
       )}
 
       {showTrainingSamplesUploadModal && (
-        <PipelineModal
-          title="Change Training Samples Shapefile"
-          onClose={() => {
+        <Modal
+          show
+          centered
+          backdrop={trainingSamplesUploading ? 'static' : true}
+          keyboard={!trainingSamplesUploading}
+          onHide={() => {
             if (trainingSamplesUploading) return;
             setShowTrainingSamplesUploadModal(false);
           }}
-          closeOnBackdrop={true}
-          disableBackdropClose={trainingSamplesUploading}
-          actions={
-            <>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setShowTrainingSamplesUploadModal(false);
-                  setTrainingSamplesUploadFile(null);
-                }}
-                disabled={trainingSamplesUploading}
-              >
-                Cancel
-              </Button>
-              <Button variant="primary" onClick={onUploadTrainingSamplesZip} disabled={trainingSamplesUploading}>
-                {trainingSamplesUploading ? 'Uploading...' : 'Upload & Use for Training'}
-              </Button>
-            </>
-          }
         >
-          <ModalSection>
+          <Modal.Header closeButton={!trainingSamplesUploading}>
+            <Modal.Title>Change Training Samples Shapefile</Modal.Title>
+          </Modal.Header>
+          <Modal.Body>
+            <div>
             Choose a zipped shapefile (.zip) containing at least `.shp`, `.shx`, `.prj`, and `.dbf`.
-          </ModalSection>
-          <div style={{ marginTop: '0.6rem' }}>
-            <input
-              type="file"
-              accept=".zip,application/zip"
-              onChange={(e) => setTrainingSamplesUploadFile(e.target.files?.[0] || null)}
+            </div>
+            <div style={{ marginTop: '0.6rem' }}>
+              <input
+                type="file"
+                accept=".zip,application/zip"
+                onChange={(e) => setTrainingSamplesUploadFile(e.target.files?.[0] || null)}
+                disabled={trainingSamplesUploading}
+              />
+            </div>
+          </Modal.Body>
+          <Modal.Footer>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setShowTrainingSamplesUploadModal(false);
+                setTrainingSamplesUploadFile(null);
+              }}
               disabled={trainingSamplesUploading}
-            />
-          </div>
-        </PipelineModal>
+            >
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={onUploadTrainingSamplesZip} disabled={trainingSamplesUploading}>
+              {trainingSamplesUploading ? 'Uploading...' : 'Upload & Use for Training'}
+            </Button>
+          </Modal.Footer>
+        </Modal>
       )}
 
       {sentinelDeleteTarget && (

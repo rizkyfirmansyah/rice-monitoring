@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
-import { Button, Modal } from 'react-bootstrap';
+import { Button, Modal, Toast, ToastContainer } from 'react-bootstrap';
 
 import NavSidebar from './NavSidebar';
 import PipelinePanel from './PipelinePanel';
@@ -24,6 +24,7 @@ const ConfigManagerApp = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState({ type: '', text: '' });
+  const [showToast, setShowToast] = useState(false);
   const [editing, setEditing] = useState({});
   const [activeGroup, setActiveGroup] = useState(null);
   const [showMobileNav, setShowMobileNav] = useState(false);
@@ -102,6 +103,10 @@ const ConfigManagerApp = () => {
     loadTrainingSamplesMeta();
   }, []);
 
+  useEffect(() => {
+    if (message.text) setShowToast(true);
+  }, [message.text]);
+
   const loadTrainingSamplesMeta = async () => {
     try {
       setTrainingSamplesLoading(true);
@@ -145,8 +150,9 @@ const ConfigManagerApp = () => {
       });
       setTimeout(() => setMessage({ type: '', text: '' }), 3500);
     } catch (error) {
+      const detail = error?.response?.data?.detail;
       const errorMsg = error.response
-        ? `Server error: ${error.response.status} - ${error.response.data?.detail || error.message}`
+        ? detail || `Server error: ${error.response.status} - ${error.message}`
         : error.code === 'ECONNABORTED'
         ? 'Upload timeout. Please try again.'
         : `Network error: ${error.message}`;
@@ -1107,7 +1113,35 @@ const ConfigManagerApp = () => {
         </Modal.Footer>
       </Modal>
 
-      {message.text && <div className={`message message-${message.type}`}>{message.text}</div>}
+      <ToastContainer
+        position="top-end"
+        className="p-3"
+        style={{ position: 'fixed', top: '0.75rem', right: '0.75rem', zIndex: 2000 }}
+      >
+        <Toast
+          bg={message.type === 'success' ? 'success' : message.type === 'error' ? 'danger' : 'secondary'}
+          show={showToast && !!message.text}
+          onClose={() => {
+            setShowToast(false);
+            setMessage({ type: '', text: '' });
+          }}
+          delay={message.type === 'error' ? 9000 : 3000}
+          autohide={message.type !== 'error'}
+        >
+          <Toast.Header closeButton>
+            <strong className="me-auto">
+              {message.type === 'success'
+                ? 'Success'
+                : message.type === 'error'
+                ? 'Error'
+                : message.type === 'info'
+                ? 'Info'
+                : 'Message'}
+            </strong>
+          </Toast.Header>
+          <Toast.Body className={message.type === 'error' ? 'text-white' : ''}>{message.text}</Toast.Body>
+        </Toast>
+      </ToastContainer>
 
       <div className="config-wrapper">
         <NavSidebar
