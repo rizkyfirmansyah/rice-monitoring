@@ -219,6 +219,15 @@ def _load_parquet_columns_for_pixels(
                     f"[rice_mapper_lib] train_xgb: loaded {path.name} filtered rows={len(out)} "
                     f"pixels={len(pix)} id_col={id_col}"
                 )
+            if len(out) == 0:
+                # Some upstream datasets may use a different pixel-id encoding.
+                # Fall back to projected full read to preserve prior behavior.
+                out = dset.to_table(columns=keep).to_pandas()
+                if log:
+                    log.warning(
+                        f"[rice_mapper_lib] train_xgb: filtered load returned 0 rows for {path.name}; "
+                        "falling back to full projected read (higher memory)."
+                    )
             return out
         out = dset.to_table(columns=keep if keep else None).to_pandas()
         for c in ("pixel_id", "grid_id", "gridid", "id"):
@@ -768,13 +777,13 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     _normalize_id(ndvi)
     ndvi = ndvi.drop_duplicates("pixel_id")
     ndvi_cols = [c for c in ndvi.columns if c.startswith("ndvi_b")]
-    if ndvi_cols:
+    if ndvi_cols and not ndvi.empty:
         ndvi_vals = ndvi[ndvi_cols].to_numpy(dtype="float32")
         ndvi_feat = np.array([_compute_min_max_range(v) for v in ndvi_vals], dtype="float32")
-        ndvi_stats = pd.DataFrame(
-            ndvi_feat,
-            columns=[f"ndvi_{data_year}_min", f"ndvi_{data_year}_max", f"ndvi_{data_year}_range"],
-        )
+        cols = [f"ndvi_{data_year}_min", f"ndvi_{data_year}_max", f"ndvi_{data_year}_range"]
+        if ndvi_feat.ndim == 1:
+            ndvi_feat = ndvi_feat.reshape(-1, len(cols))
+        ndvi_stats = pd.DataFrame(ndvi_feat, columns=cols)
         ndvi_stats["pixel_id"] = ndvi["pixel_id"].values
         agg = agg.merge(ndvi_stats, on="pixel_id", how="left")
 
@@ -790,13 +799,13 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     _normalize_id(lswi)
     lswi = lswi.drop_duplicates("pixel_id")
     lswi_cols = [c for c in lswi.columns if c.startswith("lswi_b")]
-    if lswi_cols:
+    if lswi_cols and not lswi.empty:
         lswi_vals = lswi[lswi_cols].to_numpy(dtype="float32")
         lswi_feat = np.array([_compute_min_max_range(v) for v in lswi_vals], dtype="float32")
-        lswi_stats = pd.DataFrame(
-            lswi_feat,
-            columns=[f"lswi_{data_year}_min", f"lswi_{data_year}_max", f"lswi_{data_year}_range"],
-        )
+        cols = [f"lswi_{data_year}_min", f"lswi_{data_year}_max", f"lswi_{data_year}_range"]
+        if lswi_feat.ndim == 1:
+            lswi_feat = lswi_feat.reshape(-1, len(cols))
+        lswi_stats = pd.DataFrame(lswi_feat, columns=cols)
         lswi_stats["pixel_id"] = lswi["pixel_id"].values
         agg = agg.merge(lswi_stats, on="pixel_id", how="left")
 
