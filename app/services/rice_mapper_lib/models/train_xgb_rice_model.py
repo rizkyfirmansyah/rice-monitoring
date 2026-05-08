@@ -254,6 +254,63 @@ def _load_parquet_columns_for_pixels(
         return out
 
 
+def _load_parquet_columns_for_rowcol(
+    path: Path,
+    columns: Optional[List[str]],
+    coords: pd.DataFrame,
+    *,
+    log: Any = None,
+) -> pd.DataFrame:
+    """
+    Load projected parquet columns filtered by (row, col) pairs.
+    This is robust when pixel_id encoding differs across datasets.
+    """
+    if not path.exists():
+        raise FileNotFoundError(f"Parquet input not found: {path}")
+    if coords.empty or "row" not in coords.columns or "col" not in coords.columns:
+        return pd.DataFrame(columns=list(columns or []))
+    coord = coords[["row", "col"]].copy()
+    coord["row"] = pd.to_numeric(coord["row"], errors="coerce")
+    coord["col"] = pd.to_numeric(coord["col"], errors="coerce")
+    coord = coord.dropna().drop_duplicates()
+    if coord.empty:
+        return pd.DataFrame(columns=list(columns or []))
+    row_vals = coord["row"].astype("int64").unique().tolist()
+    col_vals = coord["col"].astype("int64").unique().tolist()
+    try:
+        dset = ds.dataset(str(path), format="parquet")
+        names = list(dset.schema.names or [])
+        if "row" not in names or "col" not in names:
+            return pd.DataFrame(columns=list(columns or []))
+        keep = [c for c in (columns or names) if c in names]
+        for rc in ("row", "col"):
+            if rc not in keep:
+                keep.append(rc)
+        table = dset.to_table(
+            columns=keep,
+            filter=ds.field("row").isin([int(v) for v in row_vals]) & ds.field("col").isin([int(v) for v in col_vals]),
+        )
+        out = table.to_pandas()
+    except Exception:
+        out = _load_parquet_columns(path, columns)
+        if not {"row", "col"}.issubset(out.columns):
+            return pd.DataFrame(columns=list(columns or []))
+    out["row"] = pd.to_numeric(out["row"], errors="coerce")
+    out["col"] = pd.to_numeric(out["col"], errors="coerce")
+    out = out.dropna(subset=["row", "col"]).copy()
+    out["row"] = out["row"].astype("int64")
+    out["col"] = out["col"].astype("int64")
+    coord["row"] = coord["row"].astype("int64")
+    coord["col"] = coord["col"].astype("int64")
+    out = out.merge(coord, on=["row", "col"], how="inner")
+    if log:
+        log.info(
+            f"[rice_mapper_lib] train_xgb: loaded {path.name} row/col-filtered rows={len(out)} "
+            f"coords={len(coord)}"
+        )
+    return out
+
+
 def _normalize_id(df: pd.DataFrame) -> str:
     for col in ("pixel_id", "grid_id", "gridid", "id"):
         if col in df.columns:
@@ -722,12 +779,24 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     # DEM merge + topo categories
     # =====================================================
     dem_cols_wanted = ["pixel_id", "grid_id", "gridid", "id", "elev_cat", "slope_cat", "row", "col", "elevation", "slope_deg", "slope_pct"]
-    dem = _load_parquet_columns_for_pixels(
-        dem_path,
-        dem_cols_wanted,
-        active_template_pixel_ids,
-        log=log,
+    active_coords = (
+        df_sg[[c for c in ["row", "col"] if c in df_sg.columns]]
+        .dropna()
+        .drop_duplicates()
+        .copy()
+        if {"row", "col"}.issubset(df_sg.columns)
+        else pd.DataFrame(columns=["row", "col"])
     )
+    dem_schema = _dataset_schema_names(dem_path)
+    if {"row", "col"}.issubset(set(dem_schema)):
+        dem = _load_parquet_columns_for_rowcol(dem_path, dem_cols_wanted, active_coords, log=log)
+    else:
+        dem = _load_parquet_columns_for_pixels(
+            dem_path,
+            dem_cols_wanted,
+            active_template_pixel_ids,
+            log=log,
+        )
     _normalize_id(dem)
     dem = dem.drop_duplicates("pixel_id")
     if "slope_pct" in dem.columns:
@@ -741,7 +810,13 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         dem["slope_cat"] = np.select([(sp <= 5), (sp <= 15)], [1, 2], default=3).astype("float32")
 
     keep_dem_cols = [c for c in ["pixel_id", "elev_cat", "slope_cat", "row", "col", "elevation", "slope_deg"] if c in dem.columns]
-    df_sg = df_sg.merge(dem[keep_dem_cols], on="pixel_id", how="left")
+    dem_merge_keys = ["row", "col"] if {"row", "col"}.issubset(df_sg.columns) and {"row", "col"}.issubset(dem.columns) else ["pixel_id"]
+    df_sg = df_sg.merge(dem[keep_dem_cols], on=dem_merge_keys, how="left", suffixes=("", "_dem"))
+    for c in ("elevation", "slope_deg", "elev_cat", "slope_cat"):
+        dem_c = f"{c}_dem"
+        if c in df_sg.columns and dem_c in df_sg.columns:
+            df_sg[c] = df_sg[c].where(df_sg[c].notna(), df_sg[dem_c])
+            df_sg.drop(columns=[dem_c], inplace=True)
     log.info(
         f"[rice_mapper_lib] train_xgb: DEM merge rows={len(df_sg)} dem_rows={len(dem)}"
     )
@@ -770,7 +845,7 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
                 row[f"{col}_max"] = np.nanmax(vals) if np.isfinite(vals).any() else np.nan
                 row[f"{col}_min"] = np.nanmin(vals) if np.isfinite(vals).any() else np.nan
                 row[f"{col}_std"] = np.nanstd(vals) if np.isfinite(vals).any() else np.nan
-        for meta_col in ["plot_uid", "class"]:
+        for meta_col in ["plot_uid", "class", "row", "col"]:
             if meta_col in g.columns:
                 row[meta_col] = g[meta_col].iloc[0]
         agg_frames.append(pd.DataFrame([row]))
@@ -815,12 +890,25 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     ndvi_schema = _dataset_schema_names(ndvi_path)
     ndvi_band_cols = sorted([c for c in ndvi_schema if c.startswith("ndvi_b")])
     ndvi_id_candidates = [c for c in ["pixel_id", "grid_id", "gridid", "id"] if c in ndvi_schema]
-    ndvi = _load_parquet_columns_for_pixels(
-        ndvi_path,
-        (ndvi_id_candidates + ndvi_band_cols) if ndvi_schema else None,
-        agg_template_pixel_ids,
-        log=log,
+    agg_coords = (
+        agg[[c for c in ["row", "col"] if c in agg.columns]].dropna().drop_duplicates().copy()
+        if {"row", "col"}.issubset(agg.columns)
+        else pd.DataFrame(columns=["row", "col"])
     )
+    if {"row", "col"}.issubset(set(ndvi_schema)) and not agg_coords.empty:
+        ndvi = _load_parquet_columns_for_rowcol(
+            ndvi_path,
+            ([c for c in ["row", "col"] + ndvi_id_candidates + ndvi_band_cols if c] if ndvi_schema else None),
+            agg_coords,
+            log=log,
+        )
+    else:
+        ndvi = _load_parquet_columns_for_pixels(
+            ndvi_path,
+            (ndvi_id_candidates + ndvi_band_cols) if ndvi_schema else None,
+            agg_template_pixel_ids,
+            log=log,
+        )
     _normalize_id(ndvi)
     ndvi = ndvi.drop_duplicates("pixel_id")
     ndvi_cols = [c for c in ndvi.columns if c.startswith("ndvi_b")]
@@ -831,18 +919,32 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         if ndvi_feat.ndim == 1:
             ndvi_feat = ndvi_feat.reshape(-1, len(cols))
         ndvi_stats = pd.DataFrame(ndvi_feat, columns=cols)
-        ndvi_stats["pixel_id"] = ndvi["pixel_id"].values
-        agg = agg.merge(ndvi_stats, on="pixel_id", how="left")
+        if {"row", "col"}.issubset(ndvi.columns) and {"row", "col"}.issubset(agg.columns):
+            ndvi_stats["row"] = pd.to_numeric(ndvi["row"], errors="coerce").astype("int64")
+            ndvi_stats["col"] = pd.to_numeric(ndvi["col"], errors="coerce").astype("int64")
+            ndvi_stats = ndvi_stats.drop_duplicates(["row", "col"])
+            agg = agg.merge(ndvi_stats, on=["row", "col"], how="left")
+        else:
+            ndvi_stats["pixel_id"] = ndvi["pixel_id"].values
+            agg = agg.merge(ndvi_stats, on="pixel_id", how="left")
 
     lswi_schema = _dataset_schema_names(lswi_path)
     lswi_band_cols = sorted([c for c in lswi_schema if c.startswith("lswi_b")])
     lswi_id_candidates = [c for c in ["pixel_id", "grid_id", "gridid", "id"] if c in lswi_schema]
-    lswi = _load_parquet_columns_for_pixels(
-        lswi_path,
-        (lswi_id_candidates + lswi_band_cols) if lswi_schema else None,
-        agg_template_pixel_ids,
-        log=log,
-    )
+    if {"row", "col"}.issubset(set(lswi_schema)) and not agg_coords.empty:
+        lswi = _load_parquet_columns_for_rowcol(
+            lswi_path,
+            ([c for c in ["row", "col"] + lswi_id_candidates + lswi_band_cols if c] if lswi_schema else None),
+            agg_coords,
+            log=log,
+        )
+    else:
+        lswi = _load_parquet_columns_for_pixels(
+            lswi_path,
+            (lswi_id_candidates + lswi_band_cols) if lswi_schema else None,
+            agg_template_pixel_ids,
+            log=log,
+        )
     _normalize_id(lswi)
     lswi = lswi.drop_duplicates("pixel_id")
     lswi_cols = [c for c in lswi.columns if c.startswith("lswi_b")]
@@ -853,8 +955,14 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         if lswi_feat.ndim == 1:
             lswi_feat = lswi_feat.reshape(-1, len(cols))
         lswi_stats = pd.DataFrame(lswi_feat, columns=cols)
-        lswi_stats["pixel_id"] = lswi["pixel_id"].values
-        agg = agg.merge(lswi_stats, on="pixel_id", how="left")
+        if {"row", "col"}.issubset(lswi.columns) and {"row", "col"}.issubset(agg.columns):
+            lswi_stats["row"] = pd.to_numeric(lswi["row"], errors="coerce").astype("int64")
+            lswi_stats["col"] = pd.to_numeric(lswi["col"], errors="coerce").astype("int64")
+            lswi_stats = lswi_stats.drop_duplicates(["row", "col"])
+            agg = agg.merge(lswi_stats, on=["row", "col"], how="left")
+        else:
+            lswi_stats["pixel_id"] = lswi["pixel_id"].values
+            agg = agg.merge(lswi_stats, on="pixel_id", how="left")
 
     # =====================================================
     # SUBPROVINCE + DISTRICT LOOKUP
