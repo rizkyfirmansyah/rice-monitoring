@@ -691,6 +691,26 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         .astype("int64")
         .unique()
     )
+    active_template_pixel_ids = active_pixel_ids
+    if {"row", "col"}.issubset(df_sg.columns) and template_tif.exists():
+        try:
+            with rasterio.open(template_tif) as _tpl:
+                tpl_w = int(_tpl.width)
+            rr = pd.to_numeric(df_sg["row"], errors="coerce")
+            cc = pd.to_numeric(df_sg["col"], errors="coerce")
+            rc_ok = rr.notna() & cc.notna()
+            if rc_ok.any():
+                active_template_pixel_ids = (
+                    rr[rc_ok].astype("int64") * tpl_w + cc[rc_ok].astype("int64")
+                ).astype("int64").unique()
+                log.info(
+                    "[rice_mapper_lib] train_xgb: computed template pixel IDs from row/col "
+                    f"pixels={len(active_template_pixel_ids)} template_width={tpl_w}"
+                )
+        except Exception as e:
+            log.warning(
+                f"[rice_mapper_lib] train_xgb: could not derive template pixel IDs from row/col: {e}"
+            )
     log.info(
         f"[rice_mapper_lib] train_xgb: active training pixels after SG={len(active_pixel_ids)}"
     )
@@ -702,7 +722,12 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     # DEM merge + topo categories
     # =====================================================
     dem_cols_wanted = ["pixel_id", "grid_id", "gridid", "id", "elev_cat", "slope_cat", "row", "col", "elevation", "slope_deg", "slope_pct"]
-    dem = _load_parquet_columns_for_pixels(dem_path, dem_cols_wanted, active_pixel_ids, log=log)
+    dem = _load_parquet_columns_for_pixels(
+        dem_path,
+        dem_cols_wanted,
+        active_template_pixel_ids,
+        log=log,
+    )
     _normalize_id(dem)
     dem = dem.drop_duplicates("pixel_id")
     if "slope_pct" in dem.columns:
@@ -756,6 +781,28 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         .astype("int64")
         .unique()
     )
+    agg_template_pixel_ids = agg_pixel_ids
+    if {"row", "col"}.issubset(dem.columns) and template_tif.exists():
+        try:
+            with rasterio.open(template_tif) as _tpl:
+                tpl_w = int(_tpl.width)
+            dem_rc = dem[["pixel_id", "row", "col"]].dropna().drop_duplicates("pixel_id")
+            if not dem_rc.empty:
+                keep_pix = pd.Series(agg_pixel_ids, dtype="int64")
+                dem_rc = dem_rc[dem_rc["pixel_id"].isin(keep_pix)].copy()
+                if not dem_rc.empty:
+                    agg_template_pixel_ids = (
+                        pd.to_numeric(dem_rc["row"], errors="coerce").astype("int64") * tpl_w
+                        + pd.to_numeric(dem_rc["col"], errors="coerce").astype("int64")
+                    ).astype("int64").unique()
+                    log.info(
+                        "[rice_mapper_lib] train_xgb: mapped seasonal agg pixels to template IDs "
+                        f"pixels={len(agg_template_pixel_ids)} template_width={tpl_w}"
+                    )
+        except Exception as e:
+            log.warning(
+                f"[rice_mapper_lib] train_xgb: could not map agg pixels to template IDs: {e}"
+            )
     log.info(
         f"[rice_mapper_lib] train_xgb: seasonal agg rows={len(agg)} pixels={len(agg_pixel_ids)}"
     )
@@ -771,7 +818,7 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     ndvi = _load_parquet_columns_for_pixels(
         ndvi_path,
         (ndvi_id_candidates + ndvi_band_cols) if ndvi_schema else None,
-        agg_pixel_ids,
+        agg_template_pixel_ids,
         log=log,
     )
     _normalize_id(ndvi)
@@ -793,7 +840,7 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     lswi = _load_parquet_columns_for_pixels(
         lswi_path,
         (lswi_id_candidates + lswi_band_cols) if lswi_schema else None,
-        agg_pixel_ids,
+        agg_template_pixel_ids,
         log=log,
     )
     _normalize_id(lswi)
