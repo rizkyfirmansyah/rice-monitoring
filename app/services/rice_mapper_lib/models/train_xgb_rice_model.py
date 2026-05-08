@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import json
 import logging
 from dataclasses import dataclass
@@ -177,6 +178,71 @@ def _load_parquet_columns(path: Path, columns: Optional[List[str]] = None) -> pd
             except Exception:
                 pass
         return pd.read_parquet(path)
+
+
+def _load_parquet_columns_for_pixels(
+    path: Path,
+    columns: Optional[List[str]],
+    pixel_ids: Optional[np.ndarray],
+    *,
+    log: Any = None,
+) -> pd.DataFrame:
+    """
+    Load projected parquet columns filtered to active pixel IDs when possible.
+    This prevents loading full inference parquet tables for NDVI/LSWI/DEM.
+    """
+    if not path.exists():
+        raise FileNotFoundError(f"Parquet input not found: {path}")
+    pix = (
+        pd.Series(pixel_ids if pixel_ids is not None else [], dtype="int64")
+        .dropna()
+        .astype("int64")
+        .unique()
+    )
+    if len(pix) == 0:
+        return pd.DataFrame(columns=list(columns or []))
+    try:
+        dset = ds.dataset(str(path), format="parquet")
+        names = list(dset.schema.names or [])
+        keep = [c for c in (columns or names) if c in names]
+        id_col = next((c for c in ("pixel_id", "grid_id", "gridid", "id") if c in names), None)
+        if id_col:
+            if id_col not in keep:
+                keep.append(id_col)
+            table = dset.to_table(
+                columns=keep,
+                filter=ds.field(id_col).isin([int(v) for v in pix.tolist()]),
+            )
+            out = table.to_pandas()
+            if log:
+                log.info(
+                    f"[rice_mapper_lib] train_xgb: loaded {path.name} filtered rows={len(out)} "
+                    f"pixels={len(pix)} id_col={id_col}"
+                )
+            return out
+        out = dset.to_table(columns=keep if keep else None).to_pandas()
+        for c in ("pixel_id", "grid_id", "gridid", "id"):
+            if c in out.columns:
+                out = out[pd.to_numeric(out[c], errors="coerce").isin(pix)].copy()
+                break
+        if log:
+            log.info(
+                f"[rice_mapper_lib] train_xgb: loaded {path.name} (fallback filter) rows={len(out)} "
+                f"pixels={len(pix)}"
+            )
+        return out
+    except Exception:
+        out = _load_parquet_columns(path, columns)
+        for c in ("pixel_id", "grid_id", "gridid", "id"):
+            if c in out.columns:
+                out = out[pd.to_numeric(out[c], errors="coerce").isin(pix)].copy()
+                break
+        if log:
+            log.info(
+                f"[rice_mapper_lib] train_xgb: loaded {path.name} (pandas fallback filter) rows={len(out)} "
+                f"pixels={len(pix)}"
+            )
+        return out
 
 
 def _normalize_id(df: pd.DataFrame) -> str:
@@ -610,12 +676,24 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         smooth_frames.append(b)
     df_sg = pd.concat(smooth_frames, ignore_index=True) if smooth_frames else df_12d_interp.copy()
     log.info(f"[rice_mapper_lib] train_xgb: after 12d resample + SG smoothing rows={len(df_sg)}")
+    active_pixel_ids = (
+        pd.to_numeric(df_sg.get("pixel_id", pd.Series([], dtype="float64")), errors="coerce")
+        .dropna()
+        .astype("int64")
+        .unique()
+    )
+    log.info(
+        f"[rice_mapper_lib] train_xgb: active training pixels after SG={len(active_pixel_ids)}"
+    )
+    # Release big intermediates from 12d pipeline before DEM/NDVI/LSWI + spatial joins.
+    del resampled_frames, interp_frames, smooth_frames, df_12d, df_12d_interp, df_raw
+    gc.collect()
 
     # =====================================================
     # DEM merge + topo categories
     # =====================================================
     dem_cols_wanted = ["pixel_id", "grid_id", "gridid", "id", "elev_cat", "slope_cat", "row", "col", "elevation", "slope_deg", "slope_pct"]
-    dem = _load_parquet_columns(dem_path, dem_cols_wanted)
+    dem = _load_parquet_columns_for_pixels(dem_path, dem_cols_wanted, active_pixel_ids, log=log)
     _normalize_id(dem)
     dem = dem.drop_duplicates("pixel_id")
     if "slope_pct" in dem.columns:
@@ -630,6 +708,9 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
 
     keep_dem_cols = [c for c in ["pixel_id", "elev_cat", "slope_cat", "row", "col", "elevation", "slope_deg"] if c in dem.columns]
     df_sg = df_sg.merge(dem[keep_dem_cols], on="pixel_id", how="left")
+    log.info(
+        f"[rice_mapper_lib] train_xgb: DEM merge rows={len(df_sg)} dem_rows={len(dem)}"
+    )
 
     # =====================================================
     # FEATURE ENGINEERING (seasonal aggregation)
@@ -660,6 +741,17 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
                 row[meta_col] = g[meta_col].iloc[0]
         agg_frames.append(pd.DataFrame([row]))
     agg = pd.concat(agg_frames, ignore_index=True) if agg_frames else pd.DataFrame(columns=["pixel_id", "season"])
+    agg_pixel_ids = (
+        pd.to_numeric(agg.get("pixel_id", pd.Series([], dtype="float64")), errors="coerce")
+        .dropna()
+        .astype("int64")
+        .unique()
+    )
+    log.info(
+        f"[rice_mapper_lib] train_xgb: seasonal agg rows={len(agg)} pixels={len(agg_pixel_ids)}"
+    )
+    del df_feat, df_sg
+    gc.collect()
 
     # =====================================================
     # ADD NDVI + LSWI MIN/MAX/RANGE
@@ -667,7 +759,12 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     ndvi_schema = _dataset_schema_names(ndvi_path)
     ndvi_band_cols = sorted([c for c in ndvi_schema if c.startswith("ndvi_b")])
     ndvi_id_candidates = [c for c in ["pixel_id", "grid_id", "gridid", "id"] if c in ndvi_schema]
-    ndvi = _load_parquet_columns(ndvi_path, ndvi_id_candidates + ndvi_band_cols if ndvi_schema else None)
+    ndvi = _load_parquet_columns_for_pixels(
+        ndvi_path,
+        (ndvi_id_candidates + ndvi_band_cols) if ndvi_schema else None,
+        agg_pixel_ids,
+        log=log,
+    )
     _normalize_id(ndvi)
     ndvi = ndvi.drop_duplicates("pixel_id")
     ndvi_cols = [c for c in ndvi.columns if c.startswith("ndvi_b")]
@@ -684,7 +781,12 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     lswi_schema = _dataset_schema_names(lswi_path)
     lswi_band_cols = sorted([c for c in lswi_schema if c.startswith("lswi_b")])
     lswi_id_candidates = [c for c in ["pixel_id", "grid_id", "gridid", "id"] if c in lswi_schema]
-    lswi = _load_parquet_columns(lswi_path, lswi_id_candidates + lswi_band_cols if lswi_schema else None)
+    lswi = _load_parquet_columns_for_pixels(
+        lswi_path,
+        (lswi_id_candidates + lswi_band_cols) if lswi_schema else None,
+        agg_pixel_ids,
+        log=log,
+    )
     _normalize_id(lswi)
     lswi = lswi.drop_duplicates("pixel_id")
     lswi_cols = [c for c in lswi.columns if c.startswith("lswi_b")]
