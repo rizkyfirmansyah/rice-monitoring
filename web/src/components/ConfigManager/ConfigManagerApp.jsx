@@ -875,6 +875,10 @@ const ConfigManagerApp = () => {
 
       const years = resolveSelectedYears();
       const s1DataYear = years && years.length > 0 ? Math.max(...years) : undefined;
+      const configuredInferenceModelPath = String(
+        editing.XGB_MODEL_PATH ?? variables.XGB_MODEL_PATH ?? ''
+      ).trim();
+      const pinnedInferenceModelPath = configuredInferenceModelPath;
       const rawDataYear = editing.DATA_YEAR ?? variables.DATA_YEAR;
       const dataYearParsed =
         rawDataYear !== undefined && rawDataYear !== null && String(rawDataYear).trim() !== ''
@@ -898,6 +902,7 @@ const ConfigManagerApp = () => {
             aoi: aoi,
             num_slices: 90,
             auto_train_if_missing: true,
+            ...(pinnedInferenceModelPath ? { xgb_model_path: pinnedInferenceModelPath } : {}),
             ...(inferMaxWorkers > 0 ? { max_workers: inferMaxWorkers } : {}),
             ...(inferSliceCpuThreads > 0 ? { slice_cpu_threads: inferSliceCpuThreads } : {}),
             ...(inferModelNJobs > 0 ? { model_n_jobs: inferModelNJobs } : {}),
@@ -919,6 +924,9 @@ const ConfigManagerApp = () => {
               steps: inference_steps,
               force_optical_prep: forceOpticalPrep,
               include_valid_values_lswi_cog: includeLswiCog,
+              use_keyed_model: false,
+              ...(pinnedInferenceModelPath ? { xgb_model_path: pinnedInferenceModelPath } : {}),
+              ...(pinnedInferenceModelPath ? { pinned_xgb_model_path: pinnedInferenceModelPath } : {}),
               env: {},
               ...(s1DataYear !== undefined ? { s1_data_year: s1DataYear } : {}),
               ...featureYearFields,

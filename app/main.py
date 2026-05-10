@@ -488,6 +488,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
         if req.infer_model_n_jobs is not None
         else (1 if infer_workers > 1 else 0)
     )
+    xgb_model_path_cfg = str(os.environ.get("XGB_MODEL_PATH", "") or "").strip()
 
     include_lswi_cog_default = config_store.get_bool("INCLUDE_VALID_VALUES_LSWI_COG", True)
     inference_steps = req.inference_steps or [
@@ -524,6 +525,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                 "aoi": aoi,
                 "num_slices": 90,
                 "auto_train_if_missing": True,
+                **({"xgb_model_path": xgb_model_path_cfg} if xgb_model_path_cfg else {}),
                 "max_workers": int(infer_workers),
                 **({"slice_cpu_threads": int(infer_slice_threads)} if int(infer_slice_threads) > 0 else {}),
                 **({"model_n_jobs": int(infer_model_jobs)} if int(infer_model_jobs) > 0 else {}),
@@ -555,6 +557,8 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                     st_cfg["slice_cpu_threads"] = int(infer_slice_threads)
                 if "model_n_jobs" not in st_cfg and int(infer_model_jobs) > 0:
                     st_cfg["model_n_jobs"] = int(infer_model_jobs)
+                if "xgb_model_path" not in st_cfg and xgb_model_path_cfg:
+                    st_cfg["xgb_model_path"] = xgb_model_path_cfg
             st_copy["config"] = st_cfg
             patched_steps.append(st_copy)
         inference_steps = patched_steps
@@ -604,7 +608,15 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     if req.include_training:
         steps.append({"name": "rice_training", "type": "rice_training", "config": {"aoi": aoi, "env": {}}})
 
-    steps.append({"name": "rice_inference", "type": "rice_inference", "config": {"steps": inference_steps, "env": {}}})
+    rice_inference_cfg: Dict[str, Any] = {
+        "steps": inference_steps,
+        "env": {},
+        "use_keyed_model": False,
+    }
+    if xgb_model_path_cfg:
+        rice_inference_cfg["xgb_model_path"] = xgb_model_path_cfg
+        rice_inference_cfg["pinned_xgb_model_path"] = xgb_model_path_cfg
+    steps.append({"name": "rice_inference", "type": "rice_inference", "config": rice_inference_cfg})
 
     # Step 4: publish inference results to GeoServer
     steps.append(
