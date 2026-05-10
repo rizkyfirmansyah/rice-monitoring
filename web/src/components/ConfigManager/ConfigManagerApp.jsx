@@ -844,6 +844,17 @@ const ConfigManagerApp = () => {
         true
       );
 
+      const years = parseCsvInts(pipelineRequest.years);
+      const s1DataYear = years && years.length > 0 ? Math.max(...years) : undefined;
+      const rawDataYear = editing.DATA_YEAR ?? variables.DATA_YEAR;
+      const dataYearParsed =
+        rawDataYear !== undefined && rawDataYear !== null && String(rawDataYear).trim() !== ''
+          ? parseInt(String(rawDataYear).trim(), 10)
+          : NaN;
+      const featureYearFields = Number.isFinite(dataYearParsed)
+        ? { data_year: dataYearParsed, feature_data_year: dataYearParsed }
+        : {};
+
       const inference_steps = [
         { name: 'reproject_s1', type: 'reproject_s1', config: { aoi: aoi } },
         { name: 'extract_vv_vh', type: 'extract_vv_vh', config: { aoi: aoi } },
@@ -851,7 +862,18 @@ const ConfigManagerApp = () => {
         { name: 'run_pairs', type: 'run_pairs', config: { aoi: aoi, skip_if_exists: true } },
         { name: 'build_id_slices', type: 'build_id_slices', config: { aoi: aoi, num_slices: 90, skip_if_exists: true } },
         { name: 'run_timeseries_array', type: 'run_timeseries_array', config: { aoi: aoi, num_slices: 90, ...(tsMaxWorkers > 0 ? { max_workers: tsMaxWorkers } : {}) } },
-        { name: 'run_inference_array', type: 'run_inference_array', config: { aoi: aoi, num_slices: 90, auto_train_if_missing: true, ...(inferMaxWorkers > 0 ? { max_workers: inferMaxWorkers } : {}) } },
+        {
+          name: 'run_inference_array',
+          type: 'run_inference_array',
+          config: {
+            aoi: aoi,
+            num_slices: 90,
+            auto_train_if_missing: true,
+            ...(inferMaxWorkers > 0 ? { max_workers: inferMaxWorkers } : {}),
+            ...(inferSliceCpuThreads > 0 ? { slice_cpu_threads: inferSliceCpuThreads } : {}),
+            ...(inferModelNJobs > 0 ? { model_n_jobs: inferModelNJobs } : {}),
+          },
+        },
         { name: 'merge_inference_to_tif', type: 'merge_inference_to_tif', config: { aoi: aoi, variant_tag: 'xgb' } },
       ];
 
@@ -869,6 +891,8 @@ const ConfigManagerApp = () => {
               force_optical_prep: forceOpticalPrep,
               include_valid_values_lswi_cog: includeLswiCog,
               env: {},
+              ...(s1DataYear !== undefined ? { s1_data_year: s1DataYear } : {}),
+              ...featureYearFields,
               ...(selectedStep2JobId && {
                 step2_job_id: String(selectedStep2JobId).startsWith('pipeline_') ? selectedStep2JobId.replace('pipeline_', '') : selectedStep2JobId,
               }),

@@ -514,13 +514,14 @@ class PipelineOrchestrator:
         *,
         job: Job,
         config: Dict[str, Any],
-        model_key: str,
+        model_key: Optional[str],
         keyed_path_str: str,
     ) -> Optional[str]:
         for k in ("xgb_model_path", "pinned_xgb_model_path"):
             v = config.get(k)
             if v and str(v).strip() and Path(str(v).strip()).exists():
                 return str(v).strip()
+        mk = str(model_key).strip() if model_key else ""
         tid = config.get("training_job_id") or config.get("rice_training_job_id")
         if tid is not None:
             try:
@@ -532,7 +533,9 @@ class PipelineOrchestrator:
                 mp = md.get("model_path")
                 tmk = md.get("model_key")
                 if mp and Path(str(mp)).exists():
-                    if tmk is None or str(tmk) == str(model_key):
+                    if not mk:
+                        return str(mp)
+                    if tmk is None or str(tmk) == mk:
                         return str(mp)
         pid = job.pipeline_id
         if pid is not None:
@@ -548,10 +551,13 @@ class PipelineOrchestrator:
             )
             for rj in rows:
                 md = rj.job_metadata if isinstance(rj.job_metadata, dict) else {}
-                if str(md.get("model_key") or "") == str(model_key):
-                    mp = md.get("model_path")
-                    if mp and Path(str(mp)).exists():
-                        return str(mp)
+                mp = md.get("model_path")
+                if not mp or not Path(str(mp)).exists():
+                    continue
+                if not mk:
+                    return str(mp)
+                if str(md.get("model_key") or "") == mk:
+                    return str(mp)
         if keyed_path_str and Path(keyed_path_str).exists():
             return keyed_path_str
         return None
@@ -1561,10 +1567,18 @@ class PipelineOrchestrator:
                 elif step1_md.get("outdir_base"):
                     pinned_s1_input_dir = str(Path(str(step1_md.get("outdir_base"))) / "s1")
 
+                # Calendar year for raw S1 GeoTIFF subfolders (.../s1/<YEAR>/). Override Step-1 pin when
+                # downloads landed in a different year than TIME_BOUNDS max (e.g. model/NDVI use 2024, S1 in 2025).
+                s1_year_raw = config.get("s1_data_year")
+                s1_year: Optional[int] = int(s1_year_raw) if s1_year_raw is not None else pinned_year
+
                 if pinned_s1_input_dir:
                     p = Path(pinned_s1_input_dir)
-                    if pinned_year is not None:
-                        py = p / str(int(pinned_year))
+                    if p.name.isdigit():
+                        p = p.parent
+                        pinned_s1_input_dir = str(p)
+                    if s1_year is not None:
+                        py = p / str(int(s1_year))
                         if py.exists():
                             pinned_s1_input_dir = str(py)
 
@@ -1574,11 +1588,19 @@ class PipelineOrchestrator:
                     )
                     std_logger.info(
                         f"Step 3 pinning S1 input from Step-1 job {getattr(step1_job, 'id', None)}: "
-                        f"in_dir={pinned_s1_input_dir}, year={pinned_year} (year_source={ysrc})"
+                        f"in_dir={pinned_s1_input_dir}, step1_pinned_year={pinned_year}, s1_data_year={s1_year} "
+                        f"(year_source={ysrc})"
                     )
 
-            if pinned_year is not None and "DATA_YEAR" not in os.environ:
-                os.environ["DATA_YEAR"] = str(int(pinned_year))
+            # NDVI/LSWI feature suffix year (must match joblib feature_cols). Do not force from Step-1 S1 pin.
+            _feat_y = config.get("data_year") or config.get("feature_data_year")
+            if _feat_y is not None:
+                feature_year = int(_feat_y)
+            else:
+                feature_year = int(config_store.get_int("DATA_YEAR", 2024))
+            if bool(config.get("sync_step1_year_to_data_year_env", False)):
+                if pinned_year is not None and "DATA_YEAR" not in os.environ:
+                    os.environ["DATA_YEAR"] = str(int(pinned_year))
 
             from app.services.rice_mapper_lib.models.model_signature import (
                 build_training_signature,
@@ -1595,24 +1617,26 @@ class PipelineOrchestrator:
                 or config.get("STEP2_JOB_ID"),
                 job_type="rs_preprocessing",
             )
-            data_year_sig = int(pinned_year) if pinned_year is not None else int(
-                config.get("data_year") or config_store.get_int("DATA_YEAR", 2024)
-            )
+            use_keyed_model = bool(config.get("use_keyed_model", True))
             label_col_inf = str(config.get("label_col") or config_store.get_str("TRAIN_LABEL_COL", "label"))
             extra_inf = config.get("training_signature_extra")
             if not isinstance(extra_inf, dict):
                 extra_inf = {}
             rs_sub_inf = self._rs_preprocessing_config_subset(step2_job_inf)
-            sig_inf = build_training_signature(
-                aoi_names=[primary_aoi],
-                data_year=int(data_year_sig),
-                rs_preprocessing_config=rs_sub_inf or None,
-                label_col=label_col_inf,
-                extra=extra_inf if extra_inf else None,
-            )
-            model_key_inf = compute_model_key(sig_inf)
-            _paths_inf = RiceMapperPaths(base_dir=str(Path(settings.BALI_BASE_DIR)), aoi_names=[primary_aoi])
-            keyed_path_str_inf = str(keyed_model_path(_paths_inf.results_dir, _paths_inf.aoi_slug, model_key_inf))
+            sig_inf = None
+            model_key_inf: Optional[str] = None
+            keyed_path_str_inf = ""
+            if use_keyed_model:
+                sig_inf = build_training_signature(
+                    aoi_names=[primary_aoi],
+                    data_year=int(feature_year),
+                    rs_preprocessing_config=rs_sub_inf or None,
+                    label_col=label_col_inf,
+                    extra=extra_inf if extra_inf else None,
+                )
+                model_key_inf = compute_model_key(sig_inf)
+                _paths_inf = RiceMapperPaths(base_dir=str(Path(settings.BALI_BASE_DIR)), aoi_names=[primary_aoi])
+                keyed_path_str_inf = str(keyed_model_path(_paths_inf.results_dir, _paths_inf.aoi_slug, model_key_inf))
             pinned_model = self._resolve_pinned_model_for_inference(
                 job=job,
                 config=config,
@@ -1620,10 +1644,19 @@ class PipelineOrchestrator:
                 keyed_path_str=keyed_path_str_inf,
             )
             if std_logger:
-                std_logger.info(
-                    f"Step 3 model_key={model_key_inf} keyed_path={keyed_path_str_inf} "
-                    f"pinned_model={pinned_model} step2_job={getattr(step2_job_inf, 'id', None)}"
-                )
+                if use_keyed_model:
+                    std_logger.info(
+                        f"Step 3 model_key={model_key_inf} keyed_path={keyed_path_str_inf} "
+                        f"feature_year={feature_year} pinned_model={pinned_model} step2_job={getattr(step2_job_inf, 'id', None)}"
+                    )
+                else:
+                    std_logger.info(
+                        f"Step 3 use_keyed_model=false feature_year={feature_year} "
+                        f"pinned_model={pinned_model} step2_job={getattr(step2_job_inf, 'id', None)}"
+                    )
+
+            s1_year_raw2 = config.get("s1_data_year")
+            s1_step_year: Optional[int] = int(s1_year_raw2) if s1_year_raw2 is not None else pinned_year
 
             if isinstance(steps, list) and steps:
                 for step in steps:
@@ -1638,16 +1671,16 @@ class PipelineOrchestrator:
                     if stype in ("reproject_s1", "reproject_s1_to_template"):
                         if pinned_s1_input_dir and not scfg.get("in_dir"):
                             scfg["in_dir"] = str(pinned_s1_input_dir)
-                        if pinned_year is not None and scfg.get("data_year") is None:
-                            scfg["data_year"] = int(pinned_year)
+                        if s1_step_year is not None and scfg.get("data_year") is None:
+                            scfg["data_year"] = int(s1_step_year)
 
                     if stype in ("extract_vv_vh", "extract_vv_vh_regrid"):
-                        if pinned_year is not None and scfg.get("data_year") is None:
-                            scfg["data_year"] = int(pinned_year)
+                        if s1_step_year is not None and scfg.get("data_year") is None:
+                            scfg["data_year"] = int(s1_step_year)
 
                     if stype in ("run_inference_slice", "inference", "run_inference_array"):
-                        if pinned_year is not None and scfg.get("data_year") is None:
-                            scfg["data_year"] = int(pinned_year)
+                        if scfg.get("data_year") is None:
+                            scfg["data_year"] = int(feature_year)
                         if pinned_model and not scfg.get("xgb_model_path"):
                             scfg["xgb_model_path"] = pinned_model
 
@@ -1671,11 +1704,14 @@ class PipelineOrchestrator:
                     "step1_job_id": int(step1_job.id) if step1_job else None,
                     "pinned_s1_input_dir": pinned_s1_input_dir,
                     "pinned_year": int(pinned_year) if pinned_year is not None else None,
+                    "s1_data_year": int(s1_step_year) if s1_step_year is not None else None,
+                    "feature_year": int(feature_year),
+                    "use_keyed_model": use_keyed_model,
                     "primary_aoi": primary_aoi,
                     "model_key": model_key_inf,
                     "training_signature": sig_inf,
                     "pinned_xgb_model_path": pinned_model,
-                    "keyed_model_path": keyed_path_str_inf,
+                    "keyed_model_path": keyed_path_str_inf or None,
                 },
                 config,
             )
