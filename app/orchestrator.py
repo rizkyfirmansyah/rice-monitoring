@@ -201,9 +201,13 @@ class PipelineOrchestrator:
                         pass
 
         # YEARS / years fallback from DATA_YEAR (single-item list)
+        # Only apply when both year and time-bounds are absent.
+        # If TIME_BOUNDS is explicitly provided (e.g. UI year/month selection),
+        # do not backfill YEARS from DATA_YEAR because it can create conflicts.
         if str(step_type) == "sentinel_download":
             year_val = env_map.get("DATA_YEAR")
-            if year_val is not None and str(year_val).strip():
+            has_time_bounds = not self._is_missing(out.get("TIME_BOUNDS")) or not self._is_missing(out.get("time_bounds"))
+            if (not has_time_bounds) and year_val is not None and str(year_val).strip():
                 try:
                     y = int(str(year_val))
                     if self._is_missing(out.get("YEARS")):
@@ -823,9 +827,8 @@ class PipelineOrchestrator:
             }
 
             # TIME_BOUNDS is required by the unified downloader for both HLS/ECO and S1/S2.
-            # Resolve YEARS/MONTHS first, then build a derived bounds window. If an inherited
-            # TIME_BOUNDS conflicts with explicit YEARS, prefer YEARS (prevents stale 2024 reuse).
-            has_explicit_years = config.get("YEARS") is not None or config.get("years") is not None
+            # Resolve YEARS/MONTHS first, then build a derived bounds window.
+            # If explicit TIME_BOUNDS exists, trust it as source-of-truth.
             years = config.get("YEARS") or config.get("years") or [2024]
             months = config.get("MONTHS") or config.get("months") or list(range(1, 13))
 
@@ -858,26 +861,7 @@ class PipelineOrchestrator:
                 dl_config["TIME_BOUNDS"] = derived_time_bounds
             else:
                 if isinstance(time_bounds, (list, tuple)) and len(time_bounds) == 2:
-                    incoming_time_bounds = [str(time_bounds[0]), str(time_bounds[1])]
-                    t0 = self._parse_time_bound(incoming_time_bounds[0])
-                    t1 = self._parse_time_bound(incoming_time_bounds[1])
-                    mismatch = (
-                        has_explicit_years
-                        and len(years) > 0
-                        and
-                        t0 is not None
-                        and t1 is not None
-                        and (int(t0.year) != int(years[0]) or int(t1.year) != int(years[-1]))
-                    )
-                    if mismatch:
-                        dl_config["TIME_BOUNDS"] = derived_time_bounds
-                        if std_logger:
-                            std_logger.info(
-                                "sentinel_download: overriding stale TIME_BOUNDS "
-                                f"{incoming_time_bounds} using YEARS/MONTHS -> {derived_time_bounds}"
-                            )
-                    else:
-                        dl_config["TIME_BOUNDS"] = incoming_time_bounds
+                    dl_config["TIME_BOUNDS"] = [str(time_bounds[0]), str(time_bounds[1])]
                 else:
                     raise ValueError(f"TIME_BOUNDS must be a list of two datetime strings, got: {time_bounds}")
 
