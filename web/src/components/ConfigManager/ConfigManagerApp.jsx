@@ -132,6 +132,14 @@ const ConfigManagerApp = () => {
     );
   }, [variables.VALID_VALUES_FREQUENCY]);
 
+  const resolveSelectedYears = () => {
+    const yearsFromUi = parseCsvInts(pipelineRequest.years);
+    if (yearsFromUi && yearsFromUi.length > 0) return yearsFromUi;
+    const yearsFromDataYearVar = parseCsvInts(editing.DATA_YEAR ?? variables.DATA_YEAR);
+    if (yearsFromDataYearVar && yearsFromDataYearVar.length > 0) return yearsFromDataYearVar;
+    return [new Date().getFullYear()];
+  };
+
   const loadTrainingSamplesMeta = async () => {
     try {
       setTrainingSamplesLoading(true);
@@ -701,7 +709,7 @@ const ConfigManagerApp = () => {
       const baseDir = variables.BALI_BASE_DIR || variables.DATA_BASE_DIR || '/app/data';
       const sentinelWorkdir = variables.WORKDIR_SENTINEL || `${baseDir.replace(/\/$/, '')}/sentinel_downloads`;
 
-      const years = parseCsvInts(pipelineRequest.years) || [2024];
+      const years = resolveSelectedYears();
       const months = Array.isArray(pipelineRequest.months) && pipelineRequest.months.length ? pipelineRequest.months : Array.from({ length: 12 }, (_, i) => i + 1);
 
       const body = {
@@ -758,7 +766,7 @@ const ConfigManagerApp = () => {
         step1Pipeline?.id ||
         null;
       const apiUrl = API_BASE_URL || '';
-      const years = parseCsvInts(pipelineRequest.years) || [2024];
+      const years = resolveSelectedYears();
       const rs_year = years[0];
       const collections = Array.isArray(pipelineRequest.collection)
         ? pipelineRequest.collection.length > 0
@@ -844,7 +852,7 @@ const ConfigManagerApp = () => {
         true
       );
 
-      const years = parseCsvInts(pipelineRequest.years);
+      const years = resolveSelectedYears();
       const s1DataYear = years && years.length > 0 ? Math.max(...years) : undefined;
       const rawDataYear = editing.DATA_YEAR ?? variables.DATA_YEAR;
       const dataYearParsed =
@@ -1019,12 +1027,7 @@ const ConfigManagerApp = () => {
       const indexValue = Array.isArray(pipelineRequest.index)
         ? (pipelineRequest.index.find((v) => String(v).trim()) || 'NDVI')
         : (pipelineRequest.index || 'NDVI');
-      const yearsFromUi = parseCsvInts(pipelineRequest.years);
-      const yearsFromDataYearVar = parseCsvInts(editing.DATA_YEAR ?? variables.DATA_YEAR);
-      const masterYears =
-        (yearsFromUi && yearsFromUi.length > 0 ? yearsFromUi : null) ||
-        (yearsFromDataYearVar && yearsFromDataYearVar.length > 0 ? yearsFromDataYearVar : null) ||
-        [new Date().getFullYear()];
+      const masterYears = resolveSelectedYears();
       const body = {
         include_training: pipelineRequest.include_training !== false,
         aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
