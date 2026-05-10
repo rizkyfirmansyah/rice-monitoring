@@ -823,37 +823,57 @@ class PipelineOrchestrator:
             }
 
             # TIME_BOUNDS is required by the unified downloader for both HLS/ECO and S1/S2.
+            # Resolve YEARS/MONTHS first, then build a derived bounds window. If an inherited
+            # TIME_BOUNDS conflicts with explicit YEARS, prefer YEARS (prevents stale 2024 reuse).
+            years = config.get("YEARS") or config.get("years") or [2024]
+            months = config.get("MONTHS") or config.get("months") or list(range(1, 13))
+
+            if isinstance(years, (int, str)):
+                years = [int(years)]
+            elif isinstance(years, list):
+                years = [int(y) for y in years]
+            else:
+                years = [2024]
+
+            if isinstance(months, (int, str)):
+                months = [int(months)]
+            elif isinstance(months, list):
+                months = [int(m) for m in months]
+            else:
+                months = list(range(1, 13))
+
+            years = sorted(years)
+            months = sorted(months)
+            start_date = datetime(int(years[0]), int(months[0]), 1)
+            last_d = monthrange(int(years[-1]), int(months[-1]))[1]
+            end_date = datetime(int(years[-1]), int(months[-1]), last_d)
+            derived_time_bounds = [
+                start_date.strftime("%Y-%m-%d %H:%M:%S"),
+                end_date.strftime("%Y-%m-%d %H:%M:%S"),
+            ]
+
             time_bounds = config.get("TIME_BOUNDS") or config.get("time_bounds")
             if not time_bounds:
-                years = config.get("YEARS") or config.get("years") or [2024]
-                months = config.get("MONTHS") or config.get("months") or list(range(1, 13))
-
-                if isinstance(years, (int, str)):
-                    years = [int(years)]
-                elif isinstance(years, list):
-                    years = [int(y) for y in years]
-                else:
-                    years = [2024]
-
-                if isinstance(months, (int, str)):
-                    months = [int(months)]
-                elif isinstance(months, list):
-                    months = [int(m) for m in months]
-                else:
-                    months = list(range(1, 13))
-
-                years = sorted(years)
-                months = sorted(months)
-                start_date = datetime(int(years[0]), int(months[0]), 1)
-                last_d = monthrange(int(years[-1]), int(months[-1]))[1]
-                end_date = datetime(int(years[-1]), int(months[-1]), last_d)
-                dl_config["TIME_BOUNDS"] = [
-                    start_date.strftime("%Y-%m-%d %H:%M:%S"),
-                    end_date.strftime("%Y-%m-%d %H:%M:%S"),
-                ]
+                dl_config["TIME_BOUNDS"] = derived_time_bounds
             else:
                 if isinstance(time_bounds, (list, tuple)) and len(time_bounds) == 2:
-                    dl_config["TIME_BOUNDS"] = [str(time_bounds[0]), str(time_bounds[1])]
+                    incoming_time_bounds = [str(time_bounds[0]), str(time_bounds[1])]
+                    t0 = self._parse_time_bound(incoming_time_bounds[0])
+                    t1 = self._parse_time_bound(incoming_time_bounds[1])
+                    mismatch = (
+                        t0 is not None
+                        and t1 is not None
+                        and (int(t0.year) != int(years[0]) or int(t1.year) != int(years[-1]))
+                    )
+                    if mismatch:
+                        dl_config["TIME_BOUNDS"] = derived_time_bounds
+                        if std_logger:
+                            std_logger.info(
+                                "sentinel_download: overriding stale TIME_BOUNDS "
+                                f"{incoming_time_bounds} using YEARS/MONTHS -> {derived_time_bounds}"
+                            )
+                    else:
+                        dl_config["TIME_BOUNDS"] = incoming_time_bounds
                 else:
                     raise ValueError(f"TIME_BOUNDS must be a list of two datetime strings, got: {time_bounds}")
 
