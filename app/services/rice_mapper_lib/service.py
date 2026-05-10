@@ -276,8 +276,8 @@ class RiceInferenceService:
        for AOI → results/s1_pixels_{AOI}_ds/
     6. build_id_slices: build pixel ID slices → results/id_slices_{AOI}/
     7. timeseries: 12-day interpolated + smoothed time series → results/{AOI}_ts_12d_sg_shards/
-    8. run_inference_slice / run_inference_array: XGBoost inference per shard
-       → results/{AOI}_infer_shards/
+    8. run_inference_array (or run_inference_slice per index): XGBoost per ts shard
+       → results/{AOI}_infer_shards/infer_slice_XXXX_xgb.parquet
     9. merge_inference_to_tif: merge shards to GeoTIFFs
        → results/inference/{AOI}_class_xgb.tif, _prob_xgb.tif
 
@@ -326,7 +326,7 @@ class RiceInferenceService:
             default_aoi_names = ["Tabanan"]
         aoi = default_aoi_names[0]
         paths = RiceMapperPaths(base_dir=base, aoi_names=default_aoi_names)
-        selected_data_year = int(config_store.get_int("DATA_YEAR", 2025))
+        selected_data_year = int(config_store.get_int("DATA_YEAR", 2024))
 
         def _resolve_data_year(step_cfg: Dict[str, Any]) -> int:
             raw = step_cfg.get("data_year", selected_data_year)
@@ -1098,7 +1098,9 @@ class RiceInferenceService:
                 )
                 res_ok = True if outp else False
             elif step_type == "run_inference_array":
-                # Reference-style "run_inference_array.sh": run many run_inference_slice tasks.
+                # Reference: scripts/run_inference_array.sh / slurm/submit_inference_array.sh spawn
+                # one run_inference_slice.py per slice id. Here: ThreadPoolExecutor ×
+                # models.inference_slice.run_inference_slice (same math as the reference script).
                 aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
                 aoi2 = aoi_names2[0]
                 p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
@@ -1276,8 +1278,9 @@ def generate_inference_steps_for_all_slices(
     """
     Helper function to generate inference steps for all slices.
 
-    This is useful when you want to process all slices (0 to num_slices-1)
-    instead of just slice 0.
+    This is useful when you want to process all slices (0 to num_slices-1).
+    Inference is one ``run_inference_array`` step (parallel in-process), matching
+    the reference repo’s per-slice ``run_inference_slice.py`` jobs.
 
     Args:
         aoi: AOI name (e.g., "Tabanan", "Gianyar")
@@ -1396,19 +1399,22 @@ def generate_inference_steps_for_all_slices(
             "config": {"index": i, "aoi": aoi}
         })
     
-    # Generate run_inference_slice steps for all slices
-    for i in range(num_slices):
-        steps.append({
-            "name": f"run_inference_slice_{i:04d}",
-            "type": "run_inference_slice",
-            "config": {"index": i, "aoi": aoi, "auto_train_if_missing": True}
-        })
-    
+    # Single batch step (same end state as N× run_inference_slice; uses parallel workers).
+    steps.append({
+        "name": "run_inference_array",
+        "type": "run_inference_array",
+        "config": {
+            "aoi": aoi,
+            "num_slices": num_slices,
+            "auto_train_if_missing": True,
+        },
+    })
+
     # Merge step (runs once at the end)
     steps.append({
         "name": "merge_inference_to_tif",
         "type": "merge_inference_to_tif",
-        "config": {"variant_tag": "xgb"}
+        "config": {"aoi": aoi, "variant_tag": "xgb"},
     })
     
     return steps

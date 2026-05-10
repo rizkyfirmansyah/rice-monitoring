@@ -1,3 +1,18 @@
+"""
+Per-shard XGBoost rice inference.
+
+Equivalent to the reference repo's ``run_inference_slice.py`` (one Sentinel-1
+time-series parquet shard in → ``infer_slice_XXXX_xgb.parquet`` out). The batch
+runner is ``run_inference_array`` in ``rice_mapper_lib.service`` (in-process
+parallelism), analogous to ``scripts/run_inference_array.sh`` /
+``scripts/slurm/submit_inference_array.sh`` launching one Python process per
+slice id.
+
+Inputs/outputs (defaults via ``RiceMapperPaths``):
+  - ``results/{aoi}_ts_12d_sg_shards/ts_slice_{id:04d}.parquet``
+  - ``results/{aoi}_infer_shards/infer_slice_{id:04d}_xgb.parquet``
+"""
+
 from __future__ import annotations
 
 import json
@@ -57,6 +72,20 @@ def _resolve_threshold(
     except Exception:
         pass
     return float(fallback)
+
+
+def _first_finite_from_dict(d: Optional[Dict[str, Any]], keys: tuple[str, ...]) -> Optional[float]:
+    if not d:
+        return None
+    for k in keys:
+        v = d.get(k)
+        try:
+            f = float(v)
+            if np.isfinite(f):
+                return f
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 def _one_hot_fixed(series, prefix, categories):
@@ -335,7 +364,7 @@ def run_inference_slice(
     district_field_ind3: str = "subdist",
     district_rice_json_ind3: Optional[str] = None,
     keep_only_direction: Optional[str] = None,
-    data_year: int = 2025,
+    data_year: Optional[int] = None,
     skip_if_exists: bool = True,
     cpu_threads: Optional[int] = None,
     model_n_jobs: Optional[int] = None,
@@ -343,10 +372,18 @@ def run_inference_slice(
 ) -> str:
     """
     Returns the output parquet path.
+
+    data_year: suffix year for NDVI/LSWI columns (ndvi_{year}_*, lswi_{year}_*) and hard-rule stats.
+    Must match the trained model's feature_cols. Use the user's selected campaign / composite year,
+    not the wall-clock year. When None, uses env DATA_YEAR (default 2024 if unset).
     """
     log = logger or std_logger
     paths.ensure_dirs()
     aoi_name = paths.aoi_slug
+    if data_year is None:
+        data_year = int(config_store.get_int("DATA_YEAR", 2024))
+    else:
+        data_year = int(data_year)
 
     tpl = Path(template_tif) if template_tif else (paths.boundaries_dir / "bali_10m_template.tif")
     ts_dir = Path(ts_shards_dir) if ts_shards_dir else (paths.results_dir / f"{aoi_name}_ts_12d_sg_shards")
@@ -597,6 +634,18 @@ def run_inference_slice(
     features = art["feature_cols"]
     medians = art["feature_medians"]
     subprov_cats = art.get("subprov_categories", [])
+    feat_year: Optional[int] = None
+    for col in features:
+        m = re.search(r"^(?:ndvi|lswi)_(\d{4})_", str(col))
+        if m:
+            feat_year = int(m.group(1))
+            break
+    if feat_year is not None and int(feat_year) != int(data_year):
+        log.warning(
+            f"[rice_mapper_lib] inference: model expects NDVI/LSWI year {feat_year} "
+            f"but data_year={data_year}. Feature columns will not match training; "
+            f"set DATA_YEAR or step config data_year to {feat_year} (e.g. 2024 for reference main_ML)."
+        )
     agg["subprov_name"] = agg["regency_name"].astype(str).map(_clean_cat)
     subprov_oh = _one_hot_fixed(agg["subprov_name"], "subprov", subprov_cats)
     agg = pd.concat([agg, subprov_oh], axis=1)
@@ -623,8 +672,16 @@ def run_inference_slice(
 
     pred = (proba >= thresh).astype(np.uint8)
 
-    ndvi_art = (art.get("ndvi_thresholds") or {}).get("ndvi_range_thresh_p10")
-    lswi_art = (art.get("lswi_thresholds") or {}).get("lswi_min_noncore")
+    # main_ML / older joblib: ndvi_range_min is p10(rice ndvi_*_range), same numeric role as ndvi_range_thresh_p10.
+    # Do not use lswi_range_min for LSWI hard rule — that is p10 of seasonal *range*, not *min* (see main_ML LSWI_MIN_NONCORE).
+    ndvi_art = _first_finite_from_dict(
+        art.get("ndvi_thresholds") or {},
+        ("ndvi_range_thresh_p10", "ndvi_range_min_p10", "ndvi_range_min"),
+    )
+    lswi_art = _first_finite_from_dict(
+        art.get("lswi_thresholds") or {},
+        ("lswi_min_noncore", "lswi_min_noncore_p10"),
+    )
     ndvi_range_thresh = _resolve_threshold(
         config_store.get_float("NDVI_RANGE_THRESH", 0.198),
         ndvi_art,
