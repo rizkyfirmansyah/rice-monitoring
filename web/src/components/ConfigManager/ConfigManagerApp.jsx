@@ -140,6 +140,26 @@ const ConfigManagerApp = () => {
     return [new Date().getFullYear()];
   };
 
+  const deriveTimeBoundsFromSelections = (years, months) => {
+    if (!Array.isArray(years) || years.length === 0) return null;
+    const monthsNorm = Array.isArray(months) && months.length > 0
+      ? months
+      : Array.from({ length: 12 }, (_, i) => i + 1);
+    const yearsSorted = years.slice().sort((a, b) => Number(a) - Number(b));
+    const monthsSorted = monthsNorm.slice().sort((a, b) => Number(a) - Number(b));
+    const startYear = Number(yearsSorted[0]);
+    const endYear = Number(yearsSorted[yearsSorted.length - 1]);
+    const startMonth = Number(monthsSorted[0]);
+    const endMonth = Number(monthsSorted[monthsSorted.length - 1]);
+    if (!Number.isFinite(startYear) || !Number.isFinite(endYear)) return null;
+    if (!Number.isFinite(startMonth) || !Number.isFinite(endMonth)) return null;
+    const lastDay = new Date(endYear, endMonth, 0).getDate();
+    return [
+      `${String(startYear)}-${String(startMonth).padStart(2, '0')}-01 00:00:00`,
+      `${String(endYear)}-${String(endMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')} 00:00:00`,
+    ];
+  };
+
   const loadTrainingSamplesMeta = async () => {
     try {
       setTrainingSamplesLoading(true);
@@ -711,6 +731,7 @@ const ConfigManagerApp = () => {
 
       const years = resolveSelectedYears();
       const months = Array.isArray(pipelineRequest.months) && pipelineRequest.months.length ? pipelineRequest.months : Array.from({ length: 12 }, (_, i) => i + 1);
+      const derivedTimeBounds = deriveTimeBoundsFromSelections(years, months);
 
       const body = {
         name: 'step1_sentinel_download',
@@ -733,7 +754,7 @@ const ConfigManagerApp = () => {
               search_method: 'intersect',
               overlap: 10.0,
               option: pipelineRequest.sentinel_option || 'fetch',
-              time_bounds: pipelineRequest.time_bounds || null,
+              time_bounds: pipelineRequest.time_bounds || derivedTimeBounds,
             },
           },
         ],

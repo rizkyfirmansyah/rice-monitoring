@@ -825,6 +825,7 @@ class PipelineOrchestrator:
             # TIME_BOUNDS is required by the unified downloader for both HLS/ECO and S1/S2.
             # Resolve YEARS/MONTHS first, then build a derived bounds window. If an inherited
             # TIME_BOUNDS conflicts with explicit YEARS, prefer YEARS (prevents stale 2024 reuse).
+            has_explicit_years = config.get("YEARS") is not None or config.get("years") is not None
             years = config.get("YEARS") or config.get("years") or [2024]
             months = config.get("MONTHS") or config.get("months") or list(range(1, 13))
 
@@ -861,6 +862,9 @@ class PipelineOrchestrator:
                     t0 = self._parse_time_bound(incoming_time_bounds[0])
                     t1 = self._parse_time_bound(incoming_time_bounds[1])
                     mismatch = (
+                        has_explicit_years
+                        and len(years) > 0
+                        and
                         t0 is not None
                         and t1 is not None
                         and (int(t0.year) != int(years[0]) or int(t1.year) != int(years[-1]))
