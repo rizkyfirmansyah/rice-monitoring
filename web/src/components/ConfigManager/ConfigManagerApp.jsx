@@ -1019,10 +1019,16 @@ const ConfigManagerApp = () => {
       const indexValue = Array.isArray(pipelineRequest.index)
         ? (pipelineRequest.index.find((v) => String(v).trim()) || 'NDVI')
         : (pipelineRequest.index || 'NDVI');
+      const yearsFromUi = parseCsvInts(pipelineRequest.years);
+      const yearsFromDataYearVar = parseCsvInts(editing.DATA_YEAR ?? variables.DATA_YEAR);
+      const masterYears =
+        (yearsFromUi && yearsFromUi.length > 0 ? yearsFromUi : null) ||
+        (yearsFromDataYearVar && yearsFromDataYearVar.length > 0 ? yearsFromDataYearVar : null) ||
+        [new Date().getFullYear()];
       const body = {
         include_training: pipelineRequest.include_training !== false,
         aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
-        years: parseCsvInts(pipelineRequest.years),
+        years: masterYears,
         months: Array.isArray(pipelineRequest.months) && pipelineRequest.months.length ? pipelineRequest.months : null,
         sentinel_option: pipelineRequest.sentinel_option || 'fetch',
         sensor: pipelineRequest.sensor || 'sentinel30',

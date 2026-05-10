@@ -411,6 +411,24 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     env_years = _int_list_from_env(os.environ.get("YEARS"))
     env_months = _int_list_from_env(os.environ.get("MONTHS"))
 
+    def _norm_master_years(raw: Any) -> Optional[List[int]]:
+        if raw is None:
+            return None
+        if isinstance(raw, (list, tuple)):
+            out: List[int] = []
+            for x in raw:
+                try:
+                    out.append(int(x))
+                except Exception:
+                    continue
+            return out if out else None
+        try:
+            return [int(raw)]
+        except Exception:
+            return None
+
+    explicit_req_years = _norm_master_years(req.years)
+
     # Calculate month/year window:
     # priority: explicit request > env/config vars > rolling last 6 months.
     if req.months is None and not env_months:
@@ -430,13 +448,13 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
             years_set.add(year)
         months_list.reverse()
         months = months_list
-        years = sorted(list(years_set)) if req.years is None else req.years
+        years = sorted(list(years_set)) if explicit_req_years is None else explicit_req_years
     elif req.months is None and env_months:
         months = env_months
-        years = req.years or env_years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
+        years = explicit_req_years or env_years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
     else:
         months = req.months
-        years = req.years or env_years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
+        years = explicit_req_years or env_years or [int(os.environ.get("DATA_YEAR", os.environ.get("HLS_YEAR", "2024")))]
 
     raw_collection = _pick_req_or_env("collection", "COLLECTION", req.collection)
     if isinstance(raw_collection, str) and "," in raw_collection:

@@ -225,6 +225,15 @@ class PipelineOrchestrator:
         prev_cfg = dict(source_job.config or {}) if source_job and isinstance(source_job.config, dict) else {}
         merged = self._deep_merge(prev_cfg, current)
 
+        # Step 1: a resumed TIME_BOUNDS from an older sentinel_download must not override
+        # fresh YEARS/years from this pipeline step (otherwise UI "2025" still downloads 2024).
+        if str(step_type) == "sentinel_download":
+            y_incoming = self._to_int_list(current.get("YEARS") or current.get("years"))
+            tb_incoming = current.get("TIME_BOUNDS") or current.get("time_bounds")
+            if y_incoming and not tb_incoming:
+                merged.pop("TIME_BOUNDS", None)
+                merged.pop("time_bounds", None)
+
         # pull DB-backed config vars (also keeps os.environ in sync)
         try:
             env_map = config_store.refresh(db_session=self.db_session)
