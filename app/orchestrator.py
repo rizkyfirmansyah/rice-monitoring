@@ -543,8 +543,16 @@ class PipelineOrchestrator:
                 expanded = expanded.replace("${BALI_BASE_DIR}", base_dir).replace("$BALI_BASE_DIR", base_dir)
             return expanded
 
+        # Explicit config wins, then runtime env/config vars.
         for k in ("xgb_model_path", "pinned_xgb_model_path"):
             v = _resolve_model_path(config.get(k))
+            if v and Path(v).exists():
+                return v
+        for raw in (
+            os.environ.get("XGB_MODEL_PATH"),
+            config_store.get_str("XGB_MODEL_PATH", ""),
+        ):
+            v = _resolve_model_path(raw)
             if v and Path(v).exists():
                 return v
         mk = str(model_key).strip() if model_key else ""
@@ -1674,10 +1682,18 @@ class PipelineOrchestrator:
                 keyed_path_str=keyed_path_str_inf,
             )
             if not use_keyed_model and not pinned_model:
+                configured_raw = (
+                    config.get("xgb_model_path")
+                    or config.get("pinned_xgb_model_path")
+                    or os.environ.get("XGB_MODEL_PATH")
+                    or config_store.get_str("XGB_MODEL_PATH", "")
+                )
+                configured_resolved = os.path.expandvars(os.path.expanduser(str(configured_raw or "").strip()))
                 raise ValueError(
                     "No inference model resolved while use_keyed_model=false. "
                     "Set XGB_MODEL_PATH (or xgb_model_path in rice_inference config), "
-                    "or include the training step so a model artifact is produced in this pipeline."
+                    "or include the training step so a model artifact is produced in this pipeline. "
+                    f"configured_xgb_model_path={configured_raw!r} resolved={configured_resolved!r}"
                 )
             if std_logger:
                 if use_keyed_model:
