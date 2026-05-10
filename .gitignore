@@ -67,7 +67,6 @@ data/cache/**/*
 !data/**/README.md
 
 # Model files (can be large)
-*.joblib
 *.pkl
 *.h5
 *.hdf5
