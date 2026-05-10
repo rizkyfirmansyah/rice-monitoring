@@ -543,6 +543,8 @@ class PipelineOrchestrator:
                 expanded = expanded.replace("${BALI_BASE_DIR}", base_dir).replace("$BALI_BASE_DIR", base_dir)
             return expanded
 
+        settings_extra = (getattr(settings, "model_extra", {}) or {})
+
         # Explicit config wins, then runtime env/config vars.
         for k in ("xgb_model_path", "pinned_xgb_model_path"):
             v = _resolve_model_path(config.get(k))
@@ -551,6 +553,8 @@ class PipelineOrchestrator:
         for raw in (
             os.environ.get("XGB_MODEL_PATH"),
             config_store.get_str("XGB_MODEL_PATH", ""),
+            getattr(settings, "XGB_MODEL_PATH", ""),
+            settings_extra.get("XGB_MODEL_PATH", ""),
         ):
             v = _resolve_model_path(raw)
             if v and Path(v).exists():
@@ -1687,6 +1691,8 @@ class PipelineOrchestrator:
                     or config.get("pinned_xgb_model_path")
                     or os.environ.get("XGB_MODEL_PATH")
                     or config_store.get_str("XGB_MODEL_PATH", "")
+                    or getattr(settings, "XGB_MODEL_PATH", "")
+                    or (getattr(settings, "model_extra", {}) or {}).get("XGB_MODEL_PATH", "")
                 )
                 configured_resolved = os.path.expandvars(os.path.expanduser(str(configured_raw or "").strip()))
                 raise ValueError(

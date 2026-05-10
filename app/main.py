@@ -488,7 +488,13 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
         if req.infer_model_n_jobs is not None
         else (1 if infer_workers > 1 else 0)
     )
-    xgb_model_path_cfg = str(os.environ.get("XGB_MODEL_PATH", "") or "").strip()
+    xgb_model_path_cfg = str(
+        os.environ.get("XGB_MODEL_PATH")
+        or config_store.get_str("XGB_MODEL_PATH", "")
+        or getattr(settings, "XGB_MODEL_PATH", "")
+        or (getattr(settings, "model_extra", {}) or {}).get("XGB_MODEL_PATH", "")
+        or ""
+    ).strip()
 
     include_lswi_cog_default = config_store.get_bool("INCLUDE_VALID_VALUES_LSWI_COG", True)
     inference_steps = req.inference_steps or [
@@ -1546,11 +1552,22 @@ def get_config():
             if any(prefix in key.upper() for prefix in [
                 'WORKDIR', 'DATA', 'BALI', 'GEOSTACK', 'HLS', 'POSTGRES', 
                 'REDIS', 'RQ', 'LOG', 'SENTINEL', 'RICE', 'SUB_PROVINCE',
-                'PROVINCE', 'SENSOR', 'FREQUENCY', 'INDEX',
+                'PROVINCE', 'SENSOR', 'FREQUENCY', 'INDEX', 'XGB',
                 'CDSE', 'OPENEO', 'DOMAIN', 'NGINX',
                 'PYTHON', 'BASE_ENV', 'REGENCIES', 'INFERENCE', 'GEOSERVER'
             ]):
                 env_vars[key] = os.environ[key]
+
+    # Ensure model path is visible to UI even when DB rows exist but key is not persisted.
+    if not env_vars.get("XGB_MODEL_PATH"):
+        xgb_from_runtime = (
+            os.environ.get("XGB_MODEL_PATH")
+            or getattr(settings, "XGB_MODEL_PATH", "")
+            or (getattr(settings, "model_extra", {}) or {}).get("XGB_MODEL_PATH", "")
+            or ""
+        )
+        if str(xgb_from_runtime).strip():
+            env_vars["XGB_MODEL_PATH"] = str(xgb_from_runtime).strip()
 
     # Ensure public access keys are present in DB-backed config so UI grouping can display them
     # even when users have only set values in .env.
@@ -1559,6 +1576,7 @@ def get_config():
             seed_defaults = {
                 "DOMAIN_NAME": "",
                 "NGINX_PORT": "80",
+                "XGB_MODEL_PATH": env_vars.get("XGB_MODEL_PATH", ""),
             }
             db = SessionLocal()
             try:
