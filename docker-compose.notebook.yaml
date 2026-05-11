@@ -26,9 +26,9 @@ services:
     working_dir: /app/scripts
     command: >
       bash -lc "
-      python -m pip install --no-cache-dir jupyterlab ipykernel &&
-      python -m ipykernel install --prefix=/opt/conda --name rice-monitoring --display-name 'Python (rice-monitoring)' &&
-      jupyter lab
+      conda run -n rice-monitoring python -m pip install --no-cache-dir jupyterlab ipykernel &&
+      conda run -n rice-monitoring python -m ipykernel install --sys-prefix --name rice-monitoring --display-name 'Python (rice-monitoring)' &&
+      conda run -n rice-monitoring jupyter lab
       --ip=0.0.0.0
       --port=$${JUPYTER_PORT}
       --no-browser
