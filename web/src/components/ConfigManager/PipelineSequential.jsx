@@ -958,7 +958,7 @@ export default function PipelineSequential({
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(1, minmax(240px, 1fr))', gap: '0.75rem' }}>
                     {[
                       {
-                        title: '1 - Flooded',
+                        title: '1 - Flooded (Pengolahan Lahan Tanam)',
                         hint: 'Optical: low NDVI + high LSWI (water signal). Radar: low backscatter (water attenuation).',
                         fields: [
                           ['flooded_ndvi_last_max', 'NDVI last max'],
@@ -987,7 +987,7 @@ export default function PipelineSequential({
                         ],
                       },
                       {
-                        title: '4 - Harvest',
+                        title: '4 - Harvest (Pematangan)',
                         hint: 'Optical: NDVI decreases (moderate), LSWI remains relatively high. Radar: backscatter decreases as fields drain and plants dry.',
                         fields: [
                           ['harvest_ndvi_max_min', 'NDVI max min'],
@@ -999,7 +999,7 @@ export default function PipelineSequential({
                         ],
                       },
                       {
-                        title: '5 - Fallow',
+                        title: '5 - Fallow (Bera)',
                         hint: 'Optical: low NDVI + low LSWI. Radar: persistently low backscatter (minimal canopy/water).',
                         fields: [
                           ['fallow_ndvi_last_max', 'NDVI last max'],
