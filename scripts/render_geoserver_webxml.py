@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render deploy/geoserver/web.xml from web.xml.template using DOMAIN_NAME from .env."""
+"""Render deploy/geoserver/web.xml from web.xml.template using .env values."""
 
 from pathlib import Path
 import os
@@ -39,13 +39,24 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+    domain = domain.strip().rstrip("/")
+
+    proxy_base_url = (
+        os.environ.get("GEOSERVER_PROXY_BASE_URL")
+        or env.get("GEOSERVER_PROXY_BASE_URL")
+        or f"https://{domain}/geoserver"
+    ).strip().rstrip("/")
 
     text = TPL_PATH.read_text(encoding="utf-8")
     text = re.sub(r"\$\{?DOMAIN_NAME\}?", domain, text)
+    text = re.sub(r"\$\{?GEOSERVER_PROXY_BASE_URL\}?", proxy_base_url, text)
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(text, encoding="utf-8")
-    print(f"Rendered {OUT_PATH} with DOMAIN_NAME={domain}")
+    print(
+        f"Rendered {OUT_PATH} with DOMAIN_NAME={domain} "
+        f"and GEOSERVER_PROXY_BASE_URL={proxy_base_url}"
+    )
     return 0
 
 
