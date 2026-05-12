@@ -459,6 +459,7 @@ def process_inference_results(
                 )
                 if output_format == "postgis" and geoserver_postgis_publish:
                     table_name = geoserver_table_name or f"{layer_name}_rice_classification"
+                    native_table_name = _sanitize_table_name(table_name)
                     store_name = (
                         geoserver_store_name
                         or os.environ.get("GEOSERVER_STORE_NAME")
@@ -470,12 +471,16 @@ def process_inference_results(
                     if db_url and geoserver_client:
                         if geoserver_client.create_postgis_datastore(store_name, db_url, schema=geoserver_schema):
                             geoserver_publish_ok = bool(
-                                geoserver_client.publish_vector_layer(table_name, store_name)
+                                geoserver_client.publish_vector_layer(
+                                    layer_name=native_table_name,
+                                    store_name=store_name,
+                                    native_name=native_table_name,
+                                )
                             )
                             if not geoserver_publish_ok:
                                 logger.error(
                                     "GeoServer PostGIS publish failed for table '%s' in store '%s'",
-                                    table_name,
+                                    native_table_name,
                                     store_name,
                                 )
                         else:
@@ -484,7 +489,7 @@ def process_inference_results(
                         logger.error(
                             "GeoServer PostGIS publish skipped (missing DATABASE_URL or GeoServer client): "
                             "table=%s store=%s",
-                            table_name,
+                            native_table_name,
                             store_name,
                         )
 

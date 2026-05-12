@@ -2875,7 +2875,14 @@ class PipelineOrchestrator:
                     f"{(results.get('failed') or [])[:10]}{'...' if failed_n > 10 else ''}"
                 )
             
-            job.status = JobStatus.COMPLETED
+            if failed_n > 0:
+                job.status = JobStatus.FAILED
+                job.error_message = (
+                    f"GeoServer publish failed for {failed_n} of {total_n} file(s)"
+                )
+            else:
+                job.status = JobStatus.COMPLETED
+                job.error_message = None
             job.completed_at = datetime.utcnow()
             job.job_metadata = self._with_resolution_metadata({
                 "total": total_n,
@@ -2887,7 +2894,10 @@ class PipelineOrchestrator:
                 "skipped_files": list(results.get("skipped") or []),
                 "failed_files": list(results.get("failed") or []),
             }, config)
-            std_logger.info(f"Completed GeoServer publish job {job.id}")
+            if failed_n > 0:
+                std_logger.error(f"GeoServer publish job {job.id} failed")
+            else:
+                std_logger.info(f"Completed GeoServer publish job {job.id}")
 
             # Optional: sanity cleanup after publish (for sequential steps UI)
             if bool(config.get("cleanup_raw", False)):

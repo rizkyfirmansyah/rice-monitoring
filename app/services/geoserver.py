@@ -168,8 +168,13 @@ class GeoServerClient:
             logger.error(f"Failed to create PostGIS data store: {e}")
             return False
     
-    def publish_vector_layer(self, layer_name: str, store_name: str, 
-                           style_name: Optional[str] = None) -> bool:
+    def publish_vector_layer(
+        self,
+        layer_name: str,
+        store_name: str,
+        style_name: Optional[str] = None,
+        native_name: Optional[str] = None,
+    ) -> bool:
         """Publish a vector layer from a data store"""
         workspace_name = self.workspace
         
@@ -186,11 +191,15 @@ class GeoServerClient:
                 pass
             
             # Create feature type (layer)
-            xml = f'''<featureType>
+            native_name_xml = (
+                f"<nativeName>{native_name}</nativeName>" if native_name else ""
+            )
+            xml = f"""<featureType>
                 <name>{layer_name}</name>
+                {native_name_xml}
                 <enabled>true</enabled>
                 <title>{layer_name}</title>
-            </featureType>'''
+            </featureType>"""
             
             self._request("POST", f"workspaces/{workspace_name}/datastores/{store_name}/featuretypes", data=xml)
             
