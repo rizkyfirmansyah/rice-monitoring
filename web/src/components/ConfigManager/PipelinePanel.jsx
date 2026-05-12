@@ -30,6 +30,8 @@ export default function PipelinePanel({
   step4Loading,
   geoserverPublishing,
   geoserverEnabled,
+  hasPublishableInferenceTifs,
+  hasPublishablePhenologyTifs,
   onRefreshOutputs,
   districts,
   districtsLoading,
@@ -1307,6 +1309,8 @@ export default function PipelinePanel({
         setSelectedStep2JobId={setSelectedStep2JobId}
         geoserverPublishing={geoserverPublishing}
         geoserverEnabled={geoserverEnabled}
+        hasPublishableInferenceTifs={hasPublishableInferenceTifs}
+        hasPublishablePhenologyTifs={hasPublishablePhenologyTifs}
         publishToGeoServer={publishToGeoServer}
         availableStep3JobIds={availableStep3JobIds}
         selectedStep3JobId={selectedStep3JobId}

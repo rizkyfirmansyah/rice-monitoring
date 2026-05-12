@@ -1463,23 +1463,19 @@ def start_master_pipeline(
     return pipeline_obj
 
 
-@app.get("/api/results/inference")
-def list_inference_outputs():
-    """List inference outputs (typically under $BALI_BASE_DIR/results/inference)."""
-    import os
-
+def _results_dir_for(dataset_name: str) -> Path:
     base_dir = os.environ.get("BALI_BASE_DIR")
-    if base_dir:
-        inference_dir = Path(base_dir) / "results" / "inference"
-    else:
-        # Fallback: project data directory
-        inference_dir = Path(settings.BALI_BASE_DIR) / "results" / "inference"
+    root = Path(base_dir) if base_dir else Path(settings.BALI_BASE_DIR)
+    return root / "results" / dataset_name
 
-    if not inference_dir.exists():
-        return {"base_dir": str(inference_dir), "exists": False, "items": []}
 
-    items = []
-    for p in sorted(inference_dir.rglob("*")):
+def _list_results_outputs(dataset_name: str) -> Dict[str, Any]:
+    target_dir = _results_dir_for(dataset_name)
+    if not target_dir.exists():
+        return {"base_dir": str(target_dir), "exists": False, "items": []}
+
+    items: List[Dict[str, Any]] = []
+    for p in sorted(target_dir.rglob("*")):
         if p.name.startswith("."):
             continue
         try:
@@ -1490,7 +1486,7 @@ def list_inference_outputs():
                 created_ts = st.st_ctime
             items.append(
                 {
-                    "path": str(p.relative_to(inference_dir)),
+                    "path": str(p.relative_to(target_dir)),
                     "is_dir": p.is_dir(),
                     "size_bytes": None if p.is_dir() else st.st_size,
                     "created_at": datetime.fromtimestamp(created_ts).isoformat(),
@@ -1500,7 +1496,19 @@ def list_inference_outputs():
         except Exception:
             continue
 
-    return {"base_dir": str(inference_dir), "exists": True, "items": items}
+    return {"base_dir": str(target_dir), "exists": True, "items": items}
+
+
+@app.get("/api/results/inference")
+def list_inference_outputs():
+    """List inference outputs (typically under $BALI_BASE_DIR/results/inference)."""
+    return _list_results_outputs("inference")
+
+
+@app.get("/api/results/phenology")
+def list_phenology_outputs():
+    """List phenology outputs (typically under $BALI_BASE_DIR/results/phenology)."""
+    return _list_results_outputs("phenology")
 
 
 @app.delete("/api/results/inference", status_code=200)

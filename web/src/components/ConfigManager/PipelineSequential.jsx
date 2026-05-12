@@ -31,6 +31,7 @@ export default function PipelineSequential({
     geoserverPublishing,
     geoserverEnabled,
     hasPublishableInferenceTifs,
+    hasPublishablePhenologyTifs,
     onRefreshOutputs,
     districts,
     districtsLoading,
@@ -93,9 +94,10 @@ export default function PipelineSequential({
     const [step5DatasetError, setStep5DatasetError] = useState("");
     const [step5DatasetCandidates, setStep5DatasetCandidates] = useState([]);
     const [selectedStep5DatasetPath, setSelectedStep5DatasetPath] = useState("");
+    const [step5DatasetSource, setStep5DatasetSource] = useState("inference");
     const canRunStep3 = step3Enabled && !step3Loading && (availableStep2JobIds.length === 0 || selectedStep2JobId);
     const canRunStep4 = step4Enabled && !step4Loading;
-    const canRunStep5 = geoserverEnabled && !geoserverPublishing && (availableStep3JobIds.length === 0 || selectedStep3JobId);
+    const canRunStep5 = geoserverEnabled && !geoserverPublishing;
     const selectedAoiSlug = slugifyAoiNames(
       Array.isArray(pipelineRequest.aoi) && pipelineRequest.aoi.length > 0
         ? pipelineRequest.aoi[0]
@@ -214,14 +216,14 @@ export default function PipelineSequential({
       }
     };
 
-    const openStep5PublishModal = async () => {
-      setShowStep5Confirm(true);
+    const loadStep5DatasetCandidates = async (datasetSource) => {
       setStep5DatasetLoading(true);
       setStep5DatasetError("");
       try {
-        const resp = await fetch(`${API_BASE_URL || ''}/api/results/inference`);
+        const source = String(datasetSource || "inference").toLowerCase() === "phenology" ? "phenology" : "inference";
+        const resp = await fetch(`${API_BASE_URL || ''}/api/results/${source}`);
         if (!resp.ok) {
-          throw new Error(`Failed to load inference outputs (${resp.status})`);
+          throw new Error(`Failed to load ${source} outputs (${resp.status})`);
         }
         const payload = await resp.json();
         const items = Array.isArray(payload?.items) ? payload.items : [];
@@ -230,7 +232,11 @@ export default function PipelineSequential({
           return Number.isFinite(t) ? t : 0;
         };
         const candidates = items
-          .filter((it) => !it?.is_dir && /_class_xgb\.tif$/i.test(String(it?.path || "")))
+          .filter((it) => !it?.is_dir && (
+            source === "phenology"
+              ? /\.tif$/i.test(String(it?.path || ""))
+              : /_class_xgb\.tif$/i.test(String(it?.path || ""))
+          ))
           .map((it) => ({
             relativePath: String(it.path || ""),
             createdAt: it?.created_at ? String(it.created_at) : "",
@@ -255,6 +261,18 @@ export default function PipelineSequential({
       } finally {
         setStep5DatasetLoading(false);
       }
+    };
+
+    const openStep5PublishModal = async () => {
+      setShowStep5Confirm(true);
+      const preferredSource =
+        step5DatasetSource === "phenology" || hasPublishableInferenceTifs
+          ? step5DatasetSource
+          : (hasPublishablePhenologyTifs ? "phenology" : step5DatasetSource);
+      if (preferredSource !== step5DatasetSource) {
+        setStep5DatasetSource(preferredSource);
+      }
+      await loadStep5DatasetCandidates(preferredSource);
     };
 
     return (
@@ -1077,26 +1095,20 @@ export default function PipelineSequential({
                 <button
                   onClick={openStep5PublishModal}
                   className="btn btn-primary btn-step"
-                  disabled={geoserverPublishing || !geoserverEnabled || (availableStep3JobIds.length > 0 && !selectedStep3JobId)}
+                  disabled={geoserverPublishing || !geoserverEnabled}
                   title={
                     !geoserverEnabled
-                      ? 'Complete Step 3 or ensure a *_class_xgb.tif exists in results/inference (then Refresh Outputs)'
-                      : availableStep3JobIds.length > 0 && !selectedStep3JobId
-                      ? 'Please select a Step 3 pipeline ID'
-                      : 'Publish inference results to GeoServer'
+                      ? 'Complete Step 3/Step 4 or ensure publishable outputs exist (then Refresh Outputs)'
+                      : 'Publish selected dataset to GeoServer'
                   }
                   style={{
-                    opacity:
-                      geoserverEnabled && !geoserverPublishing && (availableStep3JobIds.length === 0 || selectedStep3JobId) ? 1 : 0.5,
-                    cursor:
-                      geoserverEnabled && !geoserverPublishing && (availableStep3JobIds.length === 0 || selectedStep3JobId)
-                        ? 'pointer'
-                        : 'not-allowed',
+                    opacity: geoserverEnabled && !geoserverPublishing ? 1 : 0.5,
+                    cursor: geoserverEnabled && !geoserverPublishing ? 'pointer' : 'not-allowed',
                   }}
                 >
                   {geoserverPublishing ? 'Publishing...' : 'Publish to GeoServer'}
                 </button>
-                {hasPublishableInferenceTifs ? null : null}
+                {hasPublishableInferenceTifs || hasPublishablePhenologyTifs ? null : null}
               </div>
             </div>
           </div>
@@ -1173,10 +1185,10 @@ export default function PipelineSequential({
             </Modal.Header>
             <Modal.Body>
               <div>
-                This will publish the selected classification output to GeoServer.
+                This will publish the selected dataset output to GeoServer.
               </div>
               <div className="text-muted small mt-2">
-                {availableStep3JobIds.length > 0 ? (
+                {step5DatasetSource === 'inference' && availableStep3JobIds.length > 0 ? (
                   <>
                     Selected Step 3 source:{' '}
                     <strong>
@@ -1185,21 +1197,44 @@ export default function PipelineSequential({
                   </>
                 ) : (
                   <>
-                    Source selection will use the latest available <code>*_class_xgb.tif</code> output.
+                    Source selection will use the latest available dataset output.
                   </>
                 )}
               </div>
               <div className="mt-3">
                 <label style={{ fontSize: "0.85rem", fontWeight: 500, display: "block", marginBottom: "0.4rem" }}>
-                  Select dataset from <code>results/inference</code>:
+                  Dataset source:
+                </label>
+                <Select
+                  value={{
+                    value: step5DatasetSource,
+                    label: step5DatasetSource === 'phenology' ? 'results/phenology' : 'results/inference',
+                  }}
+                  onChange={async (option) => {
+                    const nextSource = option?.value || 'inference';
+                    setStep5DatasetSource(nextSource);
+                    setSelectedStep5DatasetPath('');
+                    await loadStep5DatasetCandidates(nextSource);
+                  }}
+                  options={[
+                    { value: 'inference', label: 'results/inference (*_class_xgb.tif)' },
+                    { value: 'phenology', label: 'results/phenology (*.tif)' },
+                  ]}
+                  className="pipeline-input"
+                  classNamePrefix="select"
+                />
+              </div>
+              <div className="mt-3">
+                <label style={{ fontSize: "0.85rem", fontWeight: 500, display: "block", marginBottom: "0.4rem" }}>
+                  Select dataset from <code>{step5DatasetSource === 'phenology' ? 'results/phenology' : 'results/inference'}</code>:
                 </label>
                 {step5DatasetLoading ? (
-                  <div className="pipeline-hint">Loading available inference TIFF files...</div>
+                  <div className="pipeline-hint">Loading available TIFF files...</div>
                 ) : step5DatasetError ? (
                   <div className="alert alert-danger mb-0">{step5DatasetError}</div>
                 ) : step5DatasetCandidates.length === 0 ? (
                   <div className="alert alert-warning mb-0">
-                    No <code>*_class_xgb.tif</code> files were found in inference outputs.
+                    No publishable TIFF files were found in this source directory.
                   </div>
                 ) : (
                   <div style={{ maxHeight: 260, overflowY: "auto", border: "1px solid #dee2e6", borderRadius: "0.375rem", padding: "0.6rem" }}>
@@ -1242,7 +1277,10 @@ export default function PipelineSequential({
                 disabled={!canRunStep5 || !selectedStep5DatasetPath || step5DatasetLoading}
                 onClick={() => {
                   setShowStep5Confirm(false);
-                  publishToGeoServer(selectedStep5DatasetPath);
+                  publishToGeoServer({
+                    selectedDatasetPath: selectedStep5DatasetPath,
+                    datasetSource: step5DatasetSource,
+                  });
                 }}
               >
                 Confirm Publish

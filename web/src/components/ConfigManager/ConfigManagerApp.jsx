@@ -99,6 +99,7 @@ const ConfigManagerApp = () => {
   const [pipelineLogs, setPipelineLogs] = useState({});
   const [recentPipelines, setRecentPipelines] = useState([]); // last N pipelines from /api/pipelines
   const [inferenceOutputs, setInferenceOutputs] = useState({ exists: false, base_dir: '', items: [] });
+  const [phenologyOutputs, setPhenologyOutputs] = useState({ exists: false, base_dir: '', items: [] });
   const [districts, setDistricts] = useState([]);
   const [districtsLoading, setDistrictsLoading] = useState(false);
   const [geoserverPublishing, setGeoserverPublishing] = useState(false);
@@ -554,8 +555,12 @@ const ConfigManagerApp = () => {
         setMessage({ type: 'info', text: 'Refreshing outputs, pipeline status, and processing logs...' });
       }
       const apiUrl = API_BASE_URL || '';
-      const resp = await axios.get(`${apiUrl}/api/results/inference`, { timeout: 15000 });
-      setInferenceOutputs(resp.data || { exists: false, base_dir: '', items: [] });
+      const [inferenceResp, phenologyResp] = await Promise.all([
+        axios.get(`${apiUrl}/api/results/inference`, { timeout: 15000 }),
+        axios.get(`${apiUrl}/api/results/phenology`, { timeout: 15000 }),
+      ]);
+      setInferenceOutputs(inferenceResp.data || { exists: false, base_dir: '', items: [] });
+      setPhenologyOutputs(phenologyResp.data || { exists: false, base_dir: '', items: [] });
 
       // Refresh pipelines + job-id dropdowns
       try {
@@ -1164,11 +1169,11 @@ const ConfigManagerApp = () => {
     return ctx;
   };
 
-  const publishToGeoServer = async (selectedInferencePath = null) => {
+  const publishToGeoServer = async ({ selectedDatasetPath = null, datasetSource = 'inference' } = {}) => {
     try {
       setGeoserverPublishing(true);
       setMessage({ type: '', text: '' });
-      if (availableStep3JobIds.length > 0 && !selectedStep3JobId) {
+      if (datasetSource === 'inference' && availableStep3JobIds.length > 0 && !selectedStep3JobId) {
         setMessage({ type: 'error', text: 'Please select a Step 3 pipeline ID to proceed' });
         setGeoserverPublishing(false);
         return;
@@ -1180,8 +1185,10 @@ const ConfigManagerApp = () => {
         null;
       const apiUrl = API_BASE_URL || '';
 
+      const sourceIsPhenology = String(datasetSource || 'inference').toLowerCase() === 'phenology';
+      const selectedAoiSlug = slugifyAoiNames(pipelineRequest.aoi || 'Tabanan');
       const body = {
-        name: 'publish_to_geoserver',
+        name: sourceIsPhenology ? 'publish_phenology_to_geoserver' : 'publish_to_geoserver',
         pipeline_id: pipelineIdRef ? Number(pipelineIdRef) : null,
         cleanup_raw: pipelineRequest.cleanup_raw !== false,
         cleanup_after_publish: pipelineRequest.cleanup_raw === true,
@@ -1191,11 +1198,11 @@ const ConfigManagerApp = () => {
             name: 'geoserver_publish',
             type: 'geoserver_publish',
             config: {
-              input_dir: 'results/inference',
-              output_format: 'postgis',
-              output_dir: 'results/inference/vectors',
+              input_dir: sourceIsPhenology ? 'results/phenology' : 'results/inference',
+              output_format: sourceIsPhenology ? 'raster' : 'postgis',
+              output_dir: sourceIsPhenology ? null : 'results/inference/vectors',
               class_value: 1,
-              pattern: selectedInferencePath || '*_class_xgb.tif',
+              pattern: selectedDatasetPath || (sourceIsPhenology ? '*.tif' : '*_class_xgb.tif'),
               cleanup_raw: pipelineRequest.cleanup_raw !== false,
               cleanup_context: _bestEffortCleanupContext(),
               collection: Array.isArray(pipelineRequest.collection)
@@ -1203,11 +1210,15 @@ const ConfigManagerApp = () => {
                 : pipelineRequest.collection || null,
               years: pipelineRequest.years || null,
               months: Array.isArray(pipelineRequest.months) ? pipelineRequest.months.join(',') : null,
-              geoserver_postgis_publish: true,
-              geoserver_store_name: `${slugifyAoiNames(pipelineRequest.aoi || 'Tabanan')}_rice_classification`,
-              geoserver_table_name: `${slugifyAoiNames(pipelineRequest.aoi || 'Tabanan')}_rice_classification`,
+              geoserver_postgis_publish: !sourceIsPhenology,
+              geoserver_store_name: sourceIsPhenology
+                ? `${selectedAoiSlug}_rice_phenology`
+                : `${selectedAoiSlug}_rice_classification`,
+              geoserver_table_name: sourceIsPhenology
+                ? null
+                : `${selectedAoiSlug}_rice_classification`,
               geoserver_schema: 'public',
-              ...(selectedStep3JobId && {
+              ...(datasetSource === 'inference' && selectedStep3JobId && {
                 step3_job_id: String(selectedStep3JobId).startsWith('pipeline_') ? selectedStep3JobId.replace('pipeline_', '') : selectedStep3JobId,
               }),
             },
@@ -1218,7 +1229,7 @@ const ConfigManagerApp = () => {
       const resp = await axios.post(`${apiUrl}/api/pipelines`, body, { timeout: 60000 });
       setMessage({
         type: 'success',
-        text: `GeoServer publishing started (Pipeline ID: ${resp.data?.id}). Layers will be available once processing completes.`,
+        text: `GeoServer publishing started for ${sourceIsPhenology ? 'phenology' : 'inference'} dataset (Pipeline ID: ${resp.data?.id}).`,
       });
     } catch (e) {
       const errorMsg = e.response ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}` : e.message;
@@ -1369,6 +1380,8 @@ const ConfigManagerApp = () => {
   const hasInferenceOutputs = inferenceOutputs?.exists && Array.isArray(inferenceOutputs?.items) && inferenceOutputs.items.length > 0;
   const hasPublishableInferenceTifs =
     inferenceOutputs?.exists && Array.isArray(inferenceOutputs?.items) && (inferenceOutputs.items || []).some((it) => !it?.is_dir && /_class_xgb\.tif$/i.test(it?.path || ''));
+  const hasPublishablePhenologyTifs =
+    phenologyOutputs?.exists && Array.isArray(phenologyOutputs?.items) && (phenologyOutputs.items || []).some((it) => !it?.is_dir && /\.tif$/i.test(it?.path || ''));
 
   const step1Completed = String(step1Pipeline?.status || '').toLowerCase() === 'completed';
   const step2Completed = String(step2Pipeline?.status || '').toLowerCase() === 'completed';
@@ -1379,7 +1392,7 @@ const ConfigManagerApp = () => {
   // Allow Step 3 when a completed Step 2 selection is available in dropdown.
   const step3Enabled = step2Completed || hasInferenceOutputs || availableStep2JobIds.length > 0;
   const step4Enabled = step3CompletedStatus || hasPublishableInferenceTifs || availableStep3JobIds.length > 0;
-  const geoserverEnabled = step3CompletedStatus || hasPublishableInferenceTifs;
+  const geoserverEnabled = step3CompletedStatus || step4Completed || hasPublishableInferenceTifs || hasPublishablePhenologyTifs;
 
   if (loading) {
     return (
@@ -1541,6 +1554,7 @@ const ConfigManagerApp = () => {
             runStep4={runStep4}
             previewStep4Config={previewStep4Config}
             publishToGeoServer={publishToGeoServer}
+            hasPublishablePhenologyTifs={hasPublishablePhenologyTifs}
             availableStep1JobIds={availableStep1JobIds}
             availableStep2JobIds={availableStep2JobIds}
             availableStep3JobIds={availableStep3JobIds}
