@@ -14,6 +14,7 @@ export default function PipelinePanel({
   step1Pipeline,
   step2Pipeline,
   step3Pipeline,
+  step4Pipeline,
   inferenceOutputs,
   pipelineRequest,
   setPipelineRequest,
@@ -26,6 +27,7 @@ export default function PipelinePanel({
   step1Loading,
   step2Loading,
   step3Loading,
+  step4Loading,
   geoserverPublishing,
   geoserverEnabled,
   onRefreshOutputs,
@@ -51,6 +53,8 @@ export default function PipelinePanel({
   runStep1,
   runStep2,
   runStep3,
+  runStep4,
+  previewStep4Config,
   publishToGeoServer,
   availableStep1JobIds,
   availableStep2JobIds,
@@ -62,6 +66,8 @@ export default function PipelinePanel({
   setSelectedStep3JobId,
   step2Enabled,
   step3Enabled,
+  step4Enabled,
+  step4Completed,
   trainingSamplesMeta,
   trainingSamplesLoading,
   onRefreshTrainingSamplesMeta,
@@ -1290,6 +1296,12 @@ export default function PipelinePanel({
         step3Enabled={step3Enabled}
         step3Completed={step3Completed}
         runStep3={runStep3}
+        step4Pipeline={step4Pipeline}
+        step4Loading={step4Loading}
+        step4Enabled={step4Enabled}
+        step4Completed={step4Completed}
+        runStep4={runStep4}
+        previewStep4Config={previewStep4Config}
         availableStep2JobIds={availableStep2JobIds}
         selectedStep2JobId={selectedStep2JobId}
         setSelectedStep2JobId={setSelectedStep2JobId}

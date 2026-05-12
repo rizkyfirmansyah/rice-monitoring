@@ -23,6 +23,7 @@ from app.database import Base, engine, get_db, SessionLocal, Job, PipelineExecut
 from app.orchestrator import PipelineOrchestrator
 from app.config import settings
 from app.services import config_store
+from app.services.rice_mapper_lib.models.paths import slugify_aoi
 
 # Create tables on startup
 Base.metadata.create_all(bind=engine)
@@ -337,6 +338,45 @@ class MasterPipelineRequest(BaseModel):
     # unless operator explicitly opts in.
     cleanup_raw: bool = False
     cleanup_after_publish: bool = False
+
+
+PHENOLOGY_THRESHOLD_DEFAULTS: Dict[str, float] = {
+    "flooded_ndvi_last_max": 0.40,
+    "flooded_lswi_last_min": 0.10,
+    "flooded_vh_last_max": -15.0,
+    "vegetative_ndvi_last_min": 0.40,
+    "vegetative_ndvi_last_max": 0.72,
+    "vegetative_ndvi_amp_min": 0.12,
+    "vegetative_vh_amp_min": 0.90,
+    "generative_ndvi_max_min": 0.72,
+    "generative_ndvi_last_min": 0.62,
+    "generative_lswi_mean_min": 0.00,
+    "generative_vh_last_min": -13.5,
+    "harvest_ndvi_max_min": 0.65,
+    "harvest_ndvi_last_max": 0.55,
+    "harvest_ndvi_amp_min": 0.18,
+    "harvest_vvvh_last_min": 3.0,
+    "harvest_vvvh_amp_min": 0.8,
+    "harvest_vh_drop_min": 0.8,
+    "fallow_ndvi_last_max": 0.35,
+    "fallow_lswi_last_max": 0.05,
+    "fallow_vh_last_max": -14.5,
+    "fallow_vvvh_last_max": 2.2,
+}
+
+
+class PhenologyPreviewRequest(BaseModel):
+    """
+    Preview request for Step-4 phenology pipeline config.
+    This endpoint resolves defaults but does not execute anything.
+    """
+
+    aoi: Optional[Any] = None
+    step3_rice_extent_tif: Optional[str] = None
+    composite_days: int = 30
+    composite_agg: str = "median"
+    thresholds: Dict[str, float] = Field(default_factory=dict)
+    step3_job_id: Optional[int] = None
 
 
 # -----------------------------------------------------------------------------
@@ -1253,6 +1293,120 @@ def create_pipeline(
     background_tasks.add_task(run_pipeline_background, pipeline_obj.id, pipeline.dict())
 
     return pipeline_obj
+
+
+@app.post("/api/pipelines/step4/phenology/preview")
+def preview_step4_phenology_config(req: PhenologyPreviewRequest):
+    """
+    Resolve (without execution) the Step-4 phenology pipeline payload.
+
+    Useful for ops/debugging before triggering `/api/pipelines`.
+    """
+
+    def _pick_primary_aoi(raw_aoi: Any) -> str:
+        if isinstance(raw_aoi, (list, tuple, set)):
+            for item in raw_aoi:
+                txt = str(item).strip()
+                if txt:
+                    return txt
+        elif raw_aoi is not None:
+            txt = str(raw_aoi).strip()
+            if txt:
+                return txt.split(",")[0].strip()
+        env_aoi = str(os.environ.get("BALI_AOI_NAMES", "")).strip()
+        if env_aoi:
+            return env_aoi.split(",")[0].strip()
+        cfg_aoi = str(config_store.get_str("BALI_AOI_NAMES", "")).strip()
+        if cfg_aoi:
+            return cfg_aoi.split(",")[0].strip()
+        return "Tabanan"
+
+    allowed_aggs = {"median", "mean", "min", "max"}
+    agg = str(req.composite_agg or "median").strip().lower() or "median"
+    if agg not in allowed_aggs:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid composite_agg={agg!r}. Allowed: {sorted(allowed_aggs)}",
+        )
+
+    if int(req.composite_days) < 1:
+        raise HTTPException(status_code=400, detail="composite_days must be >= 1")
+
+    base_dir = str(
+        os.environ.get("BALI_BASE_DIR")
+        or config_store.get_str("BALI_BASE_DIR", "")
+        or str(Path(settings.BALI_BASE_DIR))
+    ).strip() or str(Path(settings.BALI_BASE_DIR))
+    base_dir = str(Path(base_dir))
+
+    aoi_name = _pick_primary_aoi(req.aoi)
+    aoi_slug = slugify_aoi([aoi_name])
+
+    merged_thresholds: Dict[str, float] = dict(PHENOLOGY_THRESHOLD_DEFAULTS)
+    for k, v in (req.thresholds or {}).items():
+        if k in merged_thresholds:
+            try:
+                merged_thresholds[k] = float(v)
+            except Exception:
+                raise HTTPException(status_code=400, detail=f"Invalid threshold value for {k!r}: {v!r}")
+
+    default_step3_rice_extent = str(Path(base_dir) / "results" / "inference" / f"{aoi_slug}_class_xgb.tif")
+    step3_rice_extent_tif = str(req.step3_rice_extent_tif or default_step3_rice_extent).strip()
+
+    phenology_step_cfg: Dict[str, Any] = {
+        "aoi": aoi_name,
+        "step3_rice_extent_tif": step3_rice_extent_tif,
+        "composite_days": int(req.composite_days),
+        "composite_agg": agg,
+        "thresholds": merged_thresholds,
+    }
+
+    rice_inference_cfg: Dict[str, Any] = {
+        "aoi": aoi_name,
+        "steps": [
+            {
+                "name": "phenology_classification",
+                "type": "phenology_classification",
+                "config": phenology_step_cfg,
+            }
+        ],
+    }
+    if req.step3_job_id is not None:
+        rice_inference_cfg["step3_job_id"] = int(req.step3_job_id)
+
+    pipeline_payload: Dict[str, Any] = {
+        "name": "step4_rice_phenology",
+        "cleanup_raw": False,
+        "cleanup_after_publish": False,
+        "steps": [
+            {
+                "name": "rice_inference",
+                "type": "rice_inference",
+                "config": rice_inference_cfg,
+            }
+        ],
+    }
+
+    return {
+        "ok": True,
+        "resolved": {
+            "base_dir": base_dir,
+            "aoi_name": aoi_name,
+            "aoi_slug": aoi_slug,
+            "step3_rice_extent_tif": step3_rice_extent_tif,
+            "step3_rice_extent_exists": Path(step3_rice_extent_tif).exists(),
+            "composite_days": int(req.composite_days),
+            "composite_agg": agg,
+            "thresholds": merged_thresholds,
+            "derived_paths": {
+                "s1_ts_shards_dir": str(Path(base_dir) / "results" / f"{aoi_slug}_ts_12d_sg_shards"),
+                "s2_ndvi_parquet": str(Path(base_dir) / "ndvi" / f"{aoi_slug}_ndvi.parquet"),
+                "s2_lswi_parquet": str(Path(base_dir) / "lswi" / f"{aoi_slug}_lswi.parquet"),
+                "out_dir": str(Path(base_dir) / "results" / "phenology"),
+            },
+        },
+        "pipeline_payload": pipeline_payload,
+    }
 
 
 @app.post("/api/pipelines/master", response_model=PipelineResponse, status_code=201)

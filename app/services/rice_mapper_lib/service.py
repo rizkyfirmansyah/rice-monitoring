@@ -34,6 +34,8 @@ from .models import (
     extract_vv_vh_regrid,
     ReprojectS1Config,
     ExtractVVVHConfig,
+    run_phenology_classification,
+    PhenologyThresholds,
 )
 from app.services import config_store
 from app.services.rs_mapper_lib.count_valid import CountValidConfig, CountValidService
@@ -1244,6 +1246,189 @@ class RiceInferenceService:
                     logger=self.logger,
                 )
                 res_ok = True if outs else False
+            elif step_type in ("phenology_classification", "rice_phenology"):
+                aoi_names2 = _normalize_aoi_names(step_cfg.get("aoi")) or default_aoi_names
+                p2 = RiceMapperPaths(base_dir=base, aoi_names=aoi_names2)
+
+                step3_rice_extent_tif = Path(
+                    str(
+                        step_cfg.get("step3_rice_extent_tif")
+                        or step_cfg.get("STEP3_RICE_EXTENT_TIF")
+                        or (p2.inference_out_dir / f"{p2.aoi_slug}_class_xgb.tif")
+                    )
+                )
+                out_dir = Path(
+                    str(
+                        step_cfg.get("out_dir")
+                        or step_cfg.get("OUT_DIR")
+                        or (p2.results_dir / "phenology")
+                    )
+                )
+                s1_ts_shards_dir = Path(
+                    str(
+                        step_cfg.get("s1_ts_shards_dir")
+                        or step_cfg.get("S1_TS_SHARDS_DIR")
+                        or p2.ts_shards_dir
+                    )
+                )
+                s2_ndvi_parquet = Path(
+                    str(
+                        step_cfg.get("s2_ndvi_parquet")
+                        or step_cfg.get("S2_NDVI_PARQUET")
+                        or p2.ndvi_inference_parquet
+                    )
+                )
+                s2_lswi_parquet = Path(
+                    str(
+                        step_cfg.get("s2_lswi_parquet")
+                        or step_cfg.get("S2_LSWI_PARQUET")
+                        or p2.lswi_inference_parquet
+                    )
+                )
+                thresholds_raw = step_cfg.get("thresholds")
+                thresholds_map = thresholds_raw if isinstance(thresholds_raw, dict) else {}
+                thresholds = PhenologyThresholds(
+                    flooded_ndvi_last_max=float(
+                        thresholds_map.get(
+                            "flooded_ndvi_last_max",
+                            step_cfg.get("flooded_ndvi_last_max", 0.40),
+                        )
+                    ),
+                    flooded_lswi_last_min=float(
+                        thresholds_map.get(
+                            "flooded_lswi_last_min",
+                            step_cfg.get("flooded_lswi_last_min", 0.10),
+                        )
+                    ),
+                    flooded_vh_last_max=float(
+                        thresholds_map.get(
+                            "flooded_vh_last_max",
+                            step_cfg.get("flooded_vh_last_max", -15.0),
+                        )
+                    ),
+                    vegetative_ndvi_last_min=float(
+                        thresholds_map.get(
+                            "vegetative_ndvi_last_min",
+                            step_cfg.get("vegetative_ndvi_last_min", 0.40),
+                        )
+                    ),
+                    vegetative_ndvi_last_max=float(
+                        thresholds_map.get(
+                            "vegetative_ndvi_last_max",
+                            step_cfg.get("vegetative_ndvi_last_max", 0.72),
+                        )
+                    ),
+                    vegetative_ndvi_amp_min=float(
+                        thresholds_map.get(
+                            "vegetative_ndvi_amp_min",
+                            step_cfg.get("vegetative_ndvi_amp_min", 0.12),
+                        )
+                    ),
+                    vegetative_vh_amp_min=float(
+                        thresholds_map.get(
+                            "vegetative_vh_amp_min",
+                            step_cfg.get("vegetative_vh_amp_min", 0.90),
+                        )
+                    ),
+                    generative_ndvi_max_min=float(
+                        thresholds_map.get(
+                            "generative_ndvi_max_min",
+                            step_cfg.get("generative_ndvi_max_min", 0.72),
+                        )
+                    ),
+                    generative_ndvi_last_min=float(
+                        thresholds_map.get(
+                            "generative_ndvi_last_min",
+                            step_cfg.get("generative_ndvi_last_min", 0.62),
+                        )
+                    ),
+                    generative_lswi_mean_min=float(
+                        thresholds_map.get(
+                            "generative_lswi_mean_min",
+                            step_cfg.get("generative_lswi_mean_min", 0.00),
+                        )
+                    ),
+                    generative_vh_last_min=float(
+                        thresholds_map.get(
+                            "generative_vh_last_min",
+                            step_cfg.get("generative_vh_last_min", -13.5),
+                        )
+                    ),
+                    harvest_ndvi_max_min=float(
+                        thresholds_map.get(
+                            "harvest_ndvi_max_min",
+                            step_cfg.get("harvest_ndvi_max_min", 0.65),
+                        )
+                    ),
+                    harvest_ndvi_last_max=float(
+                        thresholds_map.get(
+                            "harvest_ndvi_last_max",
+                            step_cfg.get("harvest_ndvi_last_max", 0.55),
+                        )
+                    ),
+                    harvest_ndvi_amp_min=float(
+                        thresholds_map.get(
+                            "harvest_ndvi_amp_min",
+                            step_cfg.get("harvest_ndvi_amp_min", 0.18),
+                        )
+                    ),
+                    harvest_vvvh_last_min=float(
+                        thresholds_map.get(
+                            "harvest_vvvh_last_min",
+                            step_cfg.get("harvest_vvvh_last_min", 3.0),
+                        )
+                    ),
+                    harvest_vvvh_amp_min=float(
+                        thresholds_map.get(
+                            "harvest_vvvh_amp_min",
+                            step_cfg.get("harvest_vvvh_amp_min", 0.8),
+                        )
+                    ),
+                    harvest_vh_drop_min=float(
+                        thresholds_map.get(
+                            "harvest_vh_drop_min",
+                            step_cfg.get("harvest_vh_drop_min", 0.8),
+                        )
+                    ),
+                    fallow_ndvi_last_max=float(
+                        thresholds_map.get(
+                            "fallow_ndvi_last_max",
+                            step_cfg.get("fallow_ndvi_last_max", 0.35),
+                        )
+                    ),
+                    fallow_lswi_last_max=float(
+                        thresholds_map.get(
+                            "fallow_lswi_last_max",
+                            step_cfg.get("fallow_lswi_last_max", 0.05),
+                        )
+                    ),
+                    fallow_vh_last_max=float(
+                        thresholds_map.get(
+                            "fallow_vh_last_max",
+                            step_cfg.get("fallow_vh_last_max", -14.5),
+                        )
+                    ),
+                    fallow_vvvh_last_max=float(
+                        thresholds_map.get(
+                            "fallow_vvvh_last_max",
+                            step_cfg.get("fallow_vvvh_last_max", 2.2),
+                        )
+                    ),
+                )
+                result = run_phenology_classification(
+                    step3_rice_extent_tif=step3_rice_extent_tif,
+                    s1_ts_shards_dir=s1_ts_shards_dir,
+                    s2_ndvi_parquet=s2_ndvi_parquet,
+                    s2_lswi_parquet=s2_lswi_parquet,
+                    out_dir=out_dir,
+                    aoi_slug=p2.aoi_slug,
+                    composite_days=int(step_cfg.get("composite_days", 30)),
+                    composite_agg=str(step_cfg.get("composite_agg", "median")),
+                    thresholds=thresholds,
+                    logger=self.logger,
+                )
+                executed.append({"type": step_type, "ok": True, "result": result})
+                continue
             else:
                 # Unknown steps are skipped (keeps backward compatibility)
                 executed.append({"type": step_type, "ok": True, "skipped": True})
@@ -1258,6 +1443,16 @@ class RiceInferenceService:
         outputs: List[str] = []
         if out_infer_dir.exists():
             outputs = [str(p) for p in sorted(out_infer_dir.glob("*.tif"))]
+        for item in executed:
+            if not isinstance(item, dict):
+                continue
+            result = item.get("result")
+            if not isinstance(result, dict):
+                continue
+            for key in ("out_combined_rule_tif", "out_combined_rule_hybrid_tif"):
+                p = result.get(key)
+                if p and str(p) not in outputs:
+                    outputs.append(str(p))
 
         return {"ok": True, "executed": executed, "outputs": outputs}
 

@@ -10,6 +10,7 @@ from .prepare_pairs import prepare_pairs, PreparePairsConfig
 from .build_s1_training import build_s1_training_data, BuildS1TrainingConfig
 from .training_data import prepare_training_data_rasters, TrainingDataConfig
 from .s1_preprocess import reproject_s1_to_template, extract_vv_vh_regrid, ReprojectS1Config, ExtractVVVHConfig
+from .phenology import run_phenology_classification, PhenologyThresholds
 
 __all__ = [
     "RiceMapperPaths",
@@ -37,6 +38,8 @@ __all__ = [
     "extract_vv_vh_regrid",
     "ReprojectS1Config",
     "ExtractVVVHConfig",
+    "run_phenology_classification",
+    "PhenologyThresholds",
 ]
 
 

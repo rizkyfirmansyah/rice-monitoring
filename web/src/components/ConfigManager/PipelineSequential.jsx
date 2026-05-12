@@ -1,7 +1,8 @@
 import React, { useState } from "react";
 import Select from "react-select";
-import { Button, Card, Form, Modal } from "react-bootstrap";
+import { Button, Card, Form, Modal, Tab, Tabs } from "react-bootstrap";
 import {
+    API_BASE_URL,
     monthOptions,
     monthsSelectOptions,
     allMonthsValue,
@@ -17,6 +18,7 @@ export default function PipelineSequential({
     step1Pipeline,
     step2Pipeline,
     step3Pipeline,
+    step4Pipeline,
     pipelineRequest,
     setPipelineRequest,
     selectedStep1JobId,
@@ -25,6 +27,7 @@ export default function PipelineSequential({
     step1Loading,
     step2Loading,
     step3Loading,
+    step4Loading,
     geoserverPublishing,
     geoserverEnabled,
     hasPublishableInferenceTifs,
@@ -51,6 +54,8 @@ export default function PipelineSequential({
     runStep1,
     runStep2,
     runStep3,
+    runStep4,
+    previewStep4Config,
     publishToGeoServer,
     availableStep1JobIds,
     availableStep2JobIds,
@@ -62,15 +67,124 @@ export default function PipelineSequential({
     setSelectedStep3JobId,
     step2Enabled,
     step3Enabled,
+    step4Enabled,
     step1Completed,
     step2Completed,
     step3Completed,
+    step4Completed,
     setShowCleanupConfirm,
     setCleanupToCancel,
     setShowStep2Confirm,
 }) {
     const [showStep3Confirm, setShowStep3Confirm] = useState(false);
+    const [showStep4Confirm, setShowStep4Confirm] = useState(false);
+    const [showStep4PreviewModal, setShowStep4PreviewModal] = useState(false);
+    const [step4PreviewLoading, setStep4PreviewLoading] = useState(false);
+    const [step4PreviewData, setStep4PreviewData] = useState(null);
+    const [step4PreviewError, setStep4PreviewError] = useState("");
+    const [step4PreviewTab, setStep4PreviewTab] = useState("resolved");
+    const [showStep4ExtentPicker, setShowStep4ExtentPicker] = useState(false);
+    const [step4ExtentPickerLoading, setStep4ExtentPickerLoading] = useState(false);
+    const [step4ExtentPickerError, setStep4ExtentPickerError] = useState("");
+    const [step4ExtentCandidates, setStep4ExtentCandidates] = useState([]);
+    const [selectedStep4ExtentCandidate, setSelectedStep4ExtentCandidate] = useState("");
     const canRunStep3 = step3Enabled && !step3Loading && (availableStep2JobIds.length === 0 || selectedStep2JobId);
+    const canRunStep4 = step4Enabled && !step4Loading;
+    const selectedAoiSlug = slugifyAoiNames(
+      Array.isArray(pipelineRequest.aoi) && pipelineRequest.aoi.length > 0
+        ? pipelineRequest.aoi[0]
+        : 'Tabanan'
+    );
+    const defaultStep3ExtentTif = `/app/data/results/inference/${selectedAoiSlug}_class_xgb.tif`;
+    const phenologyStep3Extent = String(
+      pipelineRequest.phenology_step3_rice_extent_tif || defaultStep3ExtentTif
+    );
+    const phenologyThresholds = {
+      flooded_ndvi_last_max: 0.4,
+      flooded_lswi_last_min: 0.1,
+      flooded_vh_last_max: -15.0,
+      vegetative_ndvi_last_min: 0.4,
+      vegetative_ndvi_last_max: 0.72,
+      vegetative_ndvi_amp_min: 0.12,
+      vegetative_vh_amp_min: 0.9,
+      generative_ndvi_max_min: 0.72,
+      generative_ndvi_last_min: 0.62,
+      generative_lswi_mean_min: 0.0,
+      generative_vh_last_min: -13.5,
+      harvest_ndvi_max_min: 0.65,
+      harvest_ndvi_last_max: 0.55,
+      harvest_ndvi_amp_min: 0.18,
+      harvest_vvvh_last_min: 3.0,
+      harvest_vvvh_amp_min: 0.8,
+      harvest_vh_drop_min: 0.8,
+      fallow_ndvi_last_max: 0.35,
+      fallow_lswi_last_max: 0.05,
+      fallow_vh_last_max: -14.5,
+      fallow_vvvh_last_max: 2.2,
+      ...(pipelineRequest.phenology_thresholds || {}),
+    };
+
+    const setPhenologyThreshold = (key, value) => {
+      setPipelineRequest((prev) => ({
+        ...prev,
+        phenology_thresholds: {
+          ...(prev.phenology_thresholds || {}),
+          [key]: value,
+        },
+      }));
+    };
+
+    const handlePreviewStep4Config = async () => {
+      if (!previewStep4Config) return;
+      try {
+        setStep4PreviewLoading(true);
+        setStep4PreviewError("");
+        const payload = await previewStep4Config();
+        setStep4PreviewData(payload);
+        setStep4PreviewTab("resolved");
+        setShowStep4PreviewModal(true);
+      } catch (e) {
+        const detail = e?.response?.data?.detail;
+        setStep4PreviewError(
+          detail ? String(detail) : (e?.message || "Failed to preview Step 4 configuration")
+        );
+        setShowStep4PreviewModal(true);
+      } finally {
+        setStep4PreviewLoading(false);
+      }
+    };
+
+    const openStep4ExtentPicker = async () => {
+      setShowStep4ExtentPicker(true);
+      setStep4ExtentPickerLoading(true);
+      setStep4ExtentPickerError("");
+      setSelectedStep4ExtentCandidate(phenologyStep3Extent);
+      try {
+        const resp = await fetch(`${API_BASE_URL || ''}/api/results/inference`);
+        if (!resp.ok) {
+          throw new Error(`Failed to load inference outputs (${resp.status})`);
+        }
+        const payload = await resp.json();
+        const baseDir = String(payload?.base_dir || '').replace(/\/$/, '');
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        const tifPaths = items
+          .filter((it) => !it?.is_dir && /_class_xgb\.tif$/i.test(String(it?.path || '')))
+          .map((it) => {
+            const rel = String(it.path || '');
+            if (!rel) return '';
+            if (rel.startsWith('/')) return rel;
+            return baseDir ? `${baseDir}/${rel}` : rel;
+          })
+          .filter(Boolean);
+        const unique = Array.from(new Set(tifPaths));
+        setStep4ExtentCandidates(unique);
+      } catch (e) {
+        setStep4ExtentPickerError(e?.message || 'Failed to load rice extent candidates.');
+        setStep4ExtentCandidates([]);
+      } finally {
+        setStep4ExtentPickerLoading(false);
+      }
+    };
 
     return (
       <div className="pipeline-panel">
@@ -722,6 +836,145 @@ export default function PipelineSequential({
               <div className="sequential-step">
                 <div className="step-header">
                   <span className="step-number">4</span>
+                  <span className="step-name">Rice Phenology Classification</span>
+                  {step4Pipeline && (
+                    <span className={`step-status status-${step4Pipeline.status?.toLowerCase() || 'pending'}`}>
+                      {step4Pipeline.status || 'pending'}
+                    </span>
+                  )}
+                </div>
+                <div style={{ marginBottom: '0.75rem' }}>
+                  <label style={{ fontSize: '0.85rem', fontWeight: 500, display: 'block', marginBottom: '0.25rem' }}>
+                    STEP3_RICE_EXTENT_TIF
+                  </label>
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    <Form.Control
+                      type="text"
+                      value={phenologyStep3Extent}
+                      placeholder={defaultStep3ExtentTif}
+                      readOnly
+                    />
+                    <button className="btn btn-dark-yellow" onClick={openStep4ExtentPicker} style={{ whiteSpace: 'nowrap' }}>
+                      Change Rice Extent
+                    </button>
+                  </div>
+                  <div style={{ fontSize: '0.8rem', color: '#666', marginTop: '0.35rem' }}>
+                    Default path follows selected AOI Step-3 output when no override is set.
+                  </div>
+                </div>
+                <div style={{ marginBottom: '0.75rem' }}>
+                  <label style={{ fontSize: '0.85rem', fontWeight: 500, display: 'block', marginBottom: '0.25rem' }}>
+                    Threshold defaults (editable)
+                  </label>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(1, minmax(240px, 1fr))', gap: '0.75rem' }}>
+                    {[
+                      {
+                        title: '1 - Flooded',
+                        hint: 'Optical: low NDVI + high LSWI (water signal). Radar: low backscatter (water attenuation).',
+                        fields: [
+                          ['flooded_ndvi_last_max', 'NDVI last max'],
+                          ['flooded_lswi_last_min', 'LSWI last min'],
+                          ['flooded_vh_last_max', 'VH last max'],
+                        ],
+                      },
+                      {
+                        title: '2 - Vegetative',
+                        hint: 'Optical: NDVI rises rapidly. Radar: increasing backscatter as canopy volume scattering increases.',
+                        fields: [
+                          ['vegetative_ndvi_last_min', 'NDVI last min'],
+                          ['vegetative_ndvi_last_max', 'NDVI last max'],
+                          ['vegetative_ndvi_amp_min', 'NDVI amp min'],
+                          ['vegetative_vh_amp_min', 'VH amp min'],
+                        ],
+                      },
+                      {
+                        title: '3 - Generative',
+                        hint: 'Optical: NDVI near peak. Radar: near-peak / max backscatter.',
+                        fields: [
+                          ['generative_ndvi_max_min', 'NDVI max min'],
+                          ['generative_ndvi_last_min', 'NDVI last min'],
+                          ['generative_lswi_mean_min', 'LSWI mean min'],
+                          ['generative_vh_last_min', 'VH last min'],
+                        ],
+                      },
+                      {
+                        title: '4 - Harvest',
+                        hint: 'Optical: NDVI decreases (moderate), LSWI remains relatively high. Radar: backscatter decreases as fields drain and plants dry.',
+                        fields: [
+                          ['harvest_ndvi_max_min', 'NDVI max min'],
+                          ['harvest_ndvi_last_max', 'NDVI last max'],
+                          ['harvest_ndvi_amp_min', 'NDVI amp min'],
+                          ['harvest_vvvh_last_min', 'VV-VH last min'],
+                          ['harvest_vvvh_amp_min', 'VV-VH amp min'],
+                          ['harvest_vh_drop_min', 'VH drop min'],
+                        ],
+                      },
+                      {
+                        title: '5 - Fallow',
+                        hint: 'Optical: low NDVI + low LSWI. Radar: persistently low backscatter (minimal canopy/water).',
+                        fields: [
+                          ['fallow_ndvi_last_max', 'NDVI last max'],
+                          ['fallow_lswi_last_max', 'LSWI last max'],
+                          ['fallow_vh_last_max', 'VH last max'],
+                          ['fallow_vvvh_last_max', 'VV-VH last max'],
+                        ],
+                      },
+                    ].map((group) => (
+                      <div key={group.title} style={{ border: '1px solid #e5e7eb', borderRadius: '8px', padding: '0.6rem' }}>
+                        <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155', marginBottom: '0.5rem' }}>
+                          {group.title}
+                        </div>
+                        <div style={{ fontSize: '0.75rem', color: '#64748b', marginBottom: '0.45rem' }}>
+                          {group.hint}
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(130px, 1fr))', gap: '0.5rem' }}>
+                          {group.fields.map(([key, label]) => (
+                            <div key={key}>
+                              <label style={{ fontSize: '0.75rem', color: '#555', marginBottom: '0.15rem', display: 'block' }}>{label}</label>
+                              <Form.Control
+                                type="number"
+                                step="0.01"
+                                value={phenologyThresholds[key]}
+                                onChange={(e) => setPhenologyThreshold(key, e.target.value)}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  onClick={() => setShowStep4Confirm(true)}
+                  className="btn btn-primary btn-step"
+                  disabled={step4Loading || !step4Enabled}
+                  title={
+                    !step4Enabled
+                      ? 'Complete Step 3 first or ensure *_class_xgb.tif exists'
+                      : step4Completed
+                      ? 'Click to re-run Step 4'
+                      : 'Run phenology classification'
+                  }
+                  style={{
+                    opacity: canRunStep4 ? 1 : 0.5,
+                    cursor: canRunStep4 ? 'pointer' : 'not-allowed',
+                  }}
+                >
+                  {step4Loading ? 'Running...' : step4Completed ? '✓ Completed (Re-run)' : 'Run Step 4'}
+                </button>
+                <button
+                  onClick={handlePreviewStep4Config}
+                  className="btn btn-secondary btn-step"
+                  disabled={step4PreviewLoading}
+                  style={{ marginTop: '0.5rem' }}
+                >
+                  {step4PreviewLoading ? 'Loading Preview...' : 'Preview Step 4 Config'}
+                </button>
+              </div>
+
+              <div className="sequential-step">
+                <div className="step-header">
+                  <span className="step-number">5</span>
                   <span className="step-name">Publish to GeoServer</span>
                 </div>
                 {availableStep3JobIds.length > 0 ? (
@@ -806,6 +1059,128 @@ export default function PipelineSequential({
                 }}
               >
                 {step3Completed ? 'Confirm Re-run Step 3' : 'Confirm Run Step 3'}
+              </Button>
+            </Modal.Footer>
+          </Modal>
+          <Modal
+            show={showStep4Confirm}
+            onHide={() => setShowStep4Confirm(false)}
+            centered
+          >
+            <Modal.Header closeButton>
+              <Modal.Title>{step4Completed ? 'Re-run Step 4?' : 'Run Step 4?'}</Modal.Title>
+            </Modal.Header>
+            <Modal.Body>
+              <div>
+                {step4Completed
+                  ? 'This will run phenology classification again using STEP3_RICE_EXTENT_TIF and the threshold inputs.'
+                  : 'This will start phenology classification using STEP3_RICE_EXTENT_TIF and the threshold inputs.'}
+              </div>
+            </Modal.Body>
+            <Modal.Footer>
+              <Button variant="secondary" onClick={() => setShowStep4Confirm(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setShowStep4Confirm(false);
+                  runStep4();
+                }}
+              >
+                {step4Completed ? 'Confirm Re-run Step 4' : 'Confirm Run Step 4'}
+              </Button>
+            </Modal.Footer>
+          </Modal>
+          <Modal
+            show={showStep4PreviewModal}
+            onHide={() => setShowStep4PreviewModal(false)}
+            centered
+            size="lg"
+          >
+            <Modal.Header closeButton>
+              <Modal.Title>Step 4 Config Preview</Modal.Title>
+            </Modal.Header>
+            <Modal.Body>
+              {step4PreviewError ? (
+                <div className="alert alert-danger mb-0">{step4PreviewError}</div>
+              ) : (
+                <Tabs
+                  id="step4-preview-tabs"
+                  activeKey={step4PreviewTab}
+                  onSelect={(k) => setStep4PreviewTab(k || "resolved")}
+                  className="mb-3"
+                >
+                  <Tab eventKey="resolved" title="resolved">
+                    <pre style={{ margin: 0, maxHeight: 360, overflow: 'auto', fontSize: '0.8rem' }}>
+{JSON.stringify(step4PreviewData?.resolved || {}, null, 2)}
+                    </pre>
+                  </Tab>
+                  <Tab eventKey="pipeline_payload" title="pipeline_payload">
+                    <pre style={{ margin: 0, maxHeight: 360, overflow: 'auto', fontSize: '0.8rem' }}>
+{JSON.stringify(step4PreviewData?.pipeline_payload || {}, null, 2)}
+                    </pre>
+                  </Tab>
+                </Tabs>
+              )}
+            </Modal.Body>
+            <Modal.Footer>
+              <Button variant="secondary" onClick={() => setShowStep4PreviewModal(false)}>
+                Close
+              </Button>
+            </Modal.Footer>
+          </Modal>
+          <Modal
+            show={showStep4ExtentPicker}
+            onHide={() => setShowStep4ExtentPicker(false)}
+            centered
+            size="lg"
+          >
+            <Modal.Header closeButton>
+              <Modal.Title>Select STEP3_RICE_EXTENT_TIF</Modal.Title>
+            </Modal.Header>
+            <Modal.Body>
+              {step4ExtentPickerLoading ? (
+                <div className="pipeline-hint">Loading available inference TIFF files...</div>
+              ) : step4ExtentPickerError ? (
+                <div className="alert alert-danger mb-0">{step4ExtentPickerError}</div>
+              ) : step4ExtentCandidates.length === 0 ? (
+                <div className="alert alert-warning mb-0">
+                  No <code>*_class_xgb.tif</code> files were found in inference outputs.
+                </div>
+              ) : (
+                <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+                  {step4ExtentCandidates.map((path) => (
+                    <Form.Check
+                      key={path}
+                      type="radio"
+                      id={`step4-extent-${path.replace(/[^a-zA-Z0-9_-]/g, '_')}`}
+                      name="step4-rice-extent"
+                      className="mb-2"
+                      checked={selectedStep4ExtentCandidate === path}
+                      onChange={() => setSelectedStep4ExtentCandidate(path)}
+                      label={<span style={{ wordBreak: 'break-all' }}>{path}</span>}
+                    />
+                  ))}
+                </div>
+              )}
+            </Modal.Body>
+            <Modal.Footer>
+              <Button variant="secondary" onClick={() => setShowStep4ExtentPicker(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={!selectedStep4ExtentCandidate}
+                onClick={() => {
+                  setPipelineRequest((prev) => ({
+                    ...prev,
+                    phenology_step3_rice_extent_tif: selectedStep4ExtentCandidate,
+                  }));
+                  setShowStep4ExtentPicker(false);
+                }}
+              >
+                Use Selected Extent
               </Button>
             </Modal.Footer>
           </Modal>

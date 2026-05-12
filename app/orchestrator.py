@@ -1652,6 +1652,16 @@ class PipelineOrchestrator:
             from app.services.rice_mapper_lib.models.paths import RiceMapperPaths
 
             primary_aoi = self._primary_aoi_for_rice_step(config, steps)
+            requires_inference_model = False
+            if isinstance(steps, list):
+                for step in steps:
+                    if not isinstance(step, dict):
+                        continue
+                    stype = str(step.get("type") or step.get("name") or "").strip()
+                    if stype in ("run_inference_slice", "inference", "run_inference_array"):
+                        requires_inference_model = True
+                        break
+
             step2_job_inf = self._resolve_related_job(
                 current_job=job,
                 explicit_job_id=config.get("step2_job_id")
@@ -1668,50 +1678,54 @@ class PipelineOrchestrator:
             sig_inf = None
             model_key_inf: Optional[str] = None
             keyed_path_str_inf = ""
-            if use_keyed_model:
-                sig_inf = build_training_signature(
-                    aoi_names=[primary_aoi],
-                    data_year=int(feature_year),
-                    rs_preprocessing_config=rs_sub_inf or None,
-                    label_col=label_col_inf,
-                    extra=extra_inf if extra_inf else None,
-                )
-                model_key_inf = compute_model_key(sig_inf)
-                _paths_inf = RiceMapperPaths(base_dir=str(Path(settings.BALI_BASE_DIR)), aoi_names=[primary_aoi])
-                keyed_path_str_inf = str(keyed_model_path(_paths_inf.results_dir, _paths_inf.aoi_slug, model_key_inf))
-            pinned_model = self._resolve_pinned_model_for_inference(
-                job=job,
-                config=config,
-                model_key=model_key_inf,
-                keyed_path_str=keyed_path_str_inf,
-            )
-            if not use_keyed_model and not pinned_model:
-                configured_raw = (
-                    config.get("xgb_model_path")
-                    or config.get("pinned_xgb_model_path")
-                    or os.environ.get("XGB_MODEL_PATH")
-                    or config_store.get_str("XGB_MODEL_PATH", "")
-                    or getattr(settings, "XGB_MODEL_PATH", "")
-                    or (getattr(settings, "model_extra", {}) or {}).get("XGB_MODEL_PATH", "")
-                )
-                configured_resolved = os.path.expandvars(os.path.expanduser(str(configured_raw or "").strip()))
-                raise ValueError(
-                    "No inference model resolved while use_keyed_model=false. "
-                    "Set XGB_MODEL_PATH (or xgb_model_path in rice_inference config), "
-                    "or include the training step so a model artifact is produced in this pipeline. "
-                    f"configured_xgb_model_path={configured_raw!r} resolved={configured_resolved!r}"
-                )
-            if std_logger:
+            pinned_model: Optional[str] = None
+            if requires_inference_model:
                 if use_keyed_model:
-                    std_logger.info(
-                        f"Step 3 model_key={model_key_inf} keyed_path={keyed_path_str_inf} "
-                        f"feature_year={feature_year} pinned_model={pinned_model} step2_job={getattr(step2_job_inf, 'id', None)}"
+                    sig_inf = build_training_signature(
+                        aoi_names=[primary_aoi],
+                        data_year=int(feature_year),
+                        rs_preprocessing_config=rs_sub_inf or None,
+                        label_col=label_col_inf,
+                        extra=extra_inf if extra_inf else None,
                     )
-                else:
-                    std_logger.info(
-                        f"Step 3 use_keyed_model=false feature_year={feature_year} "
-                        f"pinned_model={pinned_model} step2_job={getattr(step2_job_inf, 'id', None)}"
+                    model_key_inf = compute_model_key(sig_inf)
+                    _paths_inf = RiceMapperPaths(base_dir=str(Path(settings.BALI_BASE_DIR)), aoi_names=[primary_aoi])
+                    keyed_path_str_inf = str(keyed_model_path(_paths_inf.results_dir, _paths_inf.aoi_slug, model_key_inf))
+                pinned_model = self._resolve_pinned_model_for_inference(
+                    job=job,
+                    config=config,
+                    model_key=model_key_inf,
+                    keyed_path_str=keyed_path_str_inf,
+                )
+                if not use_keyed_model and not pinned_model:
+                    configured_raw = (
+                        config.get("xgb_model_path")
+                        or config.get("pinned_xgb_model_path")
+                        or os.environ.get("XGB_MODEL_PATH")
+                        or config_store.get_str("XGB_MODEL_PATH", "")
+                        or getattr(settings, "XGB_MODEL_PATH", "")
+                        or (getattr(settings, "model_extra", {}) or {}).get("XGB_MODEL_PATH", "")
                     )
+                    configured_resolved = os.path.expandvars(os.path.expanduser(str(configured_raw or "").strip()))
+                    raise ValueError(
+                        "No inference model resolved while use_keyed_model=false. "
+                        "Set XGB_MODEL_PATH (or xgb_model_path in rice_inference config), "
+                        "or include the training step so a model artifact is produced in this pipeline. "
+                        f"configured_xgb_model_path={configured_raw!r} resolved={configured_resolved!r}"
+                    )
+                if std_logger:
+                    if use_keyed_model:
+                        std_logger.info(
+                            f"Step 3 model_key={model_key_inf} keyed_path={keyed_path_str_inf} "
+                            f"feature_year={feature_year} pinned_model={pinned_model} step2_job={getattr(step2_job_inf, 'id', None)}"
+                        )
+                    else:
+                        std_logger.info(
+                            f"Step 3 use_keyed_model=false feature_year={feature_year} "
+                            f"pinned_model={pinned_model} step2_job={getattr(step2_job_inf, 'id', None)}"
+                        )
+            elif std_logger:
+                std_logger.info("Step 3: no inference model resolution required for the selected step set.")
 
             s1_year_raw2 = config.get("s1_data_year")
             s1_step_year: Optional[int] = int(s1_year_raw2) if s1_year_raw2 is not None else pinned_year

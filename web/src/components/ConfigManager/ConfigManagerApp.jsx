@@ -22,6 +22,30 @@ import {
 } from './utils';
 
 const SAFE_WORKER_DEFAULT = 1;
+const DEFAULT_PHENOLOGY_THRESHOLDS = {
+  flooded_ndvi_last_max: 0.4,
+  flooded_lswi_last_min: 0.1,
+  flooded_vh_last_max: -15.0,
+  vegetative_ndvi_last_min: 0.4,
+  vegetative_ndvi_last_max: 0.72,
+  vegetative_ndvi_amp_min: 0.12,
+  vegetative_vh_amp_min: 0.9,
+  generative_ndvi_max_min: 0.72,
+  generative_ndvi_last_min: 0.62,
+  generative_lswi_mean_min: 0.0,
+  generative_vh_last_min: -13.5,
+  harvest_ndvi_max_min: 0.65,
+  harvest_ndvi_last_max: 0.55,
+  harvest_ndvi_amp_min: 0.18,
+  harvest_vvvh_last_min: 3.0,
+  harvest_vvvh_amp_min: 0.8,
+  harvest_vh_drop_min: 0.8,
+  fallow_ndvi_last_max: 0.35,
+  fallow_lswi_last_max: 0.05,
+  fallow_vh_last_max: -14.5,
+  fallow_vvvh_last_max: 2.2,
+};
+
 const parseBoolConfig = (value, defaultValue = false) => {
   if (value === undefined || value === null || String(value).trim() === '') return !!defaultValue;
   if (typeof value === 'boolean') return value;
@@ -64,6 +88,10 @@ const ConfigManagerApp = () => {
     infer_max_workers: SAFE_WORKER_DEFAULT,
     infer_slice_cpu_threads: 1,
     infer_model_n_jobs: 1,
+    phenology_step3_rice_extent_tif: '',
+    phenology_composite_days: 30,
+    phenology_composite_agg: 'median',
+    phenology_thresholds: { ...DEFAULT_PHENOLOGY_THRESHOLDS },
   });
   const [pipelineId, setPipelineId] = useState(null);
   const [pipeline, setPipeline] = useState(null);
@@ -94,9 +122,11 @@ const ConfigManagerApp = () => {
   const [step1Pipeline, setStep1Pipeline] = useState(null);
   const [step2Pipeline, setStep2Pipeline] = useState(null);
   const [step3Pipeline, setStep3Pipeline] = useState(null);
+  const [step4Pipeline, setStep4Pipeline] = useState(null);
   const [step1Loading, setStep1Loading] = useState(false);
   const [step2Loading, setStep2Loading] = useState(false);
   const [step3Loading, setStep3Loading] = useState(false);
+  const [step4Loading, setStep4Loading] = useState(false);
   const aoiAutoSaveTimerRef = useRef(null);
 
   // Job ID selection for steps 2 and 3
@@ -551,6 +581,9 @@ const ConfigManagerApp = () => {
         const step3Pipelines = pipelines.filter(
           (p) => p.pipeline_name === 'step3_rice_inference' || (p.steps && Array.isArray(p.steps) && p.steps.some((s) => s.type === 'rice_inference'))
         );
+        const step4Pipelines = pipelines.filter(
+          (p) => p.pipeline_name === 'step4_rice_phenology'
+        );
 
         const completedStep1Pipelines = step1Pipelines
           .filter((p) => p.status?.toLowerCase() === 'completed')
@@ -650,6 +683,10 @@ const ConfigManagerApp = () => {
         if (step3Pipelines.length > 0) {
           const latestStep3 = step3Pipelines.sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
           setStep3Pipeline(latestStep3);
+        }
+        if (step4Pipelines.length > 0) {
+          const latestStep4 = step4Pipelines.sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
+          setStep4Pipeline(latestStep4);
         }
       } catch (e) {
         console.error('Failed to refresh pipeline statuses:', e);
@@ -951,6 +988,162 @@ const ConfigManagerApp = () => {
     }
   };
 
+  const runStep4 = async () => {
+    try {
+      setStep4Loading(true);
+      setMessage({ type: '', text: '' });
+      const apiUrl = API_BASE_URL || '';
+      const selectedAoi = pipelineRequest.aoi && pipelineRequest.aoi.length > 0
+        ? (Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi[0] : pipelineRequest.aoi)
+        : 'Tabanan';
+      const aoiSlug = slugifyAoiNames(selectedAoi || 'Tabanan');
+      const baseDir = String(variables.BALI_BASE_DIR || variables.DATA_BASE_DIR || '/app/data').replace(/\/$/, '');
+      const defaultStep3Extent = `${baseDir}/results/inference/${aoiSlug}_class_xgb.tif`;
+      const step3RiceExtentTif = String(
+        pipelineRequest.phenology_step3_rice_extent_tif || defaultStep3Extent
+      ).trim();
+      const thresholds = {
+        ...DEFAULT_PHENOLOGY_THRESHOLDS,
+        ...(pipelineRequest.phenology_thresholds || {}),
+      };
+      const toNum = (value, fallback) => {
+        const num = Number(value);
+        return Number.isFinite(num) ? num : fallback;
+      };
+      const normalizedThresholds = {
+        flooded_ndvi_last_max: toNum(thresholds.flooded_ndvi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.flooded_ndvi_last_max),
+        flooded_lswi_last_min: toNum(thresholds.flooded_lswi_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.flooded_lswi_last_min),
+        flooded_vh_last_max: toNum(thresholds.flooded_vh_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.flooded_vh_last_max),
+        vegetative_ndvi_last_min: toNum(thresholds.vegetative_ndvi_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.vegetative_ndvi_last_min),
+        vegetative_ndvi_last_max: toNum(thresholds.vegetative_ndvi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.vegetative_ndvi_last_max),
+        vegetative_ndvi_amp_min: toNum(thresholds.vegetative_ndvi_amp_min, DEFAULT_PHENOLOGY_THRESHOLDS.vegetative_ndvi_amp_min),
+        vegetative_vh_amp_min: toNum(thresholds.vegetative_vh_amp_min, DEFAULT_PHENOLOGY_THRESHOLDS.vegetative_vh_amp_min),
+        generative_ndvi_max_min: toNum(thresholds.generative_ndvi_max_min, DEFAULT_PHENOLOGY_THRESHOLDS.generative_ndvi_max_min),
+        generative_ndvi_last_min: toNum(thresholds.generative_ndvi_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.generative_ndvi_last_min),
+        generative_lswi_mean_min: toNum(thresholds.generative_lswi_mean_min, DEFAULT_PHENOLOGY_THRESHOLDS.generative_lswi_mean_min),
+        generative_vh_last_min: toNum(thresholds.generative_vh_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.generative_vh_last_min),
+        harvest_ndvi_max_min: toNum(thresholds.harvest_ndvi_max_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_ndvi_max_min),
+        harvest_ndvi_last_max: toNum(thresholds.harvest_ndvi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_ndvi_last_max),
+        harvest_ndvi_amp_min: toNum(thresholds.harvest_ndvi_amp_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_ndvi_amp_min),
+        harvest_vvvh_last_min: toNum(thresholds.harvest_vvvh_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_vvvh_last_min),
+        harvest_vvvh_amp_min: toNum(thresholds.harvest_vvvh_amp_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_vvvh_amp_min),
+        harvest_vh_drop_min: toNum(thresholds.harvest_vh_drop_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_vh_drop_min),
+        fallow_ndvi_last_max: toNum(thresholds.fallow_ndvi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.fallow_ndvi_last_max),
+        fallow_lswi_last_max: toNum(thresholds.fallow_lswi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.fallow_lswi_last_max),
+        fallow_vh_last_max: toNum(thresholds.fallow_vh_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.fallow_vh_last_max),
+        fallow_vvvh_last_max: toNum(thresholds.fallow_vvvh_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.fallow_vvvh_last_max),
+      };
+      const pipelineIdRef =
+        (selectedStep3JobId && String(selectedStep3JobId).startsWith('pipeline_') ? selectedStep3JobId.replace('pipeline_', '') : null) ||
+        (selectedStep2JobId && String(selectedStep2JobId).startsWith('pipeline_') ? selectedStep2JobId.replace('pipeline_', '') : null) ||
+        step3Pipeline?.id ||
+        null;
+
+      const body = {
+        name: 'step4_rice_phenology',
+        pipeline_id: pipelineIdRef ? Number(pipelineIdRef) : null,
+        cleanup_raw: false,
+        cleanup_after_publish: false,
+        steps: [
+          {
+            name: 'rice_inference',
+            type: 'rice_inference',
+            config: {
+              aoi: selectedAoi,
+              steps: [
+                {
+                  name: 'phenology_classification',
+                  type: 'phenology_classification',
+                  config: {
+                    aoi: selectedAoi,
+                    step3_rice_extent_tif: step3RiceExtentTif,
+                    composite_days: Number(pipelineRequest.phenology_composite_days || 30),
+                    composite_agg: String(pipelineRequest.phenology_composite_agg || 'median'),
+                    thresholds: normalizedThresholds,
+                  },
+                },
+              ],
+              ...(selectedStep3JobId && {
+                step3_job_id: String(selectedStep3JobId).startsWith('pipeline_') ? selectedStep3JobId.replace('pipeline_', '') : selectedStep3JobId,
+              }),
+            },
+          },
+        ],
+      };
+
+      const resp = await axios.post(`${apiUrl}/api/pipelines`, body, { timeout: 60000 });
+      setStep4Pipeline(resp.data);
+      setMessage({ type: 'success', text: `Step 4 (Phenology Classification) started (Pipeline ID: ${resp.data?.id})` });
+      pollPipelineStatus(resp.data?.id, setStep4Pipeline, 'Step 4 (Phenology Classification)');
+    } catch (e) {
+      const errorMsg = e.response ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}` : e.message;
+      setMessage({ type: 'error', text: `Failed to start Step 4: ${errorMsg}` });
+      console.error('runStep4 error:', e);
+    } finally {
+      setStep4Loading(false);
+    }
+  };
+
+  const previewStep4Config = async () => {
+    const apiUrl = API_BASE_URL || '';
+    const selectedAoi = pipelineRequest.aoi && pipelineRequest.aoi.length > 0
+      ? (Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi[0] : pipelineRequest.aoi)
+      : 'Tabanan';
+    const aoiSlug = slugifyAoiNames(selectedAoi || 'Tabanan');
+    const baseDir = String(variables.BALI_BASE_DIR || variables.DATA_BASE_DIR || '/app/data').replace(/\/$/, '');
+    const defaultStep3Extent = `${baseDir}/results/inference/${aoiSlug}_class_xgb.tif`;
+    const step3RiceExtentTif = String(
+      pipelineRequest.phenology_step3_rice_extent_tif || defaultStep3Extent
+    ).trim();
+    const thresholds = {
+      ...DEFAULT_PHENOLOGY_THRESHOLDS,
+      ...(pipelineRequest.phenology_thresholds || {}),
+    };
+    const toNum = (value, fallback) => {
+      const num = Number(value);
+      return Number.isFinite(num) ? num : fallback;
+    };
+    const normalizedThresholds = {
+      flooded_ndvi_last_max: toNum(thresholds.flooded_ndvi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.flooded_ndvi_last_max),
+      flooded_lswi_last_min: toNum(thresholds.flooded_lswi_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.flooded_lswi_last_min),
+      flooded_vh_last_max: toNum(thresholds.flooded_vh_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.flooded_vh_last_max),
+      vegetative_ndvi_last_min: toNum(thresholds.vegetative_ndvi_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.vegetative_ndvi_last_min),
+      vegetative_ndvi_last_max: toNum(thresholds.vegetative_ndvi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.vegetative_ndvi_last_max),
+      vegetative_ndvi_amp_min: toNum(thresholds.vegetative_ndvi_amp_min, DEFAULT_PHENOLOGY_THRESHOLDS.vegetative_ndvi_amp_min),
+      vegetative_vh_amp_min: toNum(thresholds.vegetative_vh_amp_min, DEFAULT_PHENOLOGY_THRESHOLDS.vegetative_vh_amp_min),
+      generative_ndvi_max_min: toNum(thresholds.generative_ndvi_max_min, DEFAULT_PHENOLOGY_THRESHOLDS.generative_ndvi_max_min),
+      generative_ndvi_last_min: toNum(thresholds.generative_ndvi_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.generative_ndvi_last_min),
+      generative_lswi_mean_min: toNum(thresholds.generative_lswi_mean_min, DEFAULT_PHENOLOGY_THRESHOLDS.generative_lswi_mean_min),
+      generative_vh_last_min: toNum(thresholds.generative_vh_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.generative_vh_last_min),
+      harvest_ndvi_max_min: toNum(thresholds.harvest_ndvi_max_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_ndvi_max_min),
+      harvest_ndvi_last_max: toNum(thresholds.harvest_ndvi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_ndvi_last_max),
+      harvest_ndvi_amp_min: toNum(thresholds.harvest_ndvi_amp_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_ndvi_amp_min),
+      harvest_vvvh_last_min: toNum(thresholds.harvest_vvvh_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_vvvh_last_min),
+      harvest_vvvh_amp_min: toNum(thresholds.harvest_vvvh_amp_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_vvvh_amp_min),
+      harvest_vh_drop_min: toNum(thresholds.harvest_vh_drop_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_vh_drop_min),
+      fallow_ndvi_last_max: toNum(thresholds.fallow_ndvi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.fallow_ndvi_last_max),
+      fallow_lswi_last_max: toNum(thresholds.fallow_lswi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.fallow_lswi_last_max),
+      fallow_vh_last_max: toNum(thresholds.fallow_vh_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.fallow_vh_last_max),
+      fallow_vvvh_last_max: toNum(thresholds.fallow_vvvh_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.fallow_vvvh_last_max),
+    };
+
+    const body = {
+      aoi: selectedAoi,
+      step3_rice_extent_tif: step3RiceExtentTif,
+      composite_days: Number(pipelineRequest.phenology_composite_days || 30),
+      composite_agg: String(pipelineRequest.phenology_composite_agg || 'median'),
+      thresholds: normalizedThresholds,
+      ...(selectedStep3JobId && {
+        step3_job_id: String(selectedStep3JobId).startsWith('pipeline_')
+          ? Number(String(selectedStep3JobId).replace('pipeline_', ''))
+          : Number(selectedStep3JobId),
+      }),
+    };
+
+    const resp = await axios.post(`${apiUrl}/api/pipelines/step4/phenology/preview`, body, { timeout: 30000 });
+    return resp.data;
+  };
+
   const _bestEffortCleanupContext = () => {
     const step1Job =
       (selectedStep1JobId && !String(selectedStep1JobId).startsWith('pipeline_') ? Number(selectedStep1JobId) : null) ||
@@ -1180,10 +1373,12 @@ const ConfigManagerApp = () => {
   const step1Completed = String(step1Pipeline?.status || '').toLowerCase() === 'completed';
   const step2Completed = String(step2Pipeline?.status || '').toLowerCase() === 'completed';
   const step3CompletedStatus = String(step3Pipeline?.status || '').toLowerCase() === 'completed';
+  const step4Completed = String(step4Pipeline?.status || '').toLowerCase() === 'completed';
 
   const step2Enabled = step1Completed || hasInferenceOutputs || availableStep1JobIds.length > 0;
   // Allow Step 3 when a completed Step 2 selection is available in dropdown.
   const step3Enabled = step2Completed || hasInferenceOutputs || availableStep2JobIds.length > 0;
+  const step4Enabled = step3CompletedStatus || hasPublishableInferenceTifs || availableStep3JobIds.length > 0;
   const geoserverEnabled = step3CompletedStatus || hasPublishableInferenceTifs;
 
   if (loading) {
@@ -1307,9 +1502,11 @@ const ConfigManagerApp = () => {
             step1Pipeline={step1Pipeline}
             step2Pipeline={step2Pipeline}
             step3Pipeline={step3Pipeline}
+            step4Pipeline={step4Pipeline}
             step1Loading={step1Loading}
             step2Loading={step2Loading}
             step3Loading={step3Loading}
+            step4Loading={step4Loading}
             geoserverPublishing={geoserverPublishing}
             geoserverEnabled={geoserverEnabled}
             hasPublishableInferenceTifs={hasPublishableInferenceTifs}
@@ -1341,6 +1538,8 @@ const ConfigManagerApp = () => {
             runStep1={runStep1}
             runStep2={runStep2}
             runStep3={runStep3}
+            runStep4={runStep4}
+            previewStep4Config={previewStep4Config}
             publishToGeoServer={publishToGeoServer}
             availableStep1JobIds={availableStep1JobIds}
             availableStep2JobIds={availableStep2JobIds}
@@ -1353,6 +1552,8 @@ const ConfigManagerApp = () => {
             setSelectedStep3JobId={setSelectedStep3JobId}
             step2Enabled={step2Enabled}
             step3Enabled={step3Enabled}
+            step4Enabled={step4Enabled}
+            step4Completed={step4Completed}
             pipelineLogs={pipelineLogs}
             fetchJobLogs={fetchJobLogs}
             cancelingPipelineId={cancelingPipelineId}
