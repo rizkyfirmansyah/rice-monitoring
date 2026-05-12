@@ -164,7 +164,6 @@ export default function PipelineSequential({
       setShowStep4ExtentPicker(true);
       setStep4ExtentPickerLoading(true);
       setStep4ExtentPickerError("");
-      setSelectedStep4ExtentCandidate(phenologyStep3Extent);
       try {
         const resp = await fetch(`${API_BASE_URL || ''}/api/results/inference`);
         if (!resp.ok) {
@@ -173,20 +172,43 @@ export default function PipelineSequential({
         const payload = await resp.json();
         const baseDir = String(payload?.base_dir || '').replace(/\/$/, '');
         const items = Array.isArray(payload?.items) ? payload.items : [];
-        const tifPaths = items
+        const parseTs = (value) => {
+          const t = value ? Date.parse(String(value)) : NaN;
+          return Number.isFinite(t) ? t : 0;
+        };
+        const candidates = items
           .filter((it) => !it?.is_dir && /_class_xgb\.tif$/i.test(String(it?.path || '')))
           .map((it) => {
             const rel = String(it.path || '');
-            if (!rel) return '';
-            if (rel.startsWith('/')) return rel;
-            return baseDir ? `${baseDir}/${rel}` : rel;
+            if (!rel) return null;
+            const fullPath = rel.startsWith('/') ? rel : (baseDir ? `${baseDir}/${rel}` : rel);
+            return {
+              relativePath: rel,
+              fullPath,
+              createdAt: it?.created_at ? String(it.created_at) : "",
+              modifiedAt: it?.modified_at ? String(it.modified_at) : "",
+            };
           })
           .filter(Boolean);
-        const unique = Array.from(new Set(tifPaths));
-        setStep4ExtentCandidates(unique);
+        const uniqueByPath = [];
+        const seen = new Set();
+        for (const item of candidates) {
+          if (seen.has(item.fullPath)) continue;
+          seen.add(item.fullPath);
+          uniqueByPath.push(item);
+        }
+        uniqueByPath.sort((a, b) => {
+          const bScore = parseTs(b.createdAt) || parseTs(b.modifiedAt);
+          const aScore = parseTs(a.createdAt) || parseTs(a.modifiedAt);
+          return bScore - aScore;
+        });
+        setStep4ExtentCandidates(uniqueByPath);
+        // Default to the latest dataset for quick selection.
+        setSelectedStep4ExtentCandidate(uniqueByPath[0]?.fullPath || "");
       } catch (e) {
         setStep4ExtentPickerError(e?.message || 'Failed to load rice extent candidates.');
         setStep4ExtentCandidates([]);
+        setSelectedStep4ExtentCandidate("");
       } finally {
         setStep4ExtentPickerLoading(false);
       }
@@ -1284,21 +1306,35 @@ export default function PipelineSequential({
                   No <code>*_class_xgb.tif</code> files were found in inference outputs.
                 </div>
               ) : (
-                <div style={{ maxHeight: 320, overflowY: 'auto' }}>
-                  {step4ExtentCandidates.map((path) => (
+                <div style={{ maxHeight: 320, overflowY: 'auto', border: "1px solid #dee2e6", borderRadius: "0.375rem", padding: "0.6rem" }}>
+                  {step4ExtentCandidates.map((item) => (
                     <Form.Check
-                      key={path}
+                      key={item.fullPath}
                       type="radio"
-                      id={`step4-extent-${path.replace(/[^a-zA-Z0-9_-]/g, '_')}`}
+                      id={`step4-extent-${item.fullPath.replace(/[^a-zA-Z0-9_-]/g, '_')}`}
                       name="step4-rice-extent"
                       className="mb-2"
-                      checked={selectedStep4ExtentCandidate === path}
-                      onChange={() => setSelectedStep4ExtentCandidate(path)}
-                      label={<span style={{ wordBreak: 'break-all' }}>{path}</span>}
+                      checked={selectedStep4ExtentCandidate === item.fullPath}
+                      onChange={() => setSelectedStep4ExtentCandidate(item.fullPath)}
+                      label={
+                        <span style={{ wordBreak: "break-all" }}>
+                          <div>{item.relativePath}</div>
+                          <div className="text-muted small">
+                            Created: {item.createdAt ? formatDateTimeWithTZ(item.createdAt, displayTimezone || scheduleTimezone) : "N/A"}
+                            {" | "}
+                            Modified: {item.modifiedAt ? formatDateTimeWithTZ(item.modifiedAt, displayTimezone || scheduleTimezone) : "N/A"}
+                          </div>
+                        </span>
+                      }
                     />
                   ))}
                 </div>
               )}
+              {step4ExtentCandidates.length > 0 ? (
+                <div className="text-muted small mt-2">
+                  Default selection is the latest dataset by creation timestamp.
+                </div>
+              ) : null}
             </Modal.Body>
             <Modal.Footer>
               <Button variant="secondary" onClick={() => setShowStep4ExtentPicker(false)}>
