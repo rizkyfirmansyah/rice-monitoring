@@ -420,8 +420,10 @@ def process_inference_results(
         "total": 0
     }
     
-    # Initialize GeoServer client (skip when using postgis-only mode)
-    geoserver_client = GeoServerClient() if output_format != "postgis" else None
+    # Initialize GeoServer client when a GeoServer publish is required.
+    # In postgis-only mode we still need this client if geoserver_postgis_publish is enabled.
+    should_init_geoserver_client = output_format != "postgis" or bool(geoserver_postgis_publish)
+    geoserver_client = GeoServerClient() if should_init_geoserver_client else None
     geoserver_data_root = geoserver_data_root or os.environ.get("GEOSERVER_DATA_ROOT")
     
     # Find all matching TIF files
@@ -464,9 +466,30 @@ def process_inference_results(
                         or "inference_store"
                     )
                     db_url = os.environ.get("DATABASE_URL") or settings.DATABASE_URL
+                    geoserver_publish_ok = False
                     if db_url and geoserver_client:
                         if geoserver_client.create_postgis_datastore(store_name, db_url, schema=geoserver_schema):
-                            geoserver_client.publish_vector_layer(table_name, store_name)
+                            geoserver_publish_ok = bool(
+                                geoserver_client.publish_vector_layer(table_name, store_name)
+                            )
+                            if not geoserver_publish_ok:
+                                logger.error(
+                                    "GeoServer PostGIS publish failed for table '%s' in store '%s'",
+                                    table_name,
+                                    store_name,
+                                )
+                        else:
+                            logger.error("GeoServer PostGIS datastore creation failed for store '%s'", store_name)
+                    else:
+                        logger.error(
+                            "GeoServer PostGIS publish skipped (missing DATABASE_URL or GeoServer client): "
+                            "table=%s store=%s",
+                            table_name,
+                            store_name,
+                        )
+
+                    if not geoserver_publish_ok:
+                        outcome = "failed"
             else:  # raster
                 success = publish_tif_as_raster(
                     tif_path,
