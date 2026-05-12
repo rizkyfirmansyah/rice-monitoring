@@ -186,7 +186,7 @@ def _upsert_postgis(
 
 
 def create_rice_style_sld() -> str:
-    """Create SLD style for rice classification (binary: rice/non-rice)"""
+    """Create default SLD style for published rice layers (forest green)."""
     return '''<?xml version="1.0" encoding="UTF-8"?>
 <StyledLayerDescriptor version="1.0.0" xmlns="http://www.opengis.net/sld"
   xmlns:ogc="http://www.opengis.net/ogc"
@@ -197,19 +197,13 @@ def create_rice_style_sld() -> str:
   <NamedLayer>
     <Name>rice_classification</Name>
     <UserStyle>
-      <Title>Rice Classification</Title>
+      <Title>Rice Layer Default Green</Title>
       <FeatureTypeStyle>
         <Rule>
-          <Name>Rice</Name>
-          <Filter>
-            <PropertyIsEqualTo>
-              <PropertyName>class</PropertyName>
-              <Literal>1</Literal>
-            </PropertyIsEqualTo>
-          </Filter>
+          <Name>Default Green</Name>
           <PolygonSymbolizer>
             <Fill>
-              <CssParameter name="fill">#90EE90</CssParameter>
+              <CssParameter name="fill">#228B22</CssParameter>
               <CssParameter name="fill-opacity">0.7</CssParameter>
             </Fill>
             <Stroke>
@@ -218,29 +212,37 @@ def create_rice_style_sld() -> str:
             </Stroke>
           </PolygonSymbolizer>
         </Rule>
-        <Rule>
-          <Name>Non-Rice</Name>
-          <Filter>
-            <PropertyIsEqualTo>
-              <PropertyName>class</PropertyName>
-              <Literal>0</Literal>
-            </PropertyIsEqualTo>
-          </Filter>
-          <PolygonSymbolizer>
-            <Fill>
-              <CssParameter name="fill">#D3D3D3</CssParameter>
-              <CssParameter name="fill-opacity">0.3</CssParameter>
-            </Fill>
-            <Stroke>
-              <CssParameter name="stroke">#808080</CssParameter>
-              <CssParameter name="stroke-width">0.3</CssParameter>
-            </Stroke>
-          </PolygonSymbolizer>
-        </Rule>
       </FeatureTypeStyle>
     </UserStyle>
   </NamedLayer>
 </StyledLayerDescriptor>'''
+
+
+def _ensure_layer_style(
+    geoserver_client: GeoServerClient,
+    style_name: str,
+    sld_content: str,
+) -> Optional[str]:
+    """Ensure style exists; fallback to shared default when needed."""
+    if geoserver_client.create_style(style_name, sld_content):
+        return style_name
+
+    fallback_style_name = "rice_default_green"
+    if style_name != fallback_style_name and geoserver_client.create_style(
+        fallback_style_name, sld_content
+    ):
+        logger.warning(
+            "Per-layer style '%s' unavailable; using fallback '%s'",
+            style_name,
+            fallback_style_name,
+        )
+        return fallback_style_name
+
+    logger.warning(
+        "Unable to ensure GeoServer style. Publishing without explicit style assignment: %s",
+        style_name,
+    )
+    return None
 
 
 def publish_tif_as_raster(tif_path: Path, layer_name: str, 
@@ -346,9 +348,9 @@ def publish_tif_as_vector(
             geoserver_client.create_datastore(store_name, store_type="file", path=store_path)
             
             # Create and apply style
-            style_name = "rice_classification"
+            style_name = f"{_sanitize_table_name(layer_name)}_default_green"
             sld_content = create_rice_style_sld()
-            geoserver_client.create_style(style_name, sld_content)
+            style_name = _ensure_layer_style(geoserver_client, style_name, sld_content)
             
             # Publish vector layer
             success = geoserver_client.publish_vector_layer(layer_name, store_name, style_name)
@@ -470,10 +472,14 @@ def process_inference_results(
                     geoserver_publish_ok = False
                     if db_url and geoserver_client:
                         if geoserver_client.create_postgis_datastore(store_name, db_url, schema=geoserver_schema):
+                            style_name = f"{native_table_name}_default_green"
+                            sld_content = create_rice_style_sld()
+                            style_name = _ensure_layer_style(geoserver_client, style_name, sld_content)
                             geoserver_publish_ok = bool(
                                 geoserver_client.publish_vector_layer(
                                     layer_name=native_table_name,
                                     store_name=store_name,
+                                    style_name=style_name,
                                     native_name=native_table_name,
                                 )
                             )
