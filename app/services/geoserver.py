@@ -186,6 +186,8 @@ class GeoServerClient:
                     f"workspaces/{workspace_name}/datastores/{store_name}/featuretypes/{layer_name}.json",
                 )
                 logger.info(f"Layer '{layer_name}' already exists")
+                if style_name:
+                    self.set_layer_style(layer_name, style_name)
                 return True
             except requests.exceptions.HTTPError:
                 pass
@@ -226,6 +228,8 @@ class GeoServerClient:
                     f"workspaces/{workspace_name}/coveragestores/{store_name}/coverages/{layer_name}.json",
                 )
                 logger.info(f"Layer '{layer_name}' already exists")
+                if style_name:
+                    self.set_layer_style(layer_name, style_name)
                 return True
             except requests.exceptions.HTTPError:
                 pass

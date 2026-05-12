@@ -2818,6 +2818,7 @@ class PipelineOrchestrator:
             )
             geoserver_table_name = config.get("geoserver_table_name")
             geoserver_schema = config.get("geoserver_schema", "public")
+            geoserver_style_profile = config.get("geoserver_style_profile")
 
             # Pin Step 4 metadata (collection/years/months) from Step 1 job when missing.
             step1_ref = config.get("step1_job_id") or config.get("STEP1_JOB_ID")
@@ -2868,6 +2869,9 @@ class PipelineOrchestrator:
                 geoserver_store_name=str(geoserver_store_name) if geoserver_store_name else None,
                 geoserver_table_name=str(geoserver_table_name) if geoserver_table_name else None,
                 geoserver_schema=str(geoserver_schema) if geoserver_schema else "public",
+                geoserver_style_profile=(
+                    str(geoserver_style_profile).strip() if geoserver_style_profile is not None else None
+                ),
             )
             
             processed_n = int(len(results.get("processed") or []))

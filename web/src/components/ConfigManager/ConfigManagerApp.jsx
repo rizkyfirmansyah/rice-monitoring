@@ -1218,6 +1218,7 @@ const ConfigManagerApp = () => {
                 ? null
                 : `${selectedAoiSlug}_rice_classification`,
               geoserver_schema: 'public',
+              geoserver_style_profile: sourceIsPhenology ? 'phenology_stages' : null,
               ...(datasetSource === 'inference' && selectedStep3JobId && {
                 step3_job_id: String(selectedStep3JobId).startsWith('pipeline_') ? selectedStep3JobId.replace('pipeline_', '') : selectedStep3JobId,
               }),

@@ -218,6 +218,54 @@ def create_rice_style_sld() -> str:
 </StyledLayerDescriptor>'''
 
 
+def create_phenology_style_sld() -> str:
+    """Create default SLD style for 5-stage rice phenology raster classes."""
+    return '''<?xml version="1.0" encoding="UTF-8"?>
+<StyledLayerDescriptor version="1.0.0" xmlns="http://www.opengis.net/sld"
+  xmlns:ogc="http://www.opengis.net/ogc"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.opengis.net/sld
+    http://schemas.opengis.net/sld/1.0.0/StyledLayerDescriptor.xsd">
+  <NamedLayer>
+    <Name>rice_phenology_stages</Name>
+    <UserStyle>
+      <Title>Rice Phenology Stages</Title>
+      <FeatureTypeStyle>
+        <Rule>
+          <RasterSymbolizer>
+            <ColorMap type="values">
+              <ColorMapEntry color="#000000" quantity="0" label="non-rice or nodata" opacity="0.0"/>
+              <ColorMapEntry color="#2D7FF9" quantity="1" label="flooded" opacity="0.9"/>
+              <ColorMapEntry color="#22C55E" quantity="2" label="vegetative" opacity="0.9"/>
+              <ColorMapEntry color="#84CC16" quantity="3" label="generative" opacity="0.9"/>
+              <ColorMapEntry color="#F59E0B" quantity="4" label="harvest" opacity="0.9"/>
+              <ColorMapEntry color="#A16207" quantity="5" label="fallow" opacity="0.9"/>
+            </ColorMap>
+          </RasterSymbolizer>
+        </Rule>
+      </FeatureTypeStyle>
+    </UserStyle>
+  </NamedLayer>
+</StyledLayerDescriptor>'''
+
+
+def _resolve_raster_style(
+    *,
+    tif_path: Path,
+    layer_name: str,
+    style_profile: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    profile = str(style_profile or "").strip().lower()
+    is_phenology = (
+        profile in {"phenology", "phenology_stages"}
+        or "_phenology_" in str(tif_path.name).lower()
+    )
+    if is_phenology:
+        return (f"{_sanitize_table_name(layer_name)}_phenology_stages", create_phenology_style_sld())
+    return (None, None)
+
+
 def _ensure_layer_style(
     geoserver_client: GeoServerClient,
     style_name: str,
@@ -247,7 +295,8 @@ def _ensure_layer_style(
 
 def publish_tif_as_raster(tif_path: Path, layer_name: str, 
                           geoserver_client: GeoServerClient,
-                          store_name: Optional[str] = None) -> bool:
+                          store_name: Optional[str] = None,
+                          style_profile: Optional[str] = None) -> bool:
     """Publish TIF file directly as raster layer in GeoServer"""
     try:
         # Ensure workspace exists
@@ -262,10 +311,19 @@ def publish_tif_as_raster(tif_path: Path, layer_name: str,
         )
         store_path = str(tif_path.parent)
         geoserver_client.create_datastore(store_name, store_type="coverage", path=store_path)
+
+        style_name = None
+        style_candidate, sld_content = _resolve_raster_style(
+            tif_path=tif_path,
+            layer_name=layer_name,
+            style_profile=style_profile,
+        )
+        if style_candidate and sld_content:
+            style_name = _ensure_layer_style(geoserver_client, style_candidate, sld_content)
         
         # Publish raster layer (coverage) - specify the TIF filename
         # Note: GeoServer will look for the file in the store path
-        success = geoserver_client.publish_raster_layer(layer_name, store_name)
+        success = geoserver_client.publish_raster_layer(layer_name, store_name, style_name=style_name)
         
         if success:
             logger.info(f"Published raster layer '{layer_name}' from {tif_path}")
@@ -390,6 +448,7 @@ def process_inference_results(
     geoserver_store_name: Optional[str] = None,
     geoserver_table_name: Optional[str] = None,
     geoserver_schema: str = "public",
+    geoserver_style_profile: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Process all inference TIF files and publish to GeoServer.
@@ -507,6 +566,7 @@ def process_inference_results(
                     layer_name,
                     geoserver_client,
                     geoserver_store_name,
+                    geoserver_style_profile,
                 )
                 outcome = "published" if success else "failed"
             
