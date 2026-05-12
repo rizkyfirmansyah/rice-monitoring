@@ -1484,11 +1484,16 @@ def list_inference_outputs():
             continue
         try:
             st = p.stat()
+            created_ts = getattr(st, "st_birthtime", None)
+            if created_ts is None:
+                # Fallback for platforms/filesystems without birthtime support.
+                created_ts = st.st_ctime
             items.append(
                 {
                     "path": str(p.relative_to(inference_dir)),
                     "is_dir": p.is_dir(),
                     "size_bytes": None if p.is_dir() else st.st_size,
+                    "created_at": datetime.fromtimestamp(created_ts).isoformat(),
                     "modified_at": datetime.fromtimestamp(st.st_mtime).isoformat(),
                 }
             )

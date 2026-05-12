@@ -78,6 +78,7 @@ export default function PipelineSequential({
 }) {
     const [showStep3Confirm, setShowStep3Confirm] = useState(false);
     const [showStep4Confirm, setShowStep4Confirm] = useState(false);
+    const [showStep5Confirm, setShowStep5Confirm] = useState(false);
     const [showStep4PreviewModal, setShowStep4PreviewModal] = useState(false);
     const [step4PreviewLoading, setStep4PreviewLoading] = useState(false);
     const [step4PreviewData, setStep4PreviewData] = useState(null);
@@ -88,8 +89,13 @@ export default function PipelineSequential({
     const [step4ExtentPickerError, setStep4ExtentPickerError] = useState("");
     const [step4ExtentCandidates, setStep4ExtentCandidates] = useState([]);
     const [selectedStep4ExtentCandidate, setSelectedStep4ExtentCandidate] = useState("");
+    const [step5DatasetLoading, setStep5DatasetLoading] = useState(false);
+    const [step5DatasetError, setStep5DatasetError] = useState("");
+    const [step5DatasetCandidates, setStep5DatasetCandidates] = useState([]);
+    const [selectedStep5DatasetPath, setSelectedStep5DatasetPath] = useState("");
     const canRunStep3 = step3Enabled && !step3Loading && (availableStep2JobIds.length === 0 || selectedStep2JobId);
     const canRunStep4 = step4Enabled && !step4Loading;
+    const canRunStep5 = geoserverEnabled && !geoserverPublishing && (availableStep3JobIds.length === 0 || selectedStep3JobId);
     const selectedAoiSlug = slugifyAoiNames(
       Array.isArray(pipelineRequest.aoi) && pipelineRequest.aoi.length > 0
         ? pipelineRequest.aoi[0]
@@ -183,6 +189,49 @@ export default function PipelineSequential({
         setStep4ExtentCandidates([]);
       } finally {
         setStep4ExtentPickerLoading(false);
+      }
+    };
+
+    const openStep5PublishModal = async () => {
+      setShowStep5Confirm(true);
+      setStep5DatasetLoading(true);
+      setStep5DatasetError("");
+      try {
+        const resp = await fetch(`${API_BASE_URL || ''}/api/results/inference`);
+        if (!resp.ok) {
+          throw new Error(`Failed to load inference outputs (${resp.status})`);
+        }
+        const payload = await resp.json();
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        const parseTs = (value) => {
+          const t = value ? Date.parse(String(value)) : NaN;
+          return Number.isFinite(t) ? t : 0;
+        };
+        const candidates = items
+          .filter((it) => !it?.is_dir && /_class_xgb\.tif$/i.test(String(it?.path || "")))
+          .map((it) => ({
+            relativePath: String(it.path || ""),
+            createdAt: it?.created_at ? String(it.created_at) : "",
+            modifiedAt: it?.modified_at ? String(it.modified_at) : "",
+          }))
+          .filter((it) => it.relativePath);
+        candidates.sort((a, b) => {
+          const bScore = parseTs(b.createdAt) || parseTs(b.modifiedAt);
+          const aScore = parseTs(a.createdAt) || parseTs(a.modifiedAt);
+          return bScore - aScore;
+        });
+        setStep5DatasetCandidates(candidates);
+        setSelectedStep5DatasetPath((prev) =>
+          prev && candidates.some((c) => c.relativePath === prev)
+            ? prev
+            : (candidates[0]?.relativePath || "")
+        );
+      } catch (e) {
+        setStep5DatasetError(e?.message || "Failed to load publishable datasets.");
+        setStep5DatasetCandidates([]);
+        setSelectedStep5DatasetPath("");
+      } finally {
+        setStep5DatasetLoading(false);
       }
     };
 
@@ -1004,7 +1053,7 @@ export default function PipelineSequential({
                   )
                 )}
                 <button
-                  onClick={publishToGeoServer}
+                  onClick={openStep5PublishModal}
                   className="btn btn-primary btn-step"
                   disabled={geoserverPublishing || !geoserverEnabled || (availableStep3JobIds.length > 0 && !selectedStep3JobId)}
                   title={
@@ -1089,6 +1138,92 @@ export default function PipelineSequential({
                 }}
               >
                 {step4Completed ? 'Confirm Re-run Step 4' : 'Confirm Run Step 4'}
+              </Button>
+            </Modal.Footer>
+          </Modal>
+          <Modal
+            show={showStep5Confirm}
+            onHide={() => setShowStep5Confirm(false)}
+            centered
+          >
+            <Modal.Header closeButton>
+              <Modal.Title>Publish to GeoServer?</Modal.Title>
+            </Modal.Header>
+            <Modal.Body>
+              <div>
+                This will publish the selected classification output to GeoServer.
+              </div>
+              <div className="text-muted small mt-2">
+                {availableStep3JobIds.length > 0 ? (
+                  <>
+                    Selected Step 3 source:{' '}
+                    <strong>
+                      {availableStep3JobIds.find((opt) => opt.value === selectedStep3JobId)?.label || selectedStep3JobId || 'None selected'}
+                    </strong>
+                  </>
+                ) : (
+                  <>
+                    Source selection will use the latest available <code>*_class_xgb.tif</code> output.
+                  </>
+                )}
+              </div>
+              <div className="mt-3">
+                <label style={{ fontSize: "0.85rem", fontWeight: 500, display: "block", marginBottom: "0.4rem" }}>
+                  Select dataset from <code>results/inference</code>:
+                </label>
+                {step5DatasetLoading ? (
+                  <div className="pipeline-hint">Loading available inference TIFF files...</div>
+                ) : step5DatasetError ? (
+                  <div className="alert alert-danger mb-0">{step5DatasetError}</div>
+                ) : step5DatasetCandidates.length === 0 ? (
+                  <div className="alert alert-warning mb-0">
+                    No <code>*_class_xgb.tif</code> files were found in inference outputs.
+                  </div>
+                ) : (
+                  <div style={{ maxHeight: 260, overflowY: "auto", border: "1px solid #dee2e6", borderRadius: "0.375rem", padding: "0.6rem" }}>
+                    {step5DatasetCandidates.map((item) => (
+                      <Form.Check
+                        key={item.relativePath}
+                        type="radio"
+                        id={`step5-dataset-${item.relativePath.replace(/[^a-zA-Z0-9_-]/g, "_")}`}
+                        name="step5-publish-dataset"
+                        className="mb-2"
+                        checked={selectedStep5DatasetPath === item.relativePath}
+                        onChange={() => setSelectedStep5DatasetPath(item.relativePath)}
+                        label={
+                          <span style={{ wordBreak: "break-all" }}>
+                            <div>{item.relativePath}</div>
+                            <div className="text-muted small">
+                              Created: {item.createdAt ? formatDateTimeWithTZ(item.createdAt, displayTimezone || scheduleTimezone) : "N/A"}
+                              {" | "}
+                              Modified: {item.modifiedAt ? formatDateTimeWithTZ(item.modifiedAt, displayTimezone || scheduleTimezone) : "N/A"}
+                            </div>
+                          </span>
+                        }
+                      />
+                    ))}
+                  </div>
+                )}
+                {step5DatasetCandidates.length > 0 ? (
+                  <div className="text-muted small mt-2">
+                    Default selection is the latest dataset by creation timestamp.
+                  </div>
+                ) : null}
+              </div>
+            </Modal.Body>
+            <Modal.Footer>
+              <Button variant="secondary" onClick={() => setShowStep5Confirm(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={!canRunStep5 || !selectedStep5DatasetPath || step5DatasetLoading}
+                onClick={() => {
+                  setShowStep5Confirm(false);
+                  publishToGeoServer(selectedStep5DatasetPath);
+                }}
+              >
+                Confirm Publish
               </Button>
             </Modal.Footer>
           </Modal>

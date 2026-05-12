@@ -1164,7 +1164,7 @@ const ConfigManagerApp = () => {
     return ctx;
   };
 
-  const publishToGeoServer = async () => {
+  const publishToGeoServer = async (selectedInferencePath = null) => {
     try {
       setGeoserverPublishing(true);
       setMessage({ type: '', text: '' });
@@ -1195,7 +1195,7 @@ const ConfigManagerApp = () => {
               output_format: 'postgis',
               output_dir: 'results/inference/vectors',
               class_value: 1,
-              pattern: '*_class_xgb.tif',
+              pattern: selectedInferencePath || '*_class_xgb.tif',
               cleanup_raw: pipelineRequest.cleanup_raw !== false,
               cleanup_context: _bestEffortCleanupContext(),
               collection: Array.isArray(pipelineRequest.collection)
