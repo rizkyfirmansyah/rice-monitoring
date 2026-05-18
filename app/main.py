@@ -1525,7 +1525,7 @@ def _list_phenology_tables(db: Session) -> List[str]:
             ORDER BY table_name
             """
         ),
-        {"pattern": "%_rice_phenology"},
+        {"pattern": "%_phenology_%"},
     ).fetchall()
     return [str(r[0]) for r in rows]
 

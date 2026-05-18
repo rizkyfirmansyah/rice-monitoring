@@ -504,7 +504,7 @@ def _publish_postgis_table(
     table_name = (
         geoserver_table_name
         or (
-            f"{layer_name}_rice_phenology"
+            f"{layer_name}"
             if is_phenology_profile
             else f"{layer_name}_rice_classification"
         )
@@ -668,7 +668,7 @@ def publish_tif_as_vector(
                 dt = ts.strftime("%Y-%m-%d")
             _upsert_postgis_phenology(
                 gdf=gdf,
-                table_name=f"{layer_name}_rice_phenology",
+                table_name=layer_name,
                 pipeline_id=pipeline_id,
                 date_str=dt,
                 layer_name=layer_name,
