@@ -688,6 +688,36 @@ def publish_tif_as_vector(
                 style_name=style_name,
                 native_name=layer_name,
             )
+            if not success:
+                # If a shared/configured store was used, retry with a per-layer store name.
+                # This recovers from stale store bindings that can leave resources available
+                # but fail actual layer publication.
+                retry_store_name = f"{_sanitize_table_name(layer_name)}_store"
+                if retry_store_name != store_name:
+                    logger.warning(
+                        "GeoServer layer publish failed on store '%s'; retrying with '%s'",
+                        store_name,
+                        retry_store_name,
+                    )
+                    retry_store_ok = geoserver_client.create_datastore(
+                        retry_store_name,
+                        store_type="file",
+                        path=store_path,
+                    )
+                    if retry_store_ok:
+                        success = geoserver_client.publish_vector_layer(
+                            layer_name=layer_name,
+                            store_name=retry_store_name,
+                            style_name=style_name,
+                            native_name=layer_name,
+                        )
+                    else:
+                        logger.error(
+                            "Retry datastore creation failed for layer '%s' (store=%s, path=%s)",
+                            layer_name,
+                            retry_store_name,
+                            store_path,
+                        )
             
             if success:
                 logger.info(f"Published vector layer '{layer_name}' from {tif_path}")
