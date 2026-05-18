@@ -231,18 +231,23 @@ def _summarize(df_comp: pd.DataFrame, value_col: str):
 def _predict_combined_rules(df: pd.DataFrame, thresholds: PhenologyThresholds) -> pd.Series:
     stage = np.full(len(df), 0, dtype=np.uint8)
 
-    ndvi_last = pd.to_numeric(df.get("ndvi_last", np.nan), errors="coerce").to_numpy(dtype=float)
-    ndvi_max = pd.to_numeric(df.get("ndvi_max", np.nan), errors="coerce").to_numpy(dtype=float)
-    ndvi_amp = pd.to_numeric(df.get("ndvi_amp", np.nan), errors="coerce").to_numpy(dtype=float)
+    def _col_as_numpy(col_name: str) -> np.ndarray:
+        if col_name not in df.columns:
+            return np.full(len(df), np.nan, dtype=float)
+        return pd.to_numeric(df[col_name], errors="coerce").to_numpy(dtype=float)
 
-    lswi_last = pd.to_numeric(df.get("lswi_last", np.nan), errors="coerce").to_numpy(dtype=float)
-    lswi_mean = pd.to_numeric(df.get("lswi_mean", np.nan), errors="coerce").to_numpy(dtype=float)
+    ndvi_last = _col_as_numpy("ndvi_last")
+    ndvi_max = _col_as_numpy("ndvi_max")
+    ndvi_amp = _col_as_numpy("ndvi_amp")
 
-    vh_last = pd.to_numeric(df.get("vh_last", np.nan), errors="coerce").to_numpy(dtype=float)
-    vh_max = pd.to_numeric(df.get("vh_max", np.nan), errors="coerce").to_numpy(dtype=float)
-    vh_amp = pd.to_numeric(df.get("vh_amp", np.nan), errors="coerce").to_numpy(dtype=float)
-    vvvh_last = pd.to_numeric(df.get("vv_minus_vh_last", np.nan), errors="coerce").to_numpy(dtype=float)
-    vvvh_amp = pd.to_numeric(df.get("vv_minus_vh_amp", np.nan), errors="coerce").to_numpy(dtype=float)
+    lswi_last = _col_as_numpy("lswi_last")
+    lswi_mean = _col_as_numpy("lswi_mean")
+
+    vh_last = _col_as_numpy("vh_last")
+    vh_max = _col_as_numpy("vh_max")
+    vh_amp = _col_as_numpy("vh_amp")
+    vvvh_last = _col_as_numpy("vv_minus_vh_last")
+    vvvh_amp = _col_as_numpy("vv_minus_vh_amp")
     vh_drop = vh_max - vh_last
 
     valid_core = np.isfinite(ndvi_last) | np.isfinite(lswi_last) | np.isfinite(vh_last)
