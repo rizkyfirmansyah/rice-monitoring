@@ -643,7 +643,34 @@ def publish_tif_as_vector(
                     store_path = str(Path(geoserver_data_root) / rel)
                 except Exception:
                     pass
-            geoserver_client.create_datastore(store_name, store_type="file", path=store_path)
+            store_ok = geoserver_client.create_datastore(
+                store_name,
+                store_type="file",
+                path=store_path,
+            )
+            if not store_ok:
+                # Retry once with a deterministic per-layer store name to avoid stale/broken stores.
+                fallback_store_name = f"{_sanitize_table_name(layer_name)}_store"
+                if fallback_store_name != store_name:
+                    logger.warning(
+                        "GeoServer datastore '%s' unavailable; retrying with fallback '%s'",
+                        store_name,
+                        fallback_store_name,
+                    )
+                    store_name = fallback_store_name
+                    store_ok = geoserver_client.create_datastore(
+                        store_name,
+                        store_type="file",
+                        path=store_path,
+                    )
+            if not store_ok:
+                logger.error(
+                    "GeoServer datastore creation failed for layer '%s' (store=%s, path=%s)",
+                    layer_name,
+                    store_name,
+                    store_path,
+                )
+                return "failed"
             
             # Create and apply style
             if is_phenology_profile:
