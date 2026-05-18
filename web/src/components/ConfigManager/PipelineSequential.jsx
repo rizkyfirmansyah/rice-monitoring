@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import Select from "react-select";
-import { Button, Card, Form, Modal, Tab, Tabs } from "react-bootstrap";
+import { Button, Card, Form, Modal } from "react-bootstrap";
 import {
     API_BASE_URL,
     monthOptions,
@@ -56,7 +56,6 @@ export default function PipelineSequential({
     runStep2,
     runStep3,
     runStep4,
-    previewStep4Config,
     publishToGeoServer,
     availableStep1JobIds,
     availableStep2JobIds,
@@ -80,11 +79,6 @@ export default function PipelineSequential({
     const [showStep3Confirm, setShowStep3Confirm] = useState(false);
     const [showStep4Confirm, setShowStep4Confirm] = useState(false);
     const [showStep5Confirm, setShowStep5Confirm] = useState(false);
-    const [showStep4PreviewModal, setShowStep4PreviewModal] = useState(false);
-    const [step4PreviewLoading, setStep4PreviewLoading] = useState(false);
-    const [step4PreviewData, setStep4PreviewData] = useState(null);
-    const [step4PreviewError, setStep4PreviewError] = useState("");
-    const [step4PreviewTab, setStep4PreviewTab] = useState("resolved");
     const [showStep4ExtentPicker, setShowStep4ExtentPicker] = useState(false);
     const [step4ExtentPickerLoading, setStep4ExtentPickerLoading] = useState(false);
     const [step4ExtentPickerError, setStep4ExtentPickerError] = useState("");
@@ -257,26 +251,6 @@ export default function PipelineSequential({
         </Card.Body>
       </Card>
     );
-
-    const handlePreviewStep4Config = async () => {
-      if (!previewStep4Config) return;
-      try {
-        setStep4PreviewLoading(true);
-        setStep4PreviewError("");
-        const payload = await previewStep4Config();
-        setStep4PreviewData(payload);
-        setStep4PreviewTab("resolved");
-        setShowStep4PreviewModal(true);
-      } catch (e) {
-        const detail = e?.response?.data?.detail;
-        setStep4PreviewError(
-          detail ? String(detail) : (e?.message || "Failed to preview Step 4 configuration")
-        );
-        setShowStep4PreviewModal(true);
-      } finally {
-        setStep4PreviewLoading(false);
-      }
-    };
 
     const openStep4ExtentPicker = async () => {
       setShowStep4ExtentPicker(true);
@@ -841,7 +815,11 @@ export default function PipelineSequential({
 
           <div className="pipeline-hint" style={{ marginTop: '0.5rem' }}>
             <div>
-              <strong>Run Automatically (all steps)</strong> executes sequentially (Step 1 → Step 2 → Step 3 → Step 4) and arms cron runs.
+              <strong>Run Automatically (all steps)</strong> executes sequentially (
+              {phenologyProcessingEnabled
+                ? 'Step 1 → Step 2 → Step 3 → Step 4 (Rice Phenology) → Publish'
+                : 'Step 1 → Step 2 → Step 3 → Publish'}
+              ) and arms cron runs.
             </div>
             <div>
               <strong>Auto schedule:</strong> {scheduleTime} every {clampFrequencyDays(pipelineRequest.frequency)} days ({scheduleTimezone})
@@ -1105,14 +1083,6 @@ export default function PipelineSequential({
                 >
                   {step4Loading ? 'Running...' : step4Completed ? '✓ Completed (Re-run)' : 'Run Step 4'}
                 </button>
-                <button
-                  onClick={handlePreviewStep4Config}
-                  className="btn btn-secondary btn-step"
-                  disabled={step4PreviewLoading || !phenologyProcessingEnabled}
-                  style={{ marginTop: '0.5rem' }}
-                >
-                  {step4PreviewLoading ? 'Loading Preview...' : 'Preview Step 4 Config'}
-                </button>
               </div>
 
               <div className="sequential-step">
@@ -1338,44 +1308,6 @@ export default function PipelineSequential({
                 }}
               >
                 Confirm Publish
-              </Button>
-            </Modal.Footer>
-          </Modal>
-          <Modal
-            show={showStep4PreviewModal}
-            onHide={() => setShowStep4PreviewModal(false)}
-            centered
-            size="lg"
-          >
-            <Modal.Header closeButton>
-              <Modal.Title>Step 4 Config Preview</Modal.Title>
-            </Modal.Header>
-            <Modal.Body>
-              {step4PreviewError ? (
-                <div className="alert alert-danger mb-0">{step4PreviewError}</div>
-              ) : (
-                <Tabs
-                  id="step4-preview-tabs"
-                  activeKey={step4PreviewTab}
-                  onSelect={(k) => setStep4PreviewTab(k || "resolved")}
-                  className="mb-3"
-                >
-                  <Tab eventKey="resolved" title="resolved">
-                    <pre style={{ margin: 0, maxHeight: 360, overflow: 'auto', fontSize: '0.8rem' }}>
-{JSON.stringify(step4PreviewData?.resolved || {}, null, 2)}
-                    </pre>
-                  </Tab>
-                  <Tab eventKey="pipeline_payload" title="pipeline_payload">
-                    <pre style={{ margin: 0, maxHeight: 360, overflow: 'auto', fontSize: '0.8rem' }}>
-{JSON.stringify(step4PreviewData?.pipeline_payload || {}, null, 2)}
-                    </pre>
-                  </Tab>
-                </Tabs>
-              )}
-            </Modal.Body>
-            <Modal.Footer>
-              <Button variant="secondary" onClick={() => setShowStep4PreviewModal(false)}>
-                Close
               </Button>
             </Modal.Footer>
           </Modal>

@@ -88,6 +88,7 @@ const ConfigManagerApp = () => {
     infer_max_workers: SAFE_WORKER_DEFAULT,
     infer_slice_cpu_threads: 1,
     infer_model_n_jobs: 1,
+    phenology_processing_enabled: false,
     phenology_step3_rice_extent_tif: '',
     phenology_composite_days: 30,
     phenology_composite_agg: 'median',
@@ -1089,66 +1090,6 @@ const ConfigManagerApp = () => {
     }
   };
 
-  const previewStep4Config = async () => {
-    const apiUrl = API_BASE_URL || '';
-    const selectedAoi = pipelineRequest.aoi && pipelineRequest.aoi.length > 0
-      ? (Array.isArray(pipelineRequest.aoi) ? pipelineRequest.aoi[0] : pipelineRequest.aoi)
-      : 'Tabanan';
-    const aoiSlug = slugifyAoiNames(selectedAoi || 'Tabanan');
-    const baseDir = String(variables.BALI_BASE_DIR || variables.DATA_BASE_DIR || '/app/data').replace(/\/$/, '');
-    const defaultStep3Extent = `${baseDir}/results/inference/${aoiSlug}_class_xgb.tif`;
-    const step3RiceExtentTif = String(
-      pipelineRequest.phenology_step3_rice_extent_tif || defaultStep3Extent
-    ).trim();
-    const thresholds = {
-      ...DEFAULT_PHENOLOGY_THRESHOLDS,
-      ...(pipelineRequest.phenology_thresholds || {}),
-    };
-    const toNum = (value, fallback) => {
-      const num = Number(value);
-      return Number.isFinite(num) ? num : fallback;
-    };
-    const normalizedThresholds = {
-      flooded_ndvi_last_max: toNum(thresholds.flooded_ndvi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.flooded_ndvi_last_max),
-      flooded_lswi_last_min: toNum(thresholds.flooded_lswi_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.flooded_lswi_last_min),
-      flooded_vh_last_max: toNum(thresholds.flooded_vh_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.flooded_vh_last_max),
-      vegetative_ndvi_last_min: toNum(thresholds.vegetative_ndvi_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.vegetative_ndvi_last_min),
-      vegetative_ndvi_last_max: toNum(thresholds.vegetative_ndvi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.vegetative_ndvi_last_max),
-      vegetative_ndvi_amp_min: toNum(thresholds.vegetative_ndvi_amp_min, DEFAULT_PHENOLOGY_THRESHOLDS.vegetative_ndvi_amp_min),
-      vegetative_vh_amp_min: toNum(thresholds.vegetative_vh_amp_min, DEFAULT_PHENOLOGY_THRESHOLDS.vegetative_vh_amp_min),
-      generative_ndvi_max_min: toNum(thresholds.generative_ndvi_max_min, DEFAULT_PHENOLOGY_THRESHOLDS.generative_ndvi_max_min),
-      generative_ndvi_last_min: toNum(thresholds.generative_ndvi_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.generative_ndvi_last_min),
-      generative_lswi_mean_min: toNum(thresholds.generative_lswi_mean_min, DEFAULT_PHENOLOGY_THRESHOLDS.generative_lswi_mean_min),
-      generative_vh_last_min: toNum(thresholds.generative_vh_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.generative_vh_last_min),
-      harvest_ndvi_max_min: toNum(thresholds.harvest_ndvi_max_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_ndvi_max_min),
-      harvest_ndvi_last_max: toNum(thresholds.harvest_ndvi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_ndvi_last_max),
-      harvest_ndvi_amp_min: toNum(thresholds.harvest_ndvi_amp_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_ndvi_amp_min),
-      harvest_vvvh_last_min: toNum(thresholds.harvest_vvvh_last_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_vvvh_last_min),
-      harvest_vvvh_amp_min: toNum(thresholds.harvest_vvvh_amp_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_vvvh_amp_min),
-      harvest_vh_drop_min: toNum(thresholds.harvest_vh_drop_min, DEFAULT_PHENOLOGY_THRESHOLDS.harvest_vh_drop_min),
-      fallow_ndvi_last_max: toNum(thresholds.fallow_ndvi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.fallow_ndvi_last_max),
-      fallow_lswi_last_max: toNum(thresholds.fallow_lswi_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.fallow_lswi_last_max),
-      fallow_vh_last_max: toNum(thresholds.fallow_vh_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.fallow_vh_last_max),
-      fallow_vvvh_last_max: toNum(thresholds.fallow_vvvh_last_max, DEFAULT_PHENOLOGY_THRESHOLDS.fallow_vvvh_last_max),
-    };
-
-    const body = {
-      aoi: selectedAoi,
-      step3_rice_extent_tif: step3RiceExtentTif,
-      composite_days: Number(pipelineRequest.phenology_composite_days || 30),
-      composite_agg: String(pipelineRequest.phenology_composite_agg || 'median'),
-      thresholds: normalizedThresholds,
-      ...(selectedStep3JobId && {
-        step3_job_id: String(selectedStep3JobId).startsWith('pipeline_')
-          ? Number(String(selectedStep3JobId).replace('pipeline_', ''))
-          : Number(selectedStep3JobId),
-      }),
-    };
-
-    const resp = await axios.post(`${apiUrl}/api/pipelines/step4/phenology/preview`, body, { timeout: 30000 });
-    return resp.data;
-  };
-
   const _bestEffortCleanupContext = () => {
     const step1Job =
       (selectedStep1JobId && !String(selectedStep1JobId).startsWith('pipeline_') ? Number(selectedStep1JobId) : null) ||
@@ -1275,6 +1216,14 @@ const ConfigManagerApp = () => {
         collection: Array.isArray(pipelineRequest.collection) ? (pipelineRequest.collection.length > 0 ? pipelineRequest.collection : ['s1']) : [pipelineRequest.collection || 's1'],
         hls_preprocessing_enabled: pipelineRequest.hls_preprocessing_enabled !== false,
         s2_l2a_ndvi_enabled: !!pipelineRequest.s2_l2a_ndvi_enabled,
+        phenology_processing_enabled: !!pipelineRequest.phenology_processing_enabled,
+        phenology_step3_rice_extent_tif: String(pipelineRequest.phenology_step3_rice_extent_tif || '').trim() || null,
+        phenology_composite_days: Number(pipelineRequest.phenology_composite_days || 30),
+        phenology_composite_agg: String(pipelineRequest.phenology_composite_agg || 'median'),
+        phenology_thresholds: {
+          ...DEFAULT_PHENOLOGY_THRESHOLDS,
+          ...(pipelineRequest.phenology_thresholds || {}),
+        },
         cleanup_raw: pipelineRequest.cleanup_raw !== false,
         cleanup_after_publish: pipelineRequest.cleanup_raw === true,
       };
@@ -1282,7 +1231,10 @@ const ConfigManagerApp = () => {
       setPipeline(resp.data);
       setPipelineId(resp.data?.id ?? null);
       setPipelineLogs({});
-      setMessage({ type: 'success', text: `Started master pipeline (ID: ${resp.data?.id}). Steps run sequentially: 1 → 2 → 3 → 4.` });
+      const flowText = body.phenology_processing_enabled
+        ? '1 → 2 → 3 → 4 (rice phenology) → publish'
+        : '1 → 2 → 3 → publish';
+      setMessage({ type: 'success', text: `Started master pipeline (ID: ${resp.data?.id}). Steps run sequentially: ${flowText}.` });
     } catch (e) {
       const detail = e?.response?.data?.detail;
       const detailText = Array.isArray(detail)
@@ -1554,7 +1506,6 @@ const ConfigManagerApp = () => {
             runStep2={runStep2}
             runStep3={runStep3}
             runStep4={runStep4}
-            previewStep4Config={previewStep4Config}
             publishToGeoServer={publishToGeoServer}
             hasPublishablePhenologyTifs={hasPublishablePhenologyTifs}
             availableStep1JobIds={availableStep1JobIds}

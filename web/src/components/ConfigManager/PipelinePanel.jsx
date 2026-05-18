@@ -56,7 +56,6 @@ export default function PipelinePanel({
   runStep2,
   runStep3,
   runStep4,
-  previewStep4Config,
   publishToGeoServer,
   availableStep1JobIds,
   availableStep2JobIds,
@@ -1303,7 +1302,6 @@ export default function PipelinePanel({
         step4Enabled={step4Enabled}
         step4Completed={step4Completed}
         runStep4={runStep4}
-        previewStep4Config={previewStep4Config}
         availableStep2JobIds={availableStep2JobIds}
         selectedStep2JobId={selectedStep2JobId}
         setSelectedStep2JobId={setSelectedStep2JobId}
