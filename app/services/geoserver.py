@@ -113,9 +113,12 @@ class GeoServerClient:
                     </connectionParameters>
                 </dataStore>'''
             elif store_type == "coverage" and path:
-                # Coverage store (for GeoTIFF) - path should be directory containing TIF files
+                # Coverage store (for GeoTIFF) - path should be the target tif file.
                 xml = f'''<coverageStore>
                     <name>{store_name}</name>
+                    <workspace>
+                        <name>{workspace_name}</name>
+                    </workspace>
                     <type>GeoTIFF</type>
                     <enabled>true</enabled>
                     <url>file://{path}</url>
@@ -130,6 +133,8 @@ class GeoServerClient:
             )
             self._request("POST", endpoint, data=xml)
             if store_type == "coverage":
+                # Verify the coverage store is resolvable before returning success.
+                self._request("GET", f"workspaces/{workspace_name}/coveragestores/{store_name}.json")
                 logger.info(f"Created coverage store '{store_name}'")
             else:
                 logger.info(f"Created data store '{store_name}'")

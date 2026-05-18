@@ -300,7 +300,8 @@ def publish_tif_as_raster(tif_path: Path, layer_name: str,
     """Publish TIF file directly as raster layer in GeoServer"""
     try:
         # Ensure workspace exists
-        geoserver_client.create_workspace()
+        if not geoserver_client.create_workspace():
+            raise RuntimeError("Unable to ensure GeoServer workspace before raster publish")
         
         # Use configured global store name for GeoServer publish initialization.
         store_name = (
@@ -309,8 +310,11 @@ def publish_tif_as_raster(tif_path: Path, layer_name: str,
             or settings.GEOSERVER_STORE_NAME
             or "inference_store"
         )
-        store_path = str(tif_path.parent)
-        geoserver_client.create_datastore(store_name, store_type="coverage", path=store_path)
+        store_path = str(tif_path)
+        if not geoserver_client.create_datastore(store_name, store_type="coverage", path=store_path):
+            raise RuntimeError(
+                f"Unable to create/resolve coverage store '{store_name}' for raster '{tif_path}'"
+            )
 
         style_name = None
         style_candidate, sld_content = _resolve_raster_style(
