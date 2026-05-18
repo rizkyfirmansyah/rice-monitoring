@@ -635,6 +635,10 @@ def publish_tif_as_vector(
                 or os.environ.get("GEOSERVER_STORE_NAME")
                 or settings.GEOSERVER_STORE_NAME
             )
+            if is_phenology_profile:
+                # Phenology shapefiles are per-run/per-layer outputs; using a shared file datastore
+                # can leave stale native mappings in GeoServer. Force a dedicated store.
+                resolved_store_name = None
             store_name = resolved_store_name or f"{_sanitize_table_name(layer_name)}_store"
             store_path = str(output_shp)
             if geoserver_data_root:
@@ -647,6 +651,7 @@ def publish_tif_as_vector(
                 store_name,
                 store_type="file",
                 path=store_path,
+                replace_existing=is_phenology_profile,
             )
             if not store_ok:
                 # Retry once with a deterministic per-layer store name to avoid stale/broken stores.
@@ -662,6 +667,7 @@ def publish_tif_as_vector(
                         store_name,
                         store_type="file",
                         path=store_path,
+                        replace_existing=True,
                     )
             if not store_ok:
                 logger.error(
@@ -703,6 +709,7 @@ def publish_tif_as_vector(
                         retry_store_name,
                         store_type="file",
                         path=store_path,
+                        replace_existing=True,
                     )
                     if retry_store_ok:
                         success = geoserver_client.publish_vector_layer(

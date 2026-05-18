@@ -175,26 +175,62 @@ class GeoServerClient:
             logger.error(f"Failed to create workspace: {e}")
             return False
     
-    def create_datastore(self, store_name: str, store_type: str = "file", 
-                        path: Optional[str] = None) -> bool:
+    def delete_datastore(self, store_name: str, store_type: str = "file") -> bool:
+        """Delete a vector/coverage datastore and attached resources."""
+        workspace_name = self.workspace
+        endpoint = (
+            f"workspaces/{workspace_name}/coveragestores/{store_name}"
+            if store_type == "coverage"
+            else f"workspaces/{workspace_name}/datastores/{store_name}"
+        )
+        try:
+            self._request("DELETE", endpoint, params={"recurse": "true"})
+            logger.info("Deleted %s store '%s'", store_type, store_name)
+            return True
+        except requests.exceptions.HTTPError as exc:
+            if self._status_code_from_error(exc) == 404:
+                return True
+            logger.warning("Failed to delete %s store '%s': %s", store_type, store_name, exc)
+            return False
+        except Exception as exc:
+            logger.warning("Failed to delete %s store '%s': %s", store_type, store_name, exc)
+            return False
+
+    def create_datastore(
+        self,
+        store_name: str,
+        store_type: str = "file",
+        path: Optional[str] = None,
+        replace_existing: bool = False,
+    ) -> bool:
         """Create a data store"""
         workspace_name = self.workspace
-        
+        exists = False
+
         # Coverage stores and vector datastores use different REST endpoints.
         if store_type == "coverage":
             try:
                 self._request("GET", f"workspaces/{workspace_name}/coveragestores/{store_name}.json")
-                logger.info(f"Coverage store '{store_name}' already exists")
-                return True
+                exists = True
             except requests.exceptions.HTTPError:
                 pass
         else:
             try:
                 self._request("GET", f"workspaces/{workspace_name}/datastores/{store_name}.json")
-                logger.info(f"Data store '{store_name}' already exists")
-                return True
+                exists = True
             except requests.exceptions.HTTPError:
                 pass
+
+        if exists:
+            if not replace_existing:
+                if store_type == "coverage":
+                    logger.info(f"Coverage store '{store_name}' already exists")
+                else:
+                    logger.info(f"Data store '{store_name}' already exists")
+                return True
+            if not self.delete_datastore(store_name, store_type=store_type):
+                logger.error("Unable to replace existing %s store '%s'", store_type, store_name)
+                return False
         
         try:
             if store_type == "file" and path:
@@ -251,6 +287,23 @@ class GeoServerClient:
                 logger.error(f"Failed to create coverage store: {e}")
             else:
                 logger.error(f"Failed to create data store: {e}")
+            return False
+
+    def delete_layer(self, layer_name: str) -> bool:
+        """Delete a layer recursively (best-effort)."""
+        workspace_name = self.workspace
+        layer_ref = f"{workspace_name}:{layer_name}"
+        try:
+            self._request("DELETE", f"layers/{layer_ref}", params={"recurse": "true"})
+            logger.info("Deleted layer '%s'", layer_ref)
+            return True
+        except requests.exceptions.HTTPError as exc:
+            if self._status_code_from_error(exc) == 404:
+                return True
+            logger.warning("Failed to delete layer '%s': %s", layer_ref, exc)
+            return False
+        except Exception as exc:
+            logger.warning("Failed to delete layer '%s': %s", layer_ref, exc)
             return False
 
     def create_postgis_datastore(
@@ -323,8 +376,16 @@ class GeoServerClient:
                 if style_name:
                     self.set_layer_style(layer_name, style_name)
                 return True
-            except requests.exceptions.HTTPError:
-                pass
+            except requests.exceptions.HTTPError as exc:
+                # A broken catalog entry can raise 5xx on layer lookup. Clear it and retry publish.
+                status = self._status_code_from_error(exc)
+                if status and status != 404:
+                    logger.warning(
+                        "Layer lookup for '%s' returned status=%s; attempting cleanup",
+                        layer_name,
+                        status,
+                    )
+                    self.delete_layer(layer_name)
 
             # Prefer explicit nativeName if provided, else try the layer name first.
             native_candidates: list[str] = []
