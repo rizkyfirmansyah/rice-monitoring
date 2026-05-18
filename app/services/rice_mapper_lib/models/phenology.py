@@ -329,6 +329,19 @@ def _resolve_latest_yyyymm(*dfs: pd.DataFrame) -> str:
     return latest_ts.strftime("%Y%m")
 
 
+def _max_date_in_df(df: Optional[pd.DataFrame]) -> Optional[pd.Timestamp]:
+    """Return max valid timestamp from a long-form time-series DataFrame."""
+    if df is None or df.empty or "date" not in df.columns:
+        return None
+    dt = pd.to_datetime(df["date"], errors="coerce")
+    if dt.empty:
+        return None
+    one_max = dt.max()
+    if pd.isna(one_max):
+        return None
+    return one_max
+
+
 def run_phenology_classification(
     *,
     step3_rice_extent_tif: str | Path,
@@ -365,10 +378,14 @@ def run_phenology_classification(
 
     log.info("Reading S2/S1 inputs")
     log.info("Building summary features with staged processing (memory-optimized)")
+    latest_candidates: list[pd.Timestamp] = []
 
     # NDVI stage
     t_stage = time.perf_counter()
     ndvi_long = _read_s2_parquet_to_long(s2_ndvi_parquet, "ndvi")
+    ndvi_max_date = _max_date_in_df(ndvi_long)
+    if ndvi_max_date is not None:
+        latest_candidates.append(ndvi_max_date)
     log.info(
         "Loaded NDVI input: rows=%s cols=%s elapsed=%.2fs path=%s",
         len(ndvi_long),
@@ -387,6 +404,9 @@ def run_phenology_classification(
     # LSWI stage
     t_stage = time.perf_counter()
     lswi_long = _read_s2_parquet_to_long(s2_lswi_parquet, "lswi")
+    lswi_max_date = _max_date_in_df(lswi_long)
+    if lswi_max_date is not None:
+        latest_candidates.append(lswi_max_date)
     log.info(
         "Loaded LSWI input: rows=%s cols=%s elapsed=%.2fs path=%s",
         len(lswi_long),
@@ -409,6 +429,9 @@ def run_phenology_classification(
     log.info("Loading S1 shards: dir=%s shard_count=%s", s1_ts_shards_dir, shard_count)
     t_stage = time.perf_counter()
     s1_long = _read_s1_shards_long(s1_ts_shards_dir)
+    s1_max_date = _max_date_in_df(s1_long)
+    if s1_max_date is not None:
+        latest_candidates.append(s1_max_date)
     log.info(
         "Loaded S1 input: rows=%s cols=%s elapsed=%.2fs",
         len(s1_long),
@@ -416,7 +439,11 @@ def run_phenology_classification(
         time.perf_counter() - t_stage,
     )
 
-    latest_yyyymm = _resolve_latest_yyyymm(ndvi_long, lswi_long, s1_long)
+    latest_yyyymm = (
+        max(latest_candidates).strftime("%Y%m")
+        if latest_candidates
+        else datetime.utcnow().strftime("%Y%m")
+    )
     out_phenology_tif = out_dir / f"{aoi_slug}_phenology_s1s2_{comp_days}d_{latest_yyyymm}.tif"
     out_phenology_features = out_dir / f"{aoi_slug}_phenology_s1s2_{comp_days}d_{latest_yyyymm}_features.parquet"
     log.info("Resolved output suffix latest_yyyymm=%s", latest_yyyymm)
