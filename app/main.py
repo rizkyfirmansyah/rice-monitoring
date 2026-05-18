@@ -727,6 +727,27 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
         }
     )
 
+    # If Step 4 phenology is enabled, also publish phenology outputs to GeoServer.
+    if bool(req.phenology_processing_enabled):
+        steps.append(
+            {
+                "name": "geoserver_publish_phenology",
+                "type": "geoserver_publish",
+                "config": {
+                    "input_dir": "results/phenology",
+                    "output_format": "vector",
+                    "output_dir": "results/phenology/vectors",
+                    "class_value": 1,
+                    "pattern": "*_phenology_*.tif",
+                    "postgis_upsert": True,
+                    "geoserver_postgis_publish": True,
+                    "geoserver_store_name": "rice_phenology",
+                    "geoserver_schema": "public",
+                    "geoserver_style_profile": "phenology_stages",
+                },
+            }
+        )
+
     return steps
 
 

@@ -1232,7 +1232,7 @@ const ConfigManagerApp = () => {
       setPipelineId(resp.data?.id ?? null);
       setPipelineLogs({});
       const flowText = body.phenology_processing_enabled
-        ? '1 → 2 → 3 → 4 (rice phenology) → publish'
+        ? '1 → 2 → 3 → 4 (rice phenology) → publish (extent + phenology)'
         : '1 → 2 → 3 → publish';
       setMessage({ type: 'success', text: `Started master pipeline (ID: ${resp.data?.id}). Steps run sequentially: ${flowText}.` });
     } catch (e) {

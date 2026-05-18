@@ -817,7 +817,7 @@ export default function PipelineSequential({
             <div>
               <strong>Run Automatically (all steps)</strong> executes sequentially (
               {phenologyProcessingEnabled
-                ? 'Step 1 → Step 2 → Step 3 → Step 4 (Rice Phenology) → Publish'
+                ? 'Step 1 → Step 2 → Step 3 → Step 4 (Rice Phenology) → Publish (extent + phenology)'
                 : 'Step 1 → Step 2 → Step 3 → Publish'}
               ) and arms cron runs.
             </div>
