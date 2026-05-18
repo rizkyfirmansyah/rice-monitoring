@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
+import time
 from typing import Any, Dict, Optional
 import warnings
 
@@ -147,19 +148,29 @@ def _read_s1_shards_long(ts_shards_dir: Path) -> pd.DataFrame:
     if not files:
         return pd.DataFrame(columns=["pixel_id", "date", "vv", "vh", "vv_minus_vh"])
 
-    df = pd.concat([pd.read_parquet(p) for p in files], ignore_index=True)
+    parts = []
+    for p in files:
+        df_one: Optional[pd.DataFrame] = None
+        try:
+            df_one = pd.read_parquet(p, columns=["pixel_id", "date", "VV_sg", "VH_sg"])
+            df_one = df_one.rename(columns={"VV_sg": "vv", "VH_sg": "vh"})
+        except Exception:
+            try:
+                df_one = pd.read_parquet(p, columns=["pixel_id", "date", "VV_12d", "VH_12d"])
+                df_one = df_one.rename(columns={"VV_12d": "vv", "VH_12d": "vh"})
+            except Exception as e:
+                raise KeyError(
+                    f"S1 shard missing VV/VH columns (need VV_sg/VH_sg or VV_12d/VH_12d): {p}"
+                ) from e
+        parts.append(df_one)
+
+    df = pd.concat(parts, ignore_index=True)
     if df.empty or "date" not in df.columns:
         return pd.DataFrame(columns=["pixel_id", "date", "vv", "vh", "vv_minus_vh"])
 
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
     df = df.dropna(subset=["pixel_id", "date"]).copy()
-
-    vv_col = "VV_sg" if "VV_sg" in df.columns else ("VV_12d" if "VV_12d" in df.columns else None)
-    vh_col = "VH_sg" if "VH_sg" in df.columns else ("VH_12d" if "VH_12d" in df.columns else None)
-    if vv_col is None or vh_col is None:
-        raise KeyError("S1 shards missing VV/VH columns (need VV_sg/VH_sg or VV_12d/VH_12d)")
-
-    out = df[["pixel_id", "date", vv_col, vh_col]].rename(columns={vv_col: "vv", vh_col: "vh"}).copy()
+    out = df[["pixel_id", "date", "vv", "vh"]].copy()
     out["vv_minus_vh"] = out["vv"] - out["vh"]
     return out.sort_values(["pixel_id", "date"])
 
@@ -337,13 +348,46 @@ def run_phenology_classification(
     out_combined_rule_features = out_dir / f"{aoi_slug}_phenology_rule_s1s2_{comp_days}d_features.parquet"
 
     log.info("Reading S2/S1 inputs")
+    t_read = time.perf_counter()
     ndvi_long = _read_s2_parquet_to_long(s2_ndvi_parquet, "ndvi")
+    log.info(
+        "Loaded NDVI input: rows=%s cols=%s elapsed=%.2fs path=%s",
+        len(ndvi_long),
+        len(ndvi_long.columns),
+        time.perf_counter() - t_read,
+        s2_ndvi_parquet,
+    )
+    t_read = time.perf_counter()
     lswi_long = _read_s2_parquet_to_long(s2_lswi_parquet, "lswi")
+    log.info(
+        "Loaded LSWI input: rows=%s cols=%s elapsed=%.2fs path=%s",
+        len(lswi_long),
+        len(lswi_long.columns),
+        time.perf_counter() - t_read,
+        s2_lswi_parquet,
+    )
+    shard_count = len(list(s1_ts_shards_dir.glob("ts_slice_*.parquet")))
+    log.info("Loading S1 shards: dir=%s shard_count=%s", s1_ts_shards_dir, shard_count)
+    t_read = time.perf_counter()
     s1_long = _read_s1_shards_long(s1_ts_shards_dir)
+    log.info(
+        "Loaded S1 input: rows=%s cols=%s elapsed=%.2fs",
+        len(s1_long),
+        len(s1_long.columns),
+        time.perf_counter() - t_read,
+    )
 
+    t_comp = time.perf_counter()
     ndvi_comp = _make_composites(ndvi_long, ["ndvi"], comp_days, comp_agg)
     lswi_comp = _make_composites(lswi_long, ["lswi"], comp_days, comp_agg)
     s1_comp = _make_composites(s1_long, ["vv", "vh", "vv_minus_vh"], comp_days, comp_agg)
+    log.info(
+        "Built composites: ndvi=%s lswi=%s s1=%s elapsed=%.2fs",
+        len(ndvi_comp),
+        len(lswi_comp),
+        len(s1_comp),
+        time.perf_counter() - t_comp,
+    )
 
     log.info("Building summary features")
     feat = _summarize(ndvi_comp, "ndvi")
