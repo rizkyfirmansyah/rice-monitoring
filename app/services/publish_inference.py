@@ -482,6 +482,74 @@ def _resolve_raster_style(
     return (None, None)
 
 
+def _is_phenology_profile(*, tif_path: Path, style_profile: Optional[str]) -> bool:
+    profile = str(style_profile or "").strip().lower()
+    return profile in {"phenology", "phenology_stages"} or "_phenology_" in str(tif_path.name).lower()
+
+
+def _publish_postgis_table(
+    *,
+    geoserver_client: Optional[GeoServerClient],
+    layer_name: str,
+    geoserver_store_name: Optional[str],
+    geoserver_schema: str,
+    geoserver_table_name: Optional[str],
+    is_phenology_profile: bool,
+) -> bool:
+    """Publish a PostGIS table to GeoServer as a vector layer."""
+    if geoserver_client is None:
+        logger.error("GeoServer client is unavailable for PostGIS publish")
+        return False
+
+    table_name = (
+        geoserver_table_name
+        or (
+            f"{layer_name}_rice_phenology"
+            if is_phenology_profile
+            else f"{layer_name}_rice_classification"
+        )
+    )
+    native_table_name = _sanitize_table_name(table_name)
+    store_name = (
+        geoserver_store_name
+        or os.environ.get("GEOSERVER_STORE_NAME")
+        or settings.GEOSERVER_STORE_NAME
+        or "inference_store"
+    )
+    db_url = os.environ.get("DATABASE_URL") or settings.DATABASE_URL
+    if not db_url:
+        logger.error("GeoServer PostGIS publish skipped (DATABASE_URL is missing)")
+        return False
+
+    if not geoserver_client.create_postgis_datastore(store_name, db_url, schema=geoserver_schema):
+        logger.error("GeoServer PostGIS datastore creation failed for store '%s'", store_name)
+        return False
+
+    if is_phenology_profile:
+        style_name = f"{native_table_name}_phenology_stages"
+        sld_content = create_phenology_vector_style_sld()
+    else:
+        style_name = f"{native_table_name}_default_green"
+        sld_content = create_rice_style_sld()
+    style_name = _ensure_layer_style(geoserver_client, style_name, sld_content)
+
+    ok = bool(
+        geoserver_client.publish_vector_layer(
+            layer_name=native_table_name,
+            store_name=store_name,
+            style_name=style_name,
+            native_name=native_table_name,
+        )
+    )
+    if not ok:
+        logger.error(
+            "GeoServer PostGIS publish failed for table '%s' in store '%s'",
+            native_table_name,
+            store_name,
+        )
+    return ok
+
+
 def _ensure_layer_style(
     geoserver_client: GeoServerClient,
     style_name: str,
@@ -574,12 +642,16 @@ def publish_tif_as_vector(
     months: Optional[str] = None,
     geoserver_store_name: Optional[str] = None,
     style_profile: Optional[str] = None,
+    geoserver_schema: str = "public",
+    geoserver_table_name: Optional[str] = None,
 ) -> PublishResult:
     """Convert TIF to vector and publish as vector layer in GeoServer"""
     try:
+        is_phenology_profile = _is_phenology_profile(tif_path=tif_path, style_profile=style_profile)
+
         # Convert TIF to vector polygons
-        output_shp = None if postgis_only else (output_dir / f"{layer_name}.shp")
-        is_phenology_profile = str(style_profile or "").strip().lower() in {"phenology", "phenology_stages"}
+        # Phenology path now publishes from PostGIS; keep vectors in-memory unless explicitly needed.
+        output_shp = None if (postgis_only or (is_phenology_profile and postgis_upsert)) else (output_dir / f"{layer_name}.shp")
 
         gdf = (
             polygonize_phenology_tif(tif_path, output_shp)
@@ -623,6 +695,18 @@ def publish_tif_as_vector(
         
         if postgis_only:
             return "published"
+
+        if is_phenology_profile and postgis_upsert:
+            # For phenology, prefer publishing the PostGIS table instead of transient shapefile stores.
+            geoserver_publish_ok = _publish_postgis_table(
+                geoserver_client=geoserver_client,
+                layer_name=layer_name,
+                geoserver_store_name=geoserver_store_name,
+                geoserver_schema=geoserver_schema,
+                geoserver_table_name=geoserver_table_name,
+                is_phenology_profile=True,
+            )
+            return "published" if geoserver_publish_ok else "failed"
 
         try:
             # Ensure workspace exists
@@ -831,48 +915,26 @@ def process_inference_results(
                     months,
                     geoserver_store_name,
                     geoserver_style_profile,
+                    geoserver_schema,
+                    geoserver_table_name,
                 )
-                if output_format == "postgis" and geoserver_postgis_publish:
-                    table_name = geoserver_table_name or f"{layer_name}_rice_classification"
-                    native_table_name = _sanitize_table_name(table_name)
-                    store_name = (
-                        geoserver_store_name
-                        or os.environ.get("GEOSERVER_STORE_NAME")
-                        or settings.GEOSERVER_STORE_NAME
-                        or "inference_store"
+                is_phenology_profile = _is_phenology_profile(
+                    tif_path=tif_path,
+                    style_profile=geoserver_style_profile,
+                )
+                should_publish_postgis = bool(geoserver_postgis_publish)
+                if should_publish_postgis:
+                    geoserver_publish_ok = _publish_postgis_table(
+                        geoserver_client=geoserver_client,
+                        layer_name=layer_name,
+                        geoserver_store_name=geoserver_store_name,
+                        geoserver_schema=geoserver_schema,
+                        geoserver_table_name=geoserver_table_name,
+                        is_phenology_profile=is_phenology_profile,
                     )
-                    db_url = os.environ.get("DATABASE_URL") or settings.DATABASE_URL
-                    geoserver_publish_ok = False
-                    if db_url and geoserver_client:
-                        if geoserver_client.create_postgis_datastore(store_name, db_url, schema=geoserver_schema):
-                            style_name = f"{native_table_name}_default_green"
-                            sld_content = create_rice_style_sld()
-                            style_name = _ensure_layer_style(geoserver_client, style_name, sld_content)
-                            geoserver_publish_ok = bool(
-                                geoserver_client.publish_vector_layer(
-                                    layer_name=native_table_name,
-                                    store_name=store_name,
-                                    style_name=style_name,
-                                    native_name=native_table_name,
-                                )
-                            )
-                            if not geoserver_publish_ok:
-                                logger.error(
-                                    "GeoServer PostGIS publish failed for table '%s' in store '%s'",
-                                    native_table_name,
-                                    store_name,
-                                )
-                        else:
-                            logger.error("GeoServer PostGIS datastore creation failed for store '%s'", store_name)
-                    else:
-                        logger.error(
-                            "GeoServer PostGIS publish skipped (missing DATABASE_URL or GeoServer client): "
-                            "table=%s store=%s",
-                            native_table_name,
-                            store_name,
-                        )
-
-                    if not geoserver_publish_ok:
+                    if geoserver_publish_ok:
+                        outcome = "published"
+                    elif output_format == "postgis":
                         outcome = "failed"
             else:  # raster
                 success = publish_tif_as_raster(

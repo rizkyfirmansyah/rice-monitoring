@@ -1211,7 +1211,7 @@ const ConfigManagerApp = () => {
                 : pipelineRequest.collection || null,
               years: pipelineRequest.years || null,
               months: Array.isArray(pipelineRequest.months) ? pipelineRequest.months.join(',') : null,
-              geoserver_postgis_publish: !sourceIsPhenology,
+              geoserver_postgis_publish: true,
               geoserver_store_name: sourceIsPhenology
                 ? 'rice_phenology'
                 : `${selectedAoiSlug}_rice_classification`,
