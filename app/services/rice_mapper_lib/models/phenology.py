@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from datetime import datetime
 import logging
 import os
 from pathlib import Path
@@ -310,6 +311,24 @@ def _predict_combined_rules(df: pd.DataFrame, thresholds: PhenologyThresholds) -
     return pd.Series(stage, index=df.index, name="phenology_stage")
 
 
+def _resolve_latest_yyyymm(*dfs: pd.DataFrame) -> str:
+    latest_ts = None
+    for df in dfs:
+        if df is None or df.empty or "date" not in df.columns:
+            continue
+        dt = pd.to_datetime(df["date"], errors="coerce")
+        if dt.empty:
+            continue
+        one_max = dt.max()
+        if pd.isna(one_max):
+            continue
+        if latest_ts is None or one_max > latest_ts:
+            latest_ts = one_max
+    if latest_ts is None:
+        return datetime.utcnow().strftime("%Y%m")
+    return latest_ts.strftime("%Y%m")
+
+
 def run_phenology_classification(
     *,
     step3_rice_extent_tif: str | Path,
@@ -343,10 +362,6 @@ def run_phenology_classification(
         comp_days,
         comp_agg,
     )
-
-    out_combined_rule_tif = out_dir / f"{aoi_slug}_phenology_rule_s1s2_{comp_days}d.tif"
-    out_combined_rule_hybrid_tif = out_dir / f"{aoi_slug}_phenology_rule_s1s2_{comp_days}d_masked_by_step3.tif"
-    out_combined_rule_features = out_dir / f"{aoi_slug}_phenology_rule_s1s2_{comp_days}d_features.parquet"
 
     log.info("Reading S2/S1 inputs")
     log.info("Building summary features with staged processing (memory-optimized)")
@@ -400,6 +415,12 @@ def run_phenology_classification(
         len(s1_long.columns),
         time.perf_counter() - t_stage,
     )
+
+    latest_yyyymm = _resolve_latest_yyyymm(ndvi_long, lswi_long, s1_long)
+    out_phenology_tif = out_dir / f"{aoi_slug}_phenology_s1s2_{comp_days}d_{latest_yyyymm}.tif"
+    out_phenology_features = out_dir / f"{aoi_slug}_phenology_s1s2_{comp_days}d_{latest_yyyymm}_features.parquet"
+    log.info("Resolved output suffix latest_yyyymm=%s", latest_yyyymm)
+
     t_stage = time.perf_counter()
     s1_comp = _make_composites(s1_long, ["vv", "vh", "vv_minus_vh"], comp_days, comp_agg)
     log.info("Built S1 composites: rows=%s elapsed=%.2fs", len(s1_comp), time.perf_counter() - t_stage)
@@ -412,8 +433,8 @@ def run_phenology_classification(
     gc.collect()
 
     feat["phenology_stage"] = _predict_combined_rules(feat, thr)
-    feat.to_parquet(out_combined_rule_features, index=False)
-    log.info("Saved features parquet: %s", out_combined_rule_features)
+    feat.to_parquet(out_phenology_features, index=False)
+    log.info("Saved features parquet: %s", out_phenology_features)
 
     with rasterio.open(step3_rice_extent_tif) as src:
         step3_arr = src.read(1)
@@ -432,25 +453,22 @@ def run_phenology_classification(
         pheno_combined[rows[ok], cols[ok]] = stage_vals[ok]
 
     step3_rice = np.isfinite(step3_arr) & (step3_arr == 1)
-    pheno_combined_hybrid = np.where(step3_rice, pheno_combined, 0).astype(np.uint8)
+    pheno_masked = np.where(step3_rice, pheno_combined, 0).astype(np.uint8)
 
     out_profile.update({"count": 1, "dtype": rasterio.uint8, "compress": "lzw", "nodata": 0})
-    with rasterio.open(out_combined_rule_tif, "w", **out_profile) as dst:
-        dst.write(pheno_combined, 1)
-    with rasterio.open(out_combined_rule_hybrid_tif, "w", **out_profile) as dst:
-        dst.write(pheno_combined_hybrid, 1)
+    with rasterio.open(out_phenology_tif, "w", **out_profile) as dst:
+        dst.write(pheno_masked, 1)
 
     log.info(
-        "Phenology completed aoi=%s features=%s combined=%s hybrid=%s",
+        "Phenology completed aoi=%s features=%s tif=%s",
         aoi_slug,
-        out_combined_rule_features,
-        out_combined_rule_tif,
-        out_combined_rule_hybrid_tif,
+        out_phenology_features,
+        out_phenology_tif,
     )
 
     class_counts = {
         int(k): int(v)
-        for k, v in zip(*np.unique(pheno_combined_hybrid, return_counts=True))
+        for k, v in zip(*np.unique(pheno_masked, return_counts=True))
     }
     return {
         "aoi_slug": str(aoi_slug),
@@ -460,9 +478,12 @@ def run_phenology_classification(
         "s2_lswi_parquet": str(s2_lswi_parquet),
         "composite_days": int(comp_days),
         "composite_agg": str(comp_agg),
-        "out_combined_rule_tif": str(out_combined_rule_tif),
-        "out_combined_rule_hybrid_tif": str(out_combined_rule_hybrid_tif),
-        "out_combined_rule_features": str(out_combined_rule_features),
+        "out_phenology_tif": str(out_phenology_tif),
+        "out_phenology_features": str(out_phenology_features),
+        # Backward-compatible keys kept for callers still reading old names.
+        "out_combined_rule_tif": str(out_phenology_tif),
+        "out_combined_rule_hybrid_tif": str(out_phenology_tif),
+        "out_combined_rule_features": str(out_phenology_features),
         "class_counts_hybrid": class_counts,
     }
 
@@ -495,6 +516,5 @@ if __name__ == "__main__":
         thresholds=PhenologyThresholds(),
         logger=logger,
     )
-    logger.info("Saved features: %s", result["out_combined_rule_features"])
-    logger.info("Saved combined raster: %s", result["out_combined_rule_tif"])
-    logger.info("Saved hybrid raster: %s", result["out_combined_rule_hybrid_tif"])
+    logger.info("Saved features: %s", result["out_phenology_features"])
+    logger.info("Saved raster: %s", result["out_phenology_tif"])
