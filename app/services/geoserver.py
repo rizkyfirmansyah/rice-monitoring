@@ -109,6 +109,25 @@ class GeoServerClient:
             return self._extract_featuretype_names(resp.json() or {})
         except Exception:
             return []
+
+    def style_exists(self, style_name: str, workspace_name: Optional[str] = None) -> bool:
+        """Check style existence in workspace scope first, then global scope."""
+        workspace_name = workspace_name or self.workspace
+        try:
+            self._request("GET", f"workspaces/{workspace_name}/styles/{style_name}.json")
+            return True
+        except requests.exceptions.HTTPError:
+            pass
+        except Exception:
+            pass
+
+        try:
+            self._request("GET", f"styles/{style_name}.json")
+            return True
+        except requests.exceptions.HTTPError:
+            return False
+        except Exception:
+            return False
         
     def _request(self, method: str, endpoint: str, **kwargs) -> requests.Response:
         """Make a request to GeoServer REST API"""
@@ -412,16 +431,24 @@ class GeoServerClient:
         workspace_name = self.workspace
         
         try:
-            xml = f'<layer><defaultStyle><name>{style_name}</name></defaultStyle></layer>'
-            for attempt in range(1, 4):
-                try:
-                    self._request("PUT", f"layers/{workspace_name}:{layer_name}", data=xml)
-                    logger.info(f"Set style '{style_name}' for layer '{layer_name}'")
-                    return True
-                except Exception:
-                    if attempt >= 3:
-                        raise
-                    time.sleep(0.5 * attempt)
+            style_payloads = [
+                # Workspace-local style by name.
+                f"<layer><defaultStyle><name>{style_name}</name><workspace>{workspace_name}</workspace></defaultStyle></layer>",
+                # Workspace-qualified style name (fallback).
+                f"<layer><defaultStyle><name>{workspace_name}:{style_name}</name></defaultStyle></layer>",
+                # Global/simple style reference fallback.
+                f"<layer><defaultStyle><name>{style_name}</name></defaultStyle></layer>",
+            ]
+            for xml in style_payloads:
+                for attempt in range(1, 4):
+                    try:
+                        self._request("PUT", f"layers/{workspace_name}:{layer_name}", data=xml)
+                        logger.info(f"Set style '{style_name}' for layer '{layer_name}'")
+                        return True
+                    except Exception:
+                        if attempt >= 3:
+                            break
+                        time.sleep(0.5 * attempt)
             return False
         except Exception as e:
             logger.error(f"Failed to set layer style: {e}")
@@ -433,23 +460,41 @@ class GeoServerClient:
         
         
         try:
-            # Check if style exists
-            try:
-                # GeoServer REST expects an explicit representation.
-                self._request("GET", f"styles/{style_name}.json")
+            # Check if style exists in workspace (then global) first.
+            if self.style_exists(style_name, workspace_name=workspace_name):
                 logger.info(f"Style '{style_name}' already exists")
                 return True
-            except requests.exceptions.HTTPError:
-                pass
             
             # Create style in workspace. GeoServer expects ?name=... when uploading raw SLD content.
-            self._request(
-                "POST",
-                f"workspaces/{workspace_name}/styles",
-                params={"name": style_name},
-                data=sld_content,
-                headers={"Content-Type": "application/vnd.ogc.sld+xml", "Accept": "application/json"},
-            )
+            try:
+                self._request(
+                    "POST",
+                    f"workspaces/{workspace_name}/styles",
+                    params={"name": style_name},
+                    data=sld_content,
+                    headers={"Content-Type": "application/vnd.ogc.sld+xml", "Accept": "application/json"},
+                )
+            except requests.exceptions.HTTPError as exc:
+                # GeoServer may return 403 even when style already exists in workspace scope.
+                status = self._status_code_from_error(exc)
+                body = ""
+                try:
+                    body = str(getattr(exc.response, "text", "") or "")
+                except Exception:
+                    body = ""
+                if status == 403 and "already exists" in body.lower():
+                    logger.info(f"Style '{style_name}' already exists (403)")
+                    return True
+                raise
+
+            if not self._wait_until_available(
+                "GET",
+                f"workspaces/{workspace_name}/styles/{style_name}.json",
+                attempts=6,
+                sleep_seconds=0.4,
+            ):
+                logger.error("Style '%s' not resolvable after creation", style_name)
+                return False
             logger.info(f"Created style '{style_name}'")
             return True
         except Exception as e:
