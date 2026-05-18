@@ -1449,7 +1449,7 @@ class RiceInferenceService:
             result = item.get("result")
             if not isinstance(result, dict):
                 continue
-            for key in ("out_combined_rule_tif", "out_combined_rule_hybrid_tif"):
+            for key in ("out_phenology_tif", "out_combined_rule_tif", "out_combined_rule_hybrid_tif"):
                 p = result.get(key)
                 if p and str(p) not in outputs:
                     outputs.append(str(p))

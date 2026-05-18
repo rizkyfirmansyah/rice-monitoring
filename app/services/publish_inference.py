@@ -238,6 +238,124 @@ def _upsert_postgis(
     logger.info(f"[publish_inference] upserted PostGIS row: {table} {pid_date}")
 
 
+def _upsert_postgis_phenology(
+    *,
+    gdf: "gpd.GeoDataFrame",
+    table_name: str,
+    pipeline_id: Optional[str],
+    date_str: str,
+    layer_name: str,
+    collection: Optional[str] = None,
+    years: Optional[str] = None,
+    months: Optional[str] = None,
+) -> None:
+    """Upsert phenology polygons into a dedicated table (one row per polygon)."""
+    if engine is None:
+        logger.warning("[publish_inference] database engine not configured; skipping phenology PostGIS upsert")
+        return
+
+    if gdf.empty:
+        logger.warning("[publish_inference] empty phenology GeoDataFrame; skipping PostGIS upsert")
+        return
+
+    if "class" not in gdf.columns:
+        raise ValueError("Phenology GeoDataFrame missing required 'class' column")
+
+    phen = gdf.copy()
+    phen["class"] = phen["class"].astype(int)
+    if "class_name" not in phen.columns:
+        phen["class_name"] = phen["class"].map(PHENOLOGY_CLASS_NAMES).fillna("unknown")
+    else:
+        phen["class_name"] = phen["class_name"].astype(str)
+
+    # Ensure EPSG:4326
+    if phen.crs is None:
+        phen = phen.set_crs("EPSG:4326")
+    elif str(phen.crs).lower() not in ("epsg:4326", "epsg:4326+0"):
+        phen = phen.to_crs("EPSG:4326")
+
+    phen = phen[~phen.geometry.is_empty & phen.geometry.notna()].copy()
+    if phen.empty:
+        logger.warning("[publish_inference] empty phenology geometry after cleanup; skipping PostGIS upsert")
+        return
+
+    table = _sanitize_table_name(table_name)
+    pid = str(pipeline_id or "unknown")
+    pid_date = f"{pid}_{date_str}"
+
+    create_sql = text(
+        f"""
+        CREATE TABLE IF NOT EXISTS public."{table}" (
+            pipeline_id_date text NOT NULL,
+            polygon_id integer NOT NULL,
+            layer_name text,
+            collection text,
+            years text,
+            months text,
+            date date,
+            class integer,
+            class_name text,
+            created_at timestamptz DEFAULT now(),
+            updated_at timestamptz DEFAULT now(),
+            geom geometry(MultiPolygon, 4326),
+            PRIMARY KEY (pipeline_id_date, polygon_id)
+        );
+        CREATE INDEX IF NOT EXISTS "{table}_class_idx" ON public."{table}" (class);
+        CREATE INDEX IF NOT EXISTS "{table}_date_idx" ON public."{table}" (date);
+        CREATE INDEX IF NOT EXISTS "{table}_geom_idx" ON public."{table}" USING GIST (geom);
+        """
+    )
+    delete_sql = text(f'DELETE FROM public."{table}" WHERE pipeline_id_date = :pid_date')
+    insert_sql = text(
+        f"""
+        INSERT INTO public."{table}" (
+            pipeline_id_date, polygon_id, layer_name, collection, years, months, date, class, class_name, geom
+        )
+        VALUES (
+            :pid_date, :polygon_id, :layer_name, :collection, :years, :months, :date_val, :class_val, :class_name,
+            ST_Multi(ST_GeomFromText(:wkt, 4326))
+        );
+        """
+    )
+
+    rows = []
+    for i, row in enumerate(phen.itertuples(index=False), start=1):
+        geom = getattr(row, "geometry", None)
+        if geom is None or geom.is_empty:
+            continue
+        cls = int(getattr(row, "class", 0))
+        cls_name = str(getattr(row, "class_name", PHENOLOGY_CLASS_NAMES.get(cls, "unknown")))
+        rows.append(
+            {
+                "pid_date": pid_date,
+                "polygon_id": i,
+                "layer_name": str(layer_name),
+                "collection": str(collection) if collection is not None else None,
+                "years": str(years) if years is not None else None,
+                "months": str(months) if months is not None else None,
+                "date_val": date_str,
+                "class_val": cls,
+                "class_name": cls_name,
+                "wkt": geom.wkt,
+            }
+        )
+
+    if not rows:
+        logger.warning("[publish_inference] no valid phenology polygons to upsert for %s", pid_date)
+        return
+
+    with engine.begin() as conn:
+        conn.execute(create_sql)
+        conn.execute(delete_sql, {"pid_date": pid_date})
+        conn.execute(insert_sql, rows)
+    logger.info(
+        "[publish_inference] upserted phenology polygons: table=%s pipeline_id_date=%s rows=%s",
+        table,
+        pid_date,
+        len(rows),
+    )
+
+
 def create_rice_style_sld() -> str:
     """Create default SLD style for published rice layers (forest green)."""
     return '''<?xml version="1.0" encoding="UTF-8"?>
@@ -471,7 +589,22 @@ def publish_tif_as_vector(
         if gdf is None:
             logger.warning(f"Skipping vector publish; no matching pixels in {tif_path}")
             return "skipped_no_pixels"
-        if postgis_upsert and not is_phenology_profile:
+        if is_phenology_profile:
+            dt = date_str
+            if not dt:
+                ts = datetime.utcfromtimestamp(tif_path.stat().st_mtime)
+                dt = ts.strftime("%Y-%m-%d")
+            _upsert_postgis_phenology(
+                gdf=gdf,
+                table_name=f"{layer_name}_rice_phenology",
+                pipeline_id=pipeline_id,
+                date_str=dt,
+                layer_name=layer_name,
+                collection=collection,
+                years=years,
+                months=months,
+            )
+        elif postgis_upsert:
             dt = date_str
             if not dt:
                 ts = datetime.utcfromtimestamp(tif_path.stat().st_mtime)

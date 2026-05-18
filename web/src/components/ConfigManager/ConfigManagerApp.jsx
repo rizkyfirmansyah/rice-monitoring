@@ -1203,7 +1203,7 @@ const ConfigManagerApp = () => {
               output_dir: sourceIsPhenology ? 'results/phenology/vectors' : 'results/inference/vectors',
               class_value: 1,
               pattern: selectedDatasetPath || (sourceIsPhenology ? '*.tif' : '*_class_xgb.tif'),
-              postgis_upsert: !sourceIsPhenology,
+              postgis_upsert: true,
               cleanup_raw: pipelineRequest.cleanup_raw !== false,
               cleanup_context: _bestEffortCleanupContext(),
               collection: Array.isArray(pipelineRequest.collection)
