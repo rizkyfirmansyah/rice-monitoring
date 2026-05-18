@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, FileResponse
 from sqlalchemy.orm import Session
+from sqlalchemy import text
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
 from datetime import date, datetime
@@ -12,6 +13,7 @@ from datetime import timedelta
 import logging
 import json
 import os
+import re
 import shutil
 import tempfile
 import zipfile
@@ -1509,6 +1511,129 @@ def list_inference_outputs():
 def list_phenology_outputs():
     """List phenology outputs (typically under $BALI_BASE_DIR/results/phenology)."""
     return _list_results_outputs("phenology")
+
+
+def _list_phenology_tables(db: Session) -> List[str]:
+    rows = db.execute(
+        text(
+            """
+            SELECT table_name
+            FROM information_schema.tables
+            WHERE table_schema = 'public'
+              AND table_type = 'BASE TABLE'
+              AND table_name LIKE :pattern
+            ORDER BY table_name
+            """
+        ),
+        {"pattern": "%_rice_phenology"},
+    ).fetchall()
+    return [str(r[0]) for r in rows]
+
+
+def _safe_table_ident(table_name: str) -> str:
+    name = str(table_name or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+        raise HTTPException(status_code=400, detail="Invalid table_name format")
+    return name
+
+
+@app.get("/api/results/phenology/table-preview")
+def preview_phenology_table(
+    table_name: Optional[str] = None,
+    sample_limit: int = 10,
+    db: Session = Depends(get_db),
+):
+    """
+    Quick SQL-free validation endpoint for phenology polygon tables.
+
+    Returns:
+    - available phenology table names
+    - aggregated counts by class/class_name
+    - a small sample of polygon features (GeoJSON geometry)
+    """
+    tables = _list_phenology_tables(db)
+    if not tables:
+        return {
+            "table_name": None,
+            "available_tables": [],
+            "aggregates": [],
+            "sample_polygons": [],
+        }
+
+    selected = _safe_table_ident(table_name) if table_name else tables[-1]
+    if selected not in tables:
+        raise HTTPException(status_code=404, detail=f"Phenology table not found: {selected}")
+
+    lim = max(1, min(int(sample_limit), 100))
+    quoted = f'"{selected}"'
+
+    aggregates_q = text(
+        f"""
+        SELECT
+            class,
+            COALESCE(class_name, 'unknown') AS class_name,
+            COUNT(*)::bigint AS polygon_count
+        FROM public.{quoted}
+        GROUP BY class, COALESCE(class_name, 'unknown')
+        ORDER BY class
+        """
+    )
+    sample_q = text(
+        f"""
+        SELECT
+            polygon_id,
+            pipeline_id_date,
+            layer_name,
+            date,
+            class,
+            COALESCE(class_name, 'unknown') AS class_name,
+            ST_AsGeoJSON(geom)::text AS geometry_geojson
+        FROM public.{quoted}
+        ORDER BY
+            date DESC NULLS LAST,
+            pipeline_id_date DESC,
+            polygon_id ASC
+        LIMIT :lim
+        """
+    )
+
+    agg_rows = db.execute(aggregates_q).mappings().all()
+    sample_rows = db.execute(sample_q, {"lim": lim}).mappings().all()
+
+    features: List[Dict[str, Any]] = []
+    for row in sample_rows:
+        geom_raw = row.get("geometry_geojson")
+        geom = None
+        if geom_raw:
+            try:
+                geom = json.loads(str(geom_raw))
+            except Exception:
+                geom = None
+        features.append(
+            {
+                "polygon_id": int(row["polygon_id"]) if row.get("polygon_id") is not None else None,
+                "pipeline_id_date": row.get("pipeline_id_date"),
+                "layer_name": row.get("layer_name"),
+                "date": str(row.get("date")) if row.get("date") is not None else None,
+                "class": int(row["class"]) if row.get("class") is not None else None,
+                "class_name": row.get("class_name"),
+                "geometry": geom,
+            }
+        )
+
+    return {
+        "table_name": selected,
+        "available_tables": tables,
+        "aggregates": [
+            {
+                "class": int(r["class"]) if r.get("class") is not None else None,
+                "class_name": r.get("class_name"),
+                "polygon_count": int(r["polygon_count"]),
+            }
+            for r in agg_rows
+        ],
+        "sample_polygons": features,
+    }
 
 
 @app.delete("/api/results/inference", status_code=200)
