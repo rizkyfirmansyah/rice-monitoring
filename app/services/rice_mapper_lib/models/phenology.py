@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 import time
+import gc
 from typing import Any, Dict, Optional
 import warnings
 
@@ -179,7 +180,7 @@ def _make_composites(df_long: pd.DataFrame, value_cols, composite_days: int, agg
     if df_long.empty:
         return df_long
 
-    out = df_long.copy()
+    out = df_long
     use_dates = "date" in out.columns and out["date"].notna().any()
 
     if use_dates:
@@ -348,57 +349,67 @@ def run_phenology_classification(
     out_combined_rule_features = out_dir / f"{aoi_slug}_phenology_rule_s1s2_{comp_days}d_features.parquet"
 
     log.info("Reading S2/S1 inputs")
-    t_read = time.perf_counter()
+    log.info("Building summary features with staged processing (memory-optimized)")
+
+    # NDVI stage
+    t_stage = time.perf_counter()
     ndvi_long = _read_s2_parquet_to_long(s2_ndvi_parquet, "ndvi")
     log.info(
         "Loaded NDVI input: rows=%s cols=%s elapsed=%.2fs path=%s",
         len(ndvi_long),
         len(ndvi_long.columns),
-        time.perf_counter() - t_read,
+        time.perf_counter() - t_stage,
         s2_ndvi_parquet,
     )
-    t_read = time.perf_counter()
+    t_stage = time.perf_counter()
+    ndvi_comp = _make_composites(ndvi_long, ["ndvi"], comp_days, comp_agg)
+    log.info("Built NDVI composites: rows=%s elapsed=%.2fs", len(ndvi_comp), time.perf_counter() - t_stage)
+    feat = _summarize(ndvi_comp, "ndvi")
+    log.info("Summarized NDVI features: rows=%s", len(feat))
+    del ndvi_long, ndvi_comp
+    gc.collect()
+
+    # LSWI stage
+    t_stage = time.perf_counter()
     lswi_long = _read_s2_parquet_to_long(s2_lswi_parquet, "lswi")
     log.info(
         "Loaded LSWI input: rows=%s cols=%s elapsed=%.2fs path=%s",
         len(lswi_long),
         len(lswi_long.columns),
-        time.perf_counter() - t_read,
+        time.perf_counter() - t_stage,
         s2_lswi_parquet,
     )
+    t_stage = time.perf_counter()
+    lswi_comp = _make_composites(lswi_long, ["lswi"], comp_days, comp_agg)
+    log.info("Built LSWI composites: rows=%s elapsed=%.2fs", len(lswi_comp), time.perf_counter() - t_stage)
+    lswi_feat = _summarize(lswi_comp, "lswi")
+    if not lswi_feat.empty:
+        feat = feat.merge(lswi_feat, on="pixel_id", how="outer")
+    log.info("Merged LSWI features: rows=%s", len(feat))
+    del lswi_long, lswi_comp, lswi_feat
+    gc.collect()
+
+    # S1 stage
     shard_count = len(list(s1_ts_shards_dir.glob("ts_slice_*.parquet")))
     log.info("Loading S1 shards: dir=%s shard_count=%s", s1_ts_shards_dir, shard_count)
-    t_read = time.perf_counter()
+    t_stage = time.perf_counter()
     s1_long = _read_s1_shards_long(s1_ts_shards_dir)
     log.info(
         "Loaded S1 input: rows=%s cols=%s elapsed=%.2fs",
         len(s1_long),
         len(s1_long.columns),
-        time.perf_counter() - t_read,
+        time.perf_counter() - t_stage,
     )
-
-    t_comp = time.perf_counter()
-    ndvi_comp = _make_composites(ndvi_long, ["ndvi"], comp_days, comp_agg)
-    lswi_comp = _make_composites(lswi_long, ["lswi"], comp_days, comp_agg)
+    t_stage = time.perf_counter()
     s1_comp = _make_composites(s1_long, ["vv", "vh", "vv_minus_vh"], comp_days, comp_agg)
-    log.info(
-        "Built composites: ndvi=%s lswi=%s s1=%s elapsed=%.2fs",
-        len(ndvi_comp),
-        len(lswi_comp),
-        len(s1_comp),
-        time.perf_counter() - t_comp,
-    )
-
-    log.info("Building summary features")
-    feat = _summarize(ndvi_comp, "ndvi")
-    for one in [
-        _summarize(lswi_comp, "lswi"),
-        _summarize(s1_comp, "vv"),
-        _summarize(s1_comp, "vh"),
-        _summarize(s1_comp, "vv_minus_vh"),
-    ]:
+    log.info("Built S1 composites: rows=%s elapsed=%.2fs", len(s1_comp), time.perf_counter() - t_stage)
+    for band in ["vv", "vh", "vv_minus_vh"]:
+        one = _summarize(s1_comp, band)
         if not one.empty:
             feat = feat.merge(one, on="pixel_id", how="outer")
+    log.info("Merged S1 features: rows=%s", len(feat))
+    del s1_long, s1_comp
+    gc.collect()
 
     feat["phenology_stage"] = _predict_combined_rules(feat, thr)
     feat.to_parquet(out_combined_rule_features, index=False)
