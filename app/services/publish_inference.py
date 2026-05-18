@@ -628,13 +628,14 @@ def publish_tif_as_vector(
             # Ensure workspace exists
             geoserver_client.create_workspace()
             
-            # Create data store pointing to the shapefile itself (GeoServer expects a .shp URL)
-            store_name = (
+            # Create data store pointing to the shapefile itself (GeoServer expects a .shp URL).
+            # For file-based stores, default to per-layer store names to avoid stale file bindings.
+            resolved_store_name = (
                 geoserver_store_name
                 or os.environ.get("GEOSERVER_STORE_NAME")
                 or settings.GEOSERVER_STORE_NAME
-                or "inference_store"
             )
+            store_name = resolved_store_name or f"{_sanitize_table_name(layer_name)}_store"
             store_path = str(output_shp)
             if geoserver_data_root:
                 try:
@@ -654,7 +655,12 @@ def publish_tif_as_vector(
             style_name = _ensure_layer_style(geoserver_client, style_name, sld_content)
             
             # Publish vector layer
-            success = geoserver_client.publish_vector_layer(layer_name, store_name, style_name)
+            success = geoserver_client.publish_vector_layer(
+                layer_name=layer_name,
+                store_name=store_name,
+                style_name=style_name,
+                native_name=layer_name,
+            )
             
             if success:
                 logger.info(f"Published vector layer '{layer_name}' from {tif_path}")

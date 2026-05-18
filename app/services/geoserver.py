@@ -4,6 +4,7 @@ from requests.auth import HTTPBasicAuth
 from pathlib import Path
 from typing import Optional, Dict, Any
 import xml.etree.ElementTree as ET
+import time
 from app.config import settings
 import logging
 from sqlalchemy.engine.url import make_url
@@ -33,11 +34,87 @@ class GeoServerClient:
         self.password = password or settings.GEOSERVER_PASSWORD or "geoserver"
         self.workspace = workspace or settings.GEOSERVER_WORKSPACE or "rice_monitoring"
         self.auth = HTTPBasicAuth(self.username, self.password)
+
+    @staticmethod
+    def _status_code_from_error(exc: Exception) -> Optional[int]:
+        response = getattr(exc, "response", None)
+        if response is None:
+            return None
+        return getattr(response, "status_code", None)
+
+    def _wait_until_available(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        attempts: int = 8,
+        sleep_seconds: float = 0.5,
+    ) -> bool:
+        """Poll a GeoServer REST endpoint until it becomes available."""
+        for attempt in range(1, attempts + 1):
+            try:
+                self._request(method, endpoint)
+                return True
+            except requests.exceptions.HTTPError as exc:
+                # Keep retrying only for transient not-found states.
+                if self._status_code_from_error(exc) != 404:
+                    return False
+            except Exception:
+                # Network/transient errors may recover shortly.
+                pass
+            if attempt < attempts:
+                time.sleep(sleep_seconds * attempt)
+        return False
+
+    def _extract_featuretype_names(self, payload: Dict[str, Any]) -> list[str]:
+        """Extract feature type names from GeoServer featureTypes JSON payload."""
+        out: list[str] = []
+        feature_types = (payload or {}).get("featureTypes") or {}
+        rows = feature_types.get("featureType") or []
+        if isinstance(rows, dict):
+            rows = [rows]
+        for row in rows:
+            if isinstance(row, str):
+                name = row.strip()
+            elif isinstance(row, dict):
+                name = str(row.get("name") or "").strip()
+            else:
+                name = ""
+            if name:
+                out.append(name)
+        return out
+
+    def list_featuretypes(
+        self,
+        store_name: str,
+        *,
+        mode: str = "configured",
+        workspace_name: Optional[str] = None,
+    ) -> list[str]:
+        """
+        List feature type names in a datastore.
+        mode:
+          - configured (default)
+          - available
+          - available_with_geom
+        """
+        workspace_name = workspace_name or self.workspace
+        params = {"list": mode} if mode else None
+        try:
+            resp = self._request(
+                "GET",
+                f"workspaces/{workspace_name}/datastores/{store_name}/featuretypes.json",
+                params=params,
+            )
+            return self._extract_featuretype_names(resp.json() or {})
+        except Exception:
+            return []
         
     def _request(self, method: str, endpoint: str, **kwargs) -> requests.Response:
         """Make a request to GeoServer REST API"""
         url = f"{self.base_url}/rest/{endpoint}"
         kwargs.setdefault("auth", self.auth)
+        kwargs.setdefault("timeout", 30)
         # Don't force Content-Type on GET/DELETE; GeoServer REST is picky and some endpoints
         # behave differently depending on representation (xml/json). Callers can override.
         headers = kwargs.pop("headers", None) or {}
@@ -134,9 +211,20 @@ class GeoServerClient:
             self._request("POST", endpoint, data=xml)
             if store_type == "coverage":
                 # Verify the coverage store is resolvable before returning success.
-                self._request("GET", f"workspaces/{workspace_name}/coveragestores/{store_name}.json")
+                if not self._wait_until_available(
+                    "GET",
+                    f"workspaces/{workspace_name}/coveragestores/{store_name}.json",
+                ):
+                    logger.error(f"Coverage store '{store_name}' not yet available after creation")
+                    return False
                 logger.info(f"Created coverage store '{store_name}'")
             else:
+                if not self._wait_until_available(
+                    "GET",
+                    f"workspaces/{workspace_name}/datastores/{store_name}.json",
+                ):
+                    logger.error(f"Data store '{store_name}' not yet available after creation")
+                    return False
                 logger.info(f"Created data store '{store_name}'")
             return True
         except Exception as e:
@@ -201,38 +289,80 @@ class GeoServerClient:
     ) -> bool:
         """Publish a vector layer from a data store"""
         workspace_name = self.workspace
-        
+
         try:
-            # Check if layer already exists
+            if not self._wait_until_available(
+                "GET",
+                f"workspaces/{workspace_name}/datastores/{store_name}.json",
+            ):
+                logger.error(f"Datastore '{store_name}' is not ready for publish")
+                return False
+
             try:
-                self._request(
-                    "GET",
-                    f"workspaces/{workspace_name}/datastores/{store_name}/featuretypes/{layer_name}.json",
-                )
+                self._request("GET", f"layers/{workspace_name}:{layer_name}.json")
                 logger.info(f"Layer '{layer_name}' already exists")
                 if style_name:
                     self.set_layer_style(layer_name, style_name)
                 return True
             except requests.exceptions.HTTPError:
                 pass
-            
-            # Create feature type (layer)
-            native_name_xml = (
-                f"<nativeName>{native_name}</nativeName>" if native_name else ""
-            )
-            xml = f"""<featureType>
-                <name>{layer_name}</name>
-                {native_name_xml}
-                <enabled>true</enabled>
-                <title>{layer_name}</title>
-            </featureType>"""
-            
-            self._request("POST", f"workspaces/{workspace_name}/datastores/{store_name}/featuretypes", data=xml)
-            
-            # Apply style if provided
+
+            # Prefer explicit nativeName if provided, else try the layer name first.
+            native_candidates: list[str] = []
+            first_native = (native_name or layer_name).strip()
+            if first_native:
+                native_candidates.append(first_native)
+
+            # If default nativeName fails, fall back to datastore-advertised names.
+            # This handles cases where GeoServer maps a slightly different native name.
+            for mode in ("available_with_geom", "available"):
+                for one in self.list_featuretypes(store_name, mode=mode, workspace_name=workspace_name):
+                    if one not in native_candidates:
+                        native_candidates.append(one)
+
+            published = False
+            last_error: Optional[Exception] = None
+            for native_try in native_candidates or [layer_name]:
+                xml = f"""<featureType>
+                    <name>{layer_name}</name>
+                    <nativeName>{native_try}</nativeName>
+                    <enabled>true</enabled>
+                    <title>{layer_name}</title>
+                </featureType>"""
+                for attempt in range(1, 4):
+                    try:
+                        self._request(
+                            "POST",
+                            f"workspaces/{workspace_name}/datastores/{store_name}/featuretypes",
+                            data=xml,
+                        )
+                        published = True
+                        break
+                    except Exception as exc:
+                        last_error = exc
+                        if attempt < 3:
+                            time.sleep(0.8 * attempt)
+                if published:
+                    break
+
+            if not published:
+                if last_error is not None:
+                    raise last_error
+                logger.error(
+                    "Unable to publish feature type '%s' from datastore '%s' (no native candidates worked)",
+                    layer_name,
+                    store_name,
+                )
+                return False
+
+            # Verify the layer endpoint resolves before style assignment.
+            if not self._wait_until_available("GET", f"layers/{workspace_name}:{layer_name}.json", attempts=8):
+                logger.error("Layer '%s' not resolvable after publish", layer_name)
+                return False
+
             if style_name:
                 self.set_layer_style(layer_name, style_name)
-            
+
             logger.info(f"Published vector layer '{layer_name}'")
             return True
         except Exception as e:
@@ -283,9 +413,16 @@ class GeoServerClient:
         
         try:
             xml = f'<layer><defaultStyle><name>{style_name}</name></defaultStyle></layer>'
-            self._request("PUT", f"layers/{workspace_name}:{layer_name}", data=xml)
-            logger.info(f"Set style '{style_name}' for layer '{layer_name}'")
-            return True
+            for attempt in range(1, 4):
+                try:
+                    self._request("PUT", f"layers/{workspace_name}:{layer_name}", data=xml)
+                    logger.info(f"Set style '{style_name}' for layer '{layer_name}'")
+                    return True
+                except Exception:
+                    if attempt >= 3:
+                        raise
+                    time.sleep(0.5 * attempt)
+            return False
         except Exception as e:
             logger.error(f"Failed to set layer style: {e}")
             return False
