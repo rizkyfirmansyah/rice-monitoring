@@ -95,8 +95,10 @@ export default function PipelineSequential({
     const [step5DatasetCandidates, setStep5DatasetCandidates] = useState([]);
     const [selectedStep5DatasetPath, setSelectedStep5DatasetPath] = useState("");
     const [step5DatasetSource, setStep5DatasetSource] = useState("inference");
+    const [expandedThresholdGroups, setExpandedThresholdGroups] = useState({});
     const canRunStep3 = step3Enabled && !step3Loading && (availableStep2JobIds.length === 0 || selectedStep2JobId);
-    const canRunStep4 = step4Enabled && !step4Loading;
+    const phenologyProcessingEnabled = !!pipelineRequest.phenology_processing_enabled;
+    const canRunStep4 = phenologyProcessingEnabled && step4Enabled && !step4Loading;
     const canRunStep5 = geoserverEnabled && !geoserverPublishing;
     const selectedAoiSlug = slugifyAoiNames(
       Array.isArray(pipelineRequest.aoi) && pipelineRequest.aoi.length > 0
@@ -131,6 +133,59 @@ export default function PipelineSequential({
       fallow_vvvh_last_max: 2.2,
       ...(pipelineRequest.phenology_thresholds || {}),
     };
+    const phenologyThresholdGroups = [
+      {
+        title: '1 - Flooded (Pengolahan Lahan Tanam)',
+        hint: 'Optical: low NDVI + high LSWI (water signal). Radar: low backscatter (water attenuation).',
+        fields: [
+          ['flooded_ndvi_last_max', 'NDVI last max'],
+          ['flooded_lswi_last_min', 'LSWI last min'],
+          ['flooded_vh_last_max', 'VH last max'],
+        ],
+      },
+      {
+        title: '2 - Vegetative',
+        hint: 'Optical: NDVI rises rapidly. Radar: increasing backscatter as canopy volume scattering increases.',
+        fields: [
+          ['vegetative_ndvi_last_min', 'NDVI last min'],
+          ['vegetative_ndvi_last_max', 'NDVI last max'],
+          ['vegetative_ndvi_amp_min', 'NDVI amp min'],
+          ['vegetative_vh_amp_min', 'VH amp min'],
+        ],
+      },
+      {
+        title: '3 - Generative',
+        hint: 'Optical: NDVI near peak. Radar: near-peak / max backscatter.',
+        fields: [
+          ['generative_ndvi_max_min', 'NDVI max min'],
+          ['generative_ndvi_last_min', 'NDVI last min'],
+          ['generative_lswi_mean_min', 'LSWI mean min'],
+          ['generative_vh_last_min', 'VH last min'],
+        ],
+      },
+      {
+        title: '4 - Harvest (Pematangan)',
+        hint: 'Optical: NDVI decreases (moderate), LSWI remains relatively high. Radar: backscatter decreases as fields drain and plants dry.',
+        fields: [
+          ['harvest_ndvi_max_min', 'NDVI max min'],
+          ['harvest_ndvi_last_max', 'NDVI last max'],
+          ['harvest_ndvi_amp_min', 'NDVI amp min'],
+          ['harvest_vvvh_last_min', 'VV-VH last min'],
+          ['harvest_vvvh_amp_min', 'VV-VH amp min'],
+          ['harvest_vh_drop_min', 'VH drop min'],
+        ],
+      },
+      {
+        title: '5 - Fallow (Bera)',
+        hint: 'Optical: low NDVI + low LSWI. Radar: persistently low backscatter (minimal canopy/water).',
+        fields: [
+          ['fallow_ndvi_last_max', 'NDVI last max'],
+          ['fallow_lswi_last_max', 'LSWI last max'],
+          ['fallow_vh_last_max', 'VH last max'],
+          ['fallow_vvvh_last_max', 'VV-VH last max'],
+        ],
+      },
+    ];
 
     const setPhenologyThreshold = (key, value) => {
       setPipelineRequest((prev) => ({
@@ -141,6 +196,67 @@ export default function PipelineSequential({
         },
       }));
     };
+    const toggleThresholdGroup = (title) => {
+      setExpandedThresholdGroups((prev) => ({
+        ...prev,
+        [title]: !prev[title],
+      }));
+    };
+    const renderPhenologyThresholdCard = () => (
+      <Card className="pipeline-phenology-threshold-card border-primary shadow-sm mb-3">
+        <Card.Header className="bg-primary bg-opacity-10 border-primary py-2 px-3">
+          <Card.Title as="h6" className="mb-0 text-primary fw-semibold">
+            Phenology Threshold Defaults
+          </Card.Title>
+          <Card.Subtitle className="text-muted small mt-1 mb-0">
+            Editable thresholds shared by Master Pipeline and Sequential Step 4 runs.
+          </Card.Subtitle>
+        </Card.Header>
+        <Card.Body className="py-3 px-3">
+          {!phenologyProcessingEnabled ? (
+            <div className="text-muted small">
+              Enable rice phenology processing to configure thresholds.
+            </div>
+          ) : null}
+          {phenologyProcessingEnabled ? (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(1, minmax(240px, 1fr))', gap: '0.75rem' }}>
+            {phenologyThresholdGroups.map((group) => (
+              <div key={group.title} style={{ border: '1px solid #e5e7eb', borderRadius: '8px', padding: '0.6rem' }}>
+                <button
+                  type="button"
+                  onClick={() => toggleThresholdGroup(group.title)}
+                  className="btn btn-link p-0 text-decoration-none"
+                  style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155', marginBottom: '0.5rem' }}
+                >
+                  {expandedThresholdGroups[group.title] ? '▾' : '▸'} {group.title}
+                </button>
+                {expandedThresholdGroups[group.title] ? (
+                  <>
+                    <div style={{ fontSize: '0.75rem', color: '#64748b', marginBottom: '0.45rem' }}>
+                      {group.hint}
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(130px, 1fr))', gap: '0.5rem' }}>
+                      {group.fields.map(([key, label]) => (
+                        <div key={key}>
+                          <label style={{ fontSize: '0.75rem', color: '#555', marginBottom: '0.15rem', display: 'block' }}>{label}</label>
+                          <Form.Control
+                            type="number"
+                            step="0.01"
+                            value={phenologyThresholds[key]}
+                            onChange={(e) => setPhenologyThreshold(key, e.target.value)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            ))}
+          </div>
+          ) : null}
+        </Card.Body>
+      </Card>
+    );
 
     const handlePreviewStep4Config = async () => {
       if (!previewStep4Config) return;
@@ -588,6 +704,24 @@ export default function PipelineSequential({
           </div>
 
           <div className="pipeline-control mt-2">
+            <Card className="border-primary shadow-sm mb-3">
+              <Card.Body className="py-2 px-3">
+                <Form.Check
+                  type="checkbox"
+                  id="enable-phenology-processing"
+                  className="mb-0"
+                  label="Enable rice phenology processing"
+                  checked={phenologyProcessingEnabled}
+                  onChange={(e) =>
+                    setPipelineRequest((prev) => ({
+                      ...prev,
+                      phenology_processing_enabled: e.target.checked,
+                    }))
+                  }
+                />
+              </Card.Body>
+            </Card>
+            {renderPhenologyThresholdCard()}
 
             <Card className="pipeline-s2-l2a-card border-primary shadow-sm mb-3">
               <Card.Header className="bg-primary bg-opacity-10 border-primary py-2 px-3">
@@ -951,94 +1085,14 @@ export default function PipelineSequential({
                     Default path follows selected AOI Step-3 output when no override is set.
                   </div>
                 </div>
-                <div style={{ marginBottom: '0.75rem' }}>
-                  <label style={{ fontSize: '0.85rem', fontWeight: 500, display: 'block', marginBottom: '0.25rem' }}>
-                    Threshold defaults (editable)
-                  </label>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(1, minmax(240px, 1fr))', gap: '0.75rem' }}>
-                    {[
-                      {
-                        title: '1 - Flooded (Pengolahan Lahan Tanam)',
-                        hint: 'Optical: low NDVI + high LSWI (water signal). Radar: low backscatter (water attenuation).',
-                        fields: [
-                          ['flooded_ndvi_last_max', 'NDVI last max'],
-                          ['flooded_lswi_last_min', 'LSWI last min'],
-                          ['flooded_vh_last_max', 'VH last max'],
-                        ],
-                      },
-                      {
-                        title: '2 - Vegetative',
-                        hint: 'Optical: NDVI rises rapidly. Radar: increasing backscatter as canopy volume scattering increases.',
-                        fields: [
-                          ['vegetative_ndvi_last_min', 'NDVI last min'],
-                          ['vegetative_ndvi_last_max', 'NDVI last max'],
-                          ['vegetative_ndvi_amp_min', 'NDVI amp min'],
-                          ['vegetative_vh_amp_min', 'VH amp min'],
-                        ],
-                      },
-                      {
-                        title: '3 - Generative',
-                        hint: 'Optical: NDVI near peak. Radar: near-peak / max backscatter.',
-                        fields: [
-                          ['generative_ndvi_max_min', 'NDVI max min'],
-                          ['generative_ndvi_last_min', 'NDVI last min'],
-                          ['generative_lswi_mean_min', 'LSWI mean min'],
-                          ['generative_vh_last_min', 'VH last min'],
-                        ],
-                      },
-                      {
-                        title: '4 - Harvest (Pematangan)',
-                        hint: 'Optical: NDVI decreases (moderate), LSWI remains relatively high. Radar: backscatter decreases as fields drain and plants dry.',
-                        fields: [
-                          ['harvest_ndvi_max_min', 'NDVI max min'],
-                          ['harvest_ndvi_last_max', 'NDVI last max'],
-                          ['harvest_ndvi_amp_min', 'NDVI amp min'],
-                          ['harvest_vvvh_last_min', 'VV-VH last min'],
-                          ['harvest_vvvh_amp_min', 'VV-VH amp min'],
-                          ['harvest_vh_drop_min', 'VH drop min'],
-                        ],
-                      },
-                      {
-                        title: '5 - Fallow (Bera)',
-                        hint: 'Optical: low NDVI + low LSWI. Radar: persistently low backscatter (minimal canopy/water).',
-                        fields: [
-                          ['fallow_ndvi_last_max', 'NDVI last max'],
-                          ['fallow_lswi_last_max', 'LSWI last max'],
-                          ['fallow_vh_last_max', 'VH last max'],
-                          ['fallow_vvvh_last_max', 'VV-VH last max'],
-                        ],
-                      },
-                    ].map((group) => (
-                      <div key={group.title} style={{ border: '1px solid #e5e7eb', borderRadius: '8px', padding: '0.6rem' }}>
-                        <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155', marginBottom: '0.5rem' }}>
-                          {group.title}
-                        </div>
-                        <div style={{ fontSize: '0.75rem', color: '#64748b', marginBottom: '0.45rem' }}>
-                          {group.hint}
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(130px, 1fr))', gap: '0.5rem' }}>
-                          {group.fields.map(([key, label]) => (
-                            <div key={key}>
-                              <label style={{ fontSize: '0.75rem', color: '#555', marginBottom: '0.15rem', display: 'block' }}>{label}</label>
-                              <Form.Control
-                                type="number"
-                                step="0.01"
-                                value={phenologyThresholds[key]}
-                                onChange={(e) => setPhenologyThreshold(key, e.target.value)}
-                              />
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
                 <button
                   onClick={() => setShowStep4Confirm(true)}
                   className="btn btn-primary btn-step"
-                  disabled={step4Loading || !step4Enabled}
+                  disabled={step4Loading || !step4Enabled || !phenologyProcessingEnabled}
                   title={
-                    !step4Enabled
+                    !phenologyProcessingEnabled
+                      ? 'Enable rice phenology processing first'
+                      : !step4Enabled
                       ? 'Complete Step 3 first or ensure *_class_xgb.tif exists'
                       : step4Completed
                       ? 'Click to re-run Step 4'
@@ -1054,7 +1108,7 @@ export default function PipelineSequential({
                 <button
                   onClick={handlePreviewStep4Config}
                   className="btn btn-secondary btn-step"
-                  disabled={step4PreviewLoading}
+                  disabled={step4PreviewLoading || !phenologyProcessingEnabled}
                   style={{ marginTop: '0.5rem' }}
                 >
                   {step4PreviewLoading ? 'Loading Preview...' : 'Preview Step 4 Config'}
