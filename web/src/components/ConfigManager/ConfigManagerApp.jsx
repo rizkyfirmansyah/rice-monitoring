@@ -1199,10 +1199,11 @@ const ConfigManagerApp = () => {
             type: 'geoserver_publish',
             config: {
               input_dir: sourceIsPhenology ? 'results/phenology' : 'results/inference',
-              output_format: sourceIsPhenology ? 'raster' : 'postgis',
-              output_dir: sourceIsPhenology ? null : 'results/inference/vectors',
+              output_format: sourceIsPhenology ? 'vector' : 'postgis',
+              output_dir: sourceIsPhenology ? 'results/phenology/vectors' : 'results/inference/vectors',
               class_value: 1,
               pattern: selectedDatasetPath || (sourceIsPhenology ? '*.tif' : '*_class_xgb.tif'),
+              postgis_upsert: !sourceIsPhenology,
               cleanup_raw: pipelineRequest.cleanup_raw !== false,
               cleanup_context: _bestEffortCleanupContext(),
               collection: Array.isArray(pipelineRequest.collection)

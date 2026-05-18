@@ -32,6 +32,15 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
+PHENOLOGY_CLASS_NAMES: Dict[int, str] = {
+    1: "flooded",
+    2: "vegetative",
+    3: "generative",
+    4: "harvest",
+    5: "fallow",
+}
+
+
 def polygonize_tif(input_tif: Path, output_shp: Optional[Path], class_value: int = 1) -> Optional["gpd.GeoDataFrame"]:
     """
     Convert binary TIF to vector polygons.
@@ -88,6 +97,50 @@ def polygonize_tif(input_tif: Path, output_shp: Optional[Path], class_value: int
         
     except Exception as e:
         logger.error(f"Error polygonizing {input_tif}: {e}")
+        return None
+
+
+def polygonize_phenology_tif(input_tif: Path, output_shp: Optional[Path]) -> Optional["gpd.GeoDataFrame"]:
+    """Convert phenology-class TIF (classes 1..5) to vector polygons with attributes."""
+    try:
+        with rasterio.open(input_tif) as src:
+            data = src.read(1)
+            transform = src.transform
+            crs = src.crs
+
+        valid_values = np.array(sorted(PHENOLOGY_CLASS_NAMES.keys()), dtype=np.int16)
+        mask = np.isin(data, valid_values)
+        if not np.any(mask):
+            logger.warning(f"No phenology class pixels found in {input_tif}")
+            return None
+
+        results = (
+            {
+                "properties": {
+                    "class": int(v),
+                    "class_name": PHENOLOGY_CLASS_NAMES.get(int(v), f"class_{int(v)}"),
+                    "source": "phenology",
+                },
+                "geometry": s,
+            }
+            for s, v in shapes(data, mask=mask, transform=transform)
+            if int(v) in PHENOLOGY_CLASS_NAMES
+        )
+        gdf = gpd.GeoDataFrame.from_features(results, crs=crs)
+        if gdf.empty:
+            return None
+
+        gdf["class"] = gdf["class"].astype(int)
+        gdf["class_name"] = gdf["class"].map(PHENOLOGY_CLASS_NAMES).fillna(gdf["class_name"])
+
+        if output_shp is not None:
+            output_shp.parent.mkdir(parents=True, exist_ok=True)
+            gdf.to_file(output_shp, driver="ESRI Shapefile")
+            logger.info(f"Created phenology shapefile: {output_shp} with {len(gdf)} features")
+
+        return gdf
+    except Exception as e:
+        logger.error(f"Error polygonizing phenology tif {input_tif}: {e}")
         return None
 
 
@@ -250,6 +303,51 @@ def create_phenology_style_sld() -> str:
 </StyledLayerDescriptor>'''
 
 
+def create_phenology_vector_style_sld() -> str:
+    """Create polygon style for 5-stage rice phenology vectors."""
+    return '''<?xml version="1.0" encoding="UTF-8"?>
+<StyledLayerDescriptor version="1.0.0" xmlns="http://www.opengis.net/sld"
+  xmlns:ogc="http://www.opengis.net/ogc"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.opengis.net/sld
+    http://schemas.opengis.net/sld/1.0.0/StyledLayerDescriptor.xsd">
+  <NamedLayer>
+    <Name>rice_phenology_stages_vector</Name>
+    <UserStyle>
+      <Title>Rice Phenology Stages (Vector)</Title>
+      <FeatureTypeStyle>
+        <Rule>
+          <Name>flooded</Name>
+          <ogc:Filter><ogc:PropertyIsEqualTo><ogc:PropertyName>class</ogc:PropertyName><ogc:Literal>1</ogc:Literal></ogc:PropertyIsEqualTo></ogc:Filter>
+          <PolygonSymbolizer><Fill><CssParameter name="fill">#2D7FF9</CssParameter><CssParameter name="fill-opacity">0.85</CssParameter></Fill><Stroke><CssParameter name="stroke">#1E40AF</CssParameter><CssParameter name="stroke-width">0.2</CssParameter></Stroke></PolygonSymbolizer>
+        </Rule>
+        <Rule>
+          <Name>vegetative</Name>
+          <ogc:Filter><ogc:PropertyIsEqualTo><ogc:PropertyName>class</ogc:PropertyName><ogc:Literal>2</ogc:Literal></ogc:PropertyIsEqualTo></ogc:Filter>
+          <PolygonSymbolizer><Fill><CssParameter name="fill">#22C55E</CssParameter><CssParameter name="fill-opacity">0.85</CssParameter></Fill><Stroke><CssParameter name="stroke">#166534</CssParameter><CssParameter name="stroke-width">0.2</CssParameter></Stroke></PolygonSymbolizer>
+        </Rule>
+        <Rule>
+          <Name>generative</Name>
+          <ogc:Filter><ogc:PropertyIsEqualTo><ogc:PropertyName>class</ogc:PropertyName><ogc:Literal>3</ogc:Literal></ogc:PropertyIsEqualTo></ogc:Filter>
+          <PolygonSymbolizer><Fill><CssParameter name="fill">#84CC16</CssParameter><CssParameter name="fill-opacity">0.85</CssParameter></Fill><Stroke><CssParameter name="stroke">#3F6212</CssParameter><CssParameter name="stroke-width">0.2</CssParameter></Stroke></PolygonSymbolizer>
+        </Rule>
+        <Rule>
+          <Name>harvest</Name>
+          <ogc:Filter><ogc:PropertyIsEqualTo><ogc:PropertyName>class</ogc:PropertyName><ogc:Literal>4</ogc:Literal></ogc:PropertyIsEqualTo></ogc:Filter>
+          <PolygonSymbolizer><Fill><CssParameter name="fill">#F59E0B</CssParameter><CssParameter name="fill-opacity">0.85</CssParameter></Fill><Stroke><CssParameter name="stroke">#92400E</CssParameter><CssParameter name="stroke-width">0.2</CssParameter></Stroke></PolygonSymbolizer>
+        </Rule>
+        <Rule>
+          <Name>fallow</Name>
+          <ogc:Filter><ogc:PropertyIsEqualTo><ogc:PropertyName>class</ogc:PropertyName><ogc:Literal>5</ogc:Literal></ogc:PropertyIsEqualTo></ogc:Filter>
+          <PolygonSymbolizer><Fill><CssParameter name="fill">#A16207</CssParameter><CssParameter name="fill-opacity">0.85</CssParameter></Fill><Stroke><CssParameter name="stroke">#78350F</CssParameter><CssParameter name="stroke-width">0.2</CssParameter></Stroke></PolygonSymbolizer>
+        </Rule>
+      </FeatureTypeStyle>
+    </UserStyle>
+  </NamedLayer>
+</StyledLayerDescriptor>'''
+
+
 def _resolve_raster_style(
     *,
     tif_path: Path,
@@ -357,19 +455,23 @@ def publish_tif_as_vector(
     years: Optional[str] = None,
     months: Optional[str] = None,
     geoserver_store_name: Optional[str] = None,
+    style_profile: Optional[str] = None,
 ) -> PublishResult:
     """Convert TIF to vector and publish as vector layer in GeoServer"""
     try:
         # Convert TIF to vector polygons
         output_shp = None if postgis_only else (output_dir / f"{layer_name}.shp")
+        is_phenology_profile = str(style_profile or "").strip().lower() in {"phenology", "phenology_stages"}
 
-        gdf = polygonize_tif(tif_path, output_shp, class_value)
+        gdf = (
+            polygonize_phenology_tif(tif_path, output_shp)
+            if is_phenology_profile
+            else polygonize_tif(tif_path, output_shp, class_value)
+        )
         if gdf is None:
-            # Common, non-fatal case: there are no class=1 pixels → nothing to publish.
-            # Treat as skipped so the overall publish job doesn't fail the whole batch.
-            logger.warning(f"Skipping vector publish; no class={class_value} pixels in {tif_path}")
+            logger.warning(f"Skipping vector publish; no matching pixels in {tif_path}")
             return "skipped_no_pixels"
-        if postgis_upsert:
+        if postgis_upsert and not is_phenology_profile:
             dt = date_str
             if not dt:
                 ts = datetime.utcfromtimestamp(tif_path.stat().st_mtime)
@@ -410,8 +512,12 @@ def publish_tif_as_vector(
             geoserver_client.create_datastore(store_name, store_type="file", path=store_path)
             
             # Create and apply style
-            style_name = f"{_sanitize_table_name(layer_name)}_default_green"
-            sld_content = create_rice_style_sld()
+            if is_phenology_profile:
+                style_name = f"{_sanitize_table_name(layer_name)}_phenology_stages"
+                sld_content = create_phenology_vector_style_sld()
+            else:
+                style_name = f"{_sanitize_table_name(layer_name)}_default_green"
+                sld_content = create_rice_style_sld()
             style_name = _ensure_layer_style(geoserver_client, style_name, sld_content)
             
             # Publish vector layer
@@ -521,6 +627,7 @@ def process_inference_results(
                     years,
                     months,
                     geoserver_store_name,
+                    geoserver_style_profile,
                 )
                 if output_format == "postgis" and geoserver_postgis_publish:
                     table_name = geoserver_table_name or f"{layer_name}_rice_classification"
