@@ -1,11 +1,15 @@
 import React from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { logout } from "../utils/auth";
+import { API_BASE_URL } from "./ConfigManager/utils";
 import "./Navbar.css";
 
 const Navbar = () => {
   const navigate = useNavigate();
   const geoserverWebUrl = `${window.location.origin}/geoserver/web/`;
+  const apiBase = String(API_BASE_URL || window.location.origin).replace(/\/$/, "");
+  const swaggerDocsUrl = `${apiBase}/docs`;
+  const redocDocsUrl = `${apiBase}/redoc`;
 
   const handleLogout = () => {
     logout();
@@ -22,12 +26,12 @@ const Navbar = () => {
           <Link to="/config">Configuration</Link>
         </li>
         <li>
-          <a href="/docs" target="_blank" rel="noopener noreferrer">
+          <a href={swaggerDocsUrl} target="_blank" rel="noopener noreferrer">
             API Docs (Swagger)
           </a>
         </li>
         <li>
-          <a href="/redoc" target="_blank" rel="noopener noreferrer">
+          <a href={redocDocsUrl} target="_blank" rel="noopener noreferrer">
             API Docs (ReDoc)
           </a>
         </li>
