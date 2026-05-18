@@ -1212,7 +1212,7 @@ const ConfigManagerApp = () => {
               months: Array.isArray(pipelineRequest.months) ? pipelineRequest.months.join(',') : null,
               geoserver_postgis_publish: !sourceIsPhenology,
               geoserver_store_name: sourceIsPhenology
-                ? `${selectedAoiSlug}_rice_phenology`
+                ? 'rice_phenology'
                 : `${selectedAoiSlug}_rice_classification`,
               geoserver_table_name: sourceIsPhenology
                 ? null

@@ -84,13 +84,21 @@ class GeoServerClient:
         """Create a data store"""
         workspace_name = self.workspace
         
-        # Check if store exists
-        try:
-            self._request("GET", f"workspaces/{workspace_name}/datastores/{store_name}.json")
-            logger.info(f"Data store '{store_name}' already exists")
-            return True
-        except requests.exceptions.HTTPError:
-            pass
+        # Coverage stores and vector datastores use different REST endpoints.
+        if store_type == "coverage":
+            try:
+                self._request("GET", f"workspaces/{workspace_name}/coveragestores/{store_name}.json")
+                logger.info(f"Coverage store '{store_name}' already exists")
+                return True
+            except requests.exceptions.HTTPError:
+                pass
+        else:
+            try:
+                self._request("GET", f"workspaces/{workspace_name}/datastores/{store_name}.json")
+                logger.info(f"Data store '{store_name}' already exists")
+                return True
+            except requests.exceptions.HTTPError:
+                pass
         
         try:
             if store_type == "file" and path:
@@ -114,12 +122,23 @@ class GeoServerClient:
                 </coverageStore>'''
             else:
                 raise ValueError(f"Unsupported store type: {store_type}")
-            
-            self._request("POST", f"workspaces/{workspace_name}/datastores", data=xml)
-            logger.info(f"Created data store '{store_name}'")
+
+            endpoint = (
+                f"workspaces/{workspace_name}/coveragestores"
+                if store_type == "coverage"
+                else f"workspaces/{workspace_name}/datastores"
+            )
+            self._request("POST", endpoint, data=xml)
+            if store_type == "coverage":
+                logger.info(f"Created coverage store '{store_name}'")
+            else:
+                logger.info(f"Created data store '{store_name}'")
             return True
         except Exception as e:
-            logger.error(f"Failed to create data store: {e}")
+            if store_type == "coverage":
+                logger.error(f"Failed to create coverage store: {e}")
+            else:
+                logger.error(f"Failed to create data store: {e}")
             return False
 
     def create_postgis_datastore(
