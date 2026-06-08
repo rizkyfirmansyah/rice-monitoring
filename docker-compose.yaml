@@ -147,6 +147,8 @@ services:
       - GDAL_DATA=/opt/conda/envs/rice-monitoring/share/gdal
       - PROJ_NETWORK=OFF
       - GTIFF_SRS_SOURCE=EPSG
+      - COPERNICUS_USERNAME=${COPERNICUS_USERNAME:-}
+      - COPERNICUS_PASSWORD=${COPERNICUS_PASSWORD:-}
       - CDSE_USERNAME=${CDSE_USERNAME:-}
       - CDSE_PASSWORD=${CDSE_PASSWORD:-}
       - CDSE_CLIENT_ID=${CDSE_CLIENT_ID:-}

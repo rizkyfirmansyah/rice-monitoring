@@ -155,7 +155,9 @@ services:
       # Ensure HOME is set for .netrc location
       - HOME=/root
       - SSH_SERVER_CONN=${SSH_SERVER_CONN:-0}
-      # Copernicus Data Space (S1/S2 OData when Thredds is skipped) — must match api / host .env
+      # Copernicus Australasia (SARA) + CDSE fallback — must match host .env
+      - COPERNICUS_USERNAME=${COPERNICUS_USERNAME:-}
+      - COPERNICUS_PASSWORD=${COPERNICUS_PASSWORD:-}
       - CDSE_USERNAME=${CDSE_USERNAME:-}
       - CDSE_PASSWORD=${CDSE_PASSWORD:-}
       - CDSE_CLIENT_ID=${CDSE_CLIENT_ID:-}
