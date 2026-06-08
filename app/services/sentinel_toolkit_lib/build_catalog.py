@@ -130,9 +130,22 @@ def get_SARA_collection(
     )
     client_id = "copernicus-au-public"
 
-    rcFile = netrc()
-    user = rcFile.hosts.get("catalogue.copernicus.gov.au")[0]
-    password = rcFile.hosts.get("catalogue.copernicus.gov.au")[2]
+    user, password = None, None
+    try:
+        rcFile = netrc()
+        entry = rcFile.hosts.get("catalogue.copernicus.gov.au")
+        if entry:
+            user, password = entry[0], entry[2]
+    except Exception:
+        pass
+    if not str(user or "").strip() or not str(password or "").strip():
+        user = config_store.get_str("COPERNICUS_USERNAME", "")
+        password = config_store.get_str("COPERNICUS_PASSWORD", "")
+    if not str(user).strip() or not str(password).strip():
+        raise RuntimeError(
+            "catalogue.copernicus.gov.au credentials missing: add ~/.netrc entry or "
+            "COPERNICUS_USERNAME/COPERNICUS_PASSWORD in .env"
+        )
 
     auth = HTTPOAuth2(
         username=user, password=password, token_url=token_url, client_id=client_id
@@ -168,10 +181,8 @@ def get_SARA_collection(
         product_type=product_type,
         instrument=instrument,
     )
-    query_controls = query_controls_builder(orders=("ContentLength",), skip=0, limit=30)
-
     query_controls = query_controls_builder(
-        orders=("ContentLength",), skip=0, limit=30, expand="Attributes"
+        orders=("ContentLength",), skip=0, limit=100, expand="Attributes"
     )
 
     response = source.request(
@@ -214,10 +225,12 @@ def get_SARA_collection(
         )
         tileDistance.append(eucl_dist)
 
-        for attr in item["Attributes"]:
-            if attr["Name"] == "orbitDirection":
-                orbitalDirection = attr["Value"]
-                tileDirection.append(orbitalDirection)
+        orbitalDirection = ""
+        for attr in item.get("Attributes") or []:
+            if attr.get("Name") == "orbitDirection":
+                orbitalDirection = str(attr.get("Value") or "")
+                break
+        tileDirection.append(orbitalDirection)
 
     df = {
         "date": dateList,

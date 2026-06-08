@@ -5,10 +5,10 @@ This module provides:
 - HLS/ECO: NASA earthaccess (urs.earthdata.nasa.gov) using ~/.netrc
 - Sentinel-1/2 primary: Earthdata URS + Copernicus catalogue (catalogue.copernicus.gov.au)
   credentials via ~/.netrc (mounted in Docker as /root/.netrc)
-- Sentinel-1/2 fallback: When Thredds returns None, tries SARA (catalogue.copernicus.gov.au)
-  via ~/.netrc; if SARA is unavailable, queries the public CDSE OData catalogue
-  (catalogue.dataspace.copernicus.eu) for product discovery (no .netrc).
-  Downloads then use CDSE when fetch_file fails (SARA/CDSE fullPath is product name).
+- Sentinel-1/2 catalog: Thredds (optional) → SARA (catalogue.copernicus.gov.au) → CDSE OData.
+  Set S1_S2_SKIP_THREDDS=True to skip NCI Thredds when monthly catalogs are unavailable.
+- Sentinel-1/2 download (when fullPath is a product name, not HTTP): SARA first
+  (~/.netrc or COPERNICUS_USERNAME/PASSWORD), then CDSE OData, then openEO.
   CDSE OData: CDSE_USERNAME + CDSE_PASSWORD (password grant, cdse-public).
   CDSE openEO: CDSE_CLIENT_ID + CDSE_CLIENT_SECRET (OIDC client credentials via openeo package).
 """
@@ -38,6 +38,9 @@ _cdse_odata_token_expiry_epoch: float = 0.0
 _cdse_odata_block_until_epoch: float = 0.0
 _cdse_openeo_semaphore = threading.Semaphore(1)
 _cdse_openeo_block_until_epoch: float = 0.0
+_sara_lock = threading.Lock()
+_sara_token: Optional[str] = None
+_sara_token_expiry_epoch: float = 0.0
 
 @dataclass(frozen=True)
 class HLSDownloadResult:
@@ -384,7 +387,10 @@ class SentinelToolkitService:
                             )
                     except Exception as e:
                         if self.logger:
-                            self.logger.debug(f"SARA fallback skipped: {e}")
+                            self.logger.warning(
+                                f"[sentinel_toolkit_lib] {col}: SARA catalog unavailable for {year}-{month}: {e}. "
+                                "Trying CDSE OData catalogue."
+                            )
                         rc = None
                 if rc is None:
                     try:
@@ -477,18 +483,18 @@ class SentinelToolkitService:
                                         self.logger.info(
                                             f"[sentinel_toolkit_lib] Primary download failed, trying CDSE fallback for {ln}"
                                         )
-                                    ok = _fetch_sentinel_from_cdse(
-                                        ln,
-                                        str(lz),
-                                        logger=self.logger,
-                                        requested_bounds=bounds,
-                                    )
+                                ok = _fetch_sentinel_product(
+                                    ln,
+                                    str(lz),
+                                    logger=self.logger,
+                                    requested_bounds=bounds,
+                                )
                             else:
                                 if self.logger:
                                     self.logger.debug(
-                                        f"[sentinel_toolkit_lib] No HTTP URL for {ln}; downloading via CDSE"
+                                        f"[sentinel_toolkit_lib] No HTTP URL for {ln}; downloading via Copernicus catalogue"
                                     )
-                                ok = _fetch_sentinel_from_cdse(
+                                ok = _fetch_sentinel_product(
                                     ln,
                                     str(lz),
                                     logger=self.logger,
@@ -518,8 +524,9 @@ class SentinelToolkitService:
                         if n_fail == len(download_tasks) and n_fail > 0 and self.logger:
                             self.logger.error(
                                 f"[sentinel_toolkit_lib] {col}: all {n_fail} downloads failed for "
-                                f"{year}-{month}. Set CDSE_USERNAME and CDSE_PASSWORD for Copernicus Data Space "
-                                "OData downloads, or CDSE_CLIENT_ID/CDSE_CLIENT_SECRET for openEO fallback."
+                                f"{year}-{month}. Primary: ~/.netrc or COPERNICUS_USERNAME/COPERNICUS_PASSWORD for "
+                                "catalogue.copernicus.gov.au. Fallback: CDSE_USERNAME/CDSE_PASSWORD or "
+                                "CDSE_CLIENT_ID/CDSE_CLIENT_SECRET."
                             )
 
                 for _, row in rc.iterrows():
@@ -579,7 +586,7 @@ class SentinelToolkitService:
                                     self.logger.info(
                                         f"[sentinel_toolkit_lib] Primary download failed, trying CDSE fallback for {local_name}"
                                     )
-                                ok = _fetch_sentinel_from_cdse(
+                                ok = _fetch_sentinel_product(
                                     local_name,
                                     str(local_zip),
                                     logger=self.logger,
@@ -588,9 +595,9 @@ class SentinelToolkitService:
                         else:
                             if self.logger:
                                 self.logger.debug(
-                                    f"[sentinel_toolkit_lib] No HTTP URL for {local_name}; downloading via CDSE"
+                                    f"[sentinel_toolkit_lib] No HTTP URL for {local_name}; downloading via Copernicus catalogue"
                                 )
-                            ok = _fetch_sentinel_from_cdse(
+                            ok = _fetch_sentinel_product(
                                 local_name,
                                 str(local_zip),
                                 logger=self.logger,
@@ -662,6 +669,177 @@ class SentinelToolkitService:
         )
 
 
+def _copernicus_au_credentials() -> Tuple[Optional[str], Optional[str]]:
+    """Credentials for catalogue.copernicus.gov.au (SARA): ~/.netrc first, then .env."""
+    try:
+        from netrc import netrc
+
+        entry = netrc().hosts.get("catalogue.copernicus.gov.au")
+        if entry and str(entry[0]).strip() and str(entry[2]).strip():
+            return str(entry[0]), str(entry[2])
+    except Exception:
+        pass
+    user = config_store.get_str("COPERNICUS_USERNAME", "")
+    password = config_store.get_str("COPERNICUS_PASSWORD", "")
+    if str(user).strip() and str(password).strip():
+        return user, password
+    return None, None
+
+
+def _fetch_sentinel_product(
+    product_name: str,
+    local_path: str,
+    logger: Optional[Any] = None,
+    requested_bounds: Optional[Any] = None,
+) -> bool:
+    """
+    Download a Sentinel product when the catalog row has a product name (not an HTTP URL).
+
+    Order: catalogue.copernicus.gov.au (SARA) → CDSE OData → CDSE openEO.
+    """
+    ok = _fetch_sentinel_from_sara(product_name, local_path, logger=logger)
+    if ok:
+        return True
+    return _fetch_sentinel_from_cdse(
+        product_name,
+        local_path,
+        logger=logger,
+        requested_bounds=requested_bounds,
+    )
+
+
+def _fetch_sentinel_from_sara(
+    product_name: str,
+    local_path: str,
+    logger: Optional[Any] = None,
+) -> bool:
+    """Download via Australian Copernicus catalogue (catalogue.copernicus.gov.au OData)."""
+    import urllib.parse
+
+    global _sara_token, _sara_token_expiry_epoch
+
+    try:
+        import requests
+    except ImportError:
+        return False
+
+    username, password = _copernicus_au_credentials()
+    if not username or not password:
+        if logger:
+            logger.debug(
+                "SARA download skipped: no catalogue.copernicus.gov.au credentials "
+                "(~/.netrc or COPERNICUS_USERNAME/COPERNICUS_PASSWORD)"
+            )
+        return False
+
+    token_url = "https://auth.copernicus.gov.au/realms/gss/protocol/openid-connect/token"
+    catalogue_base = "https://catalogue.copernicus.gov.au/odata/v1"
+
+    token = None
+    now = time.time()
+    with _sara_lock:
+        if _sara_token and now < _sara_token_expiry_epoch:
+            token = _sara_token
+
+    if not token:
+        try:
+            token_resp = requests.post(
+                token_url,
+                data={
+                    "client_id": "copernicus-au-public",
+                    "grant_type": "password",
+                    "username": username,
+                    "password": password,
+                },
+                timeout=30,
+            )
+            if token_resp.status_code != 200:
+                if logger:
+                    logger.warning(
+                        f"SARA token failed: {token_resp.status_code}. "
+                        "Check ~/.netrc or COPERNICUS_USERNAME/COPERNICUS_PASSWORD."
+                    )
+                return False
+            token = token_resp.json().get("access_token")
+            if not token:
+                return False
+            expires_in = int(token_resp.json().get("expires_in") or 300)
+            with _sara_lock:
+                _sara_token = token
+                _sara_token_expiry_epoch = time.time() + max(60, expires_in - 30)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            if logger:
+                logger.debug(f"SARA token request failed: {e}")
+            return False
+
+    headers = {"Authorization": f"Bearer {token}"}
+    search_names = [product_name]
+    if product_name.endswith(".zip"):
+        search_names.append(product_name[:-4] + ".SAFE")
+    elif product_name.endswith(".SAFE"):
+        search_names.append(product_name[:-5] + ".zip")
+
+    product_id = None
+    for name in search_names:
+        filter_val = urllib.parse.quote(f"Name eq '{name}'", safe="")
+        url = f"{catalogue_base}/Products?$filter={filter_val}"
+        try:
+            resp = requests.get(url, headers=headers, timeout=30)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            continue
+        if resp.status_code != 200:
+            continue
+        values = resp.json().get("value") or []
+        if values:
+            product_id = values[0].get("Id")
+            break
+
+    if not product_id:
+        if logger:
+            logger.debug(f"SARA: product not found: {product_name}")
+        return False
+
+    download_url = f"{catalogue_base}/Products({product_id})/$value"
+    try:
+        resp = requests.get(download_url, headers=headers, stream=True, timeout=120, allow_redirects=False)
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+        if logger:
+            logger.debug(f"SARA download failed: {e}")
+        return False
+
+    redirect_guard = 0
+    while resp.status_code in (301, 302, 303, 307, 308) and redirect_guard < 8:
+        redirect_guard += 1
+        redirect_url = resp.headers.get("Location")
+        if not redirect_url:
+            break
+        resp = requests.get(redirect_url, headers=headers, stream=True, timeout=120, allow_redirects=False)
+
+    if resp.status_code != 200:
+        if logger:
+            logger.debug(f"SARA download HTTP {resp.status_code} for {product_name}")
+        return False
+
+    Path(local_path).parent.mkdir(parents=True, exist_ok=True)
+    tmp = f"{local_path}.part.{uuid.uuid4().hex}"
+    try:
+        with open(tmp, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=8 * 1024 * 1024):
+                if chunk:
+                    f.write(chunk)
+        os.replace(tmp, local_path)
+        ok = Path(local_path).exists() and Path(local_path).stat().st_size > 0
+        if ok and logger:
+            logger.info(f"[sentinel_toolkit_lib] Downloaded {Path(local_path).name} via catalogue.copernicus.gov.au")
+        return ok
+    except Exception:
+        try:
+            Path(tmp).unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False
+
+
 def _fetch_sentinel_from_cdse(
     product_name: str,
     local_path: str,
@@ -670,7 +848,7 @@ def _fetch_sentinel_from_cdse(
 ) -> bool:
     """
     Fallback: download Sentinel product from Copernicus Data Space Ecosystem (CDSE)
-    when primary (Earthdata/URS + Copernicus catalogue) fails.
+    when catalogue.copernicus.gov.au (SARA) fails.
 
     Two strategies tried in order:
     1. OData catalogue search + download via catalogue.dataspace.copernicus.eu
