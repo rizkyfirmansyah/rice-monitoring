@@ -348,6 +348,7 @@ class SentinelToolkitService:
                 # This avoids frequent 404/monthly catalog gaps from Thredds in cron runs
                 skip_thredds = bool(config_store.get_bool_env_first("S1_S2_SKIP_THREDDS", False))
                 rc = None
+                catalog_source = "unknown"
                 if not (col in ("s1", "s2") and skip_thredds):
                     try:
                         rc = get_data_collection(
@@ -357,6 +358,8 @@ class SentinelToolkitService:
                             bbox=bounds,
                             search_method=self.search_method,
                         )
+                        if rc is not None and len(rc) > 0:
+                            catalog_source = "thredds"
                     except Exception as e:
                         if self.logger:
                             self.logger.info(
@@ -381,10 +384,12 @@ class SentinelToolkitService:
                             outdir=str(year_dir),
                             fetch=False,
                         )
-                        if rc is not None and len(rc) > 0 and self.logger:
-                            self.logger.info(
-                                f"[sentinel_toolkit_lib] {col}: using SARA catalog for {year}-{month} ({len(rc)} products)"
-                            )
+                        if rc is not None and len(rc) > 0:
+                            catalog_source = "sara"
+                            if self.logger:
+                                self.logger.info(
+                                    f"[sentinel_toolkit_lib] {col}: using SARA catalog for {year}-{month} ({len(rc)} products)"
+                                )
                     except Exception as e:
                         if self.logger:
                             self.logger.warning(
@@ -402,6 +407,8 @@ class SentinelToolkitService:
                             search_method=self.search_method,
                             logger=self.logger,
                         )
+                        if rc is not None and len(rc) > 0:
+                            catalog_source = "cdse"
                     except Exception as e:
                         if self.logger:
                             self.logger.debug(f"CDSE catalogue fallback skipped: {e}")
@@ -481,24 +488,29 @@ class SentinelToolkitService:
                                 if not ok:
                                     if self.logger:
                                         self.logger.info(
-                                            f"[sentinel_toolkit_lib] Primary download failed, trying CDSE fallback for {ln}"
+                                            f"[sentinel_toolkit_lib] Primary download failed, trying fallback for {ln}"
                                         )
-                                ok = _fetch_sentinel_product(
-                                    ln,
-                                    str(lz),
-                                    logger=self.logger,
-                                    requested_bounds=bounds,
-                                )
+                                    ok = _fetch_sentinel_product(
+                                        ln,
+                                        str(lz),
+                                        logger=self.logger,
+                                        requested_bounds=bounds,
+                                        catalog_source=catalog_source,
+                                        collection=col,
+                                    )
                             else:
                                 if self.logger:
                                     self.logger.debug(
-                                        f"[sentinel_toolkit_lib] No HTTP URL for {ln}; downloading via Copernicus catalogue"
+                                        f"[sentinel_toolkit_lib] No HTTP URL for {ln}; "
+                                        f"downloading via {catalog_source} catalog backend"
                                     )
                                 ok = _fetch_sentinel_product(
                                     ln,
                                     str(lz),
                                     logger=self.logger,
                                     requested_bounds=bounds,
+                                    catalog_source=catalog_source,
+                                    collection=col,
                                 )
                             return (ok, fp, lz, ln, dr)
 
@@ -524,9 +536,10 @@ class SentinelToolkitService:
                         if n_fail == len(download_tasks) and n_fail > 0 and self.logger:
                             self.logger.error(
                                 f"[sentinel_toolkit_lib] {col}: all {n_fail} downloads failed for "
-                                f"{year}-{month}. Primary: ~/.netrc or COPERNICUS_USERNAME/COPERNICUS_PASSWORD for "
-                                "catalogue.copernicus.gov.au. Fallback: CDSE_USERNAME/CDSE_PASSWORD or "
-                                "CDSE_CLIENT_ID/CDSE_CLIENT_SECRET."
+                                f"{year}-{month} (catalog={catalog_source}). "
+                                "SARA: ~/.netrc or COPERNICUS_USERNAME/COPERNICUS_PASSWORD. "
+                                "CDSE (recent S1 often CDSE-only): CDSE_USERNAME/CDSE_PASSWORD via "
+                                "download.dataspace.copernicus.eu."
                             )
 
                 for _, row in rc.iterrows():
@@ -584,24 +597,29 @@ class SentinelToolkitService:
                             if not ok:
                                 if self.logger:
                                     self.logger.info(
-                                        f"[sentinel_toolkit_lib] Primary download failed, trying CDSE fallback for {local_name}"
+                                        f"[sentinel_toolkit_lib] Primary download failed, trying fallback for {local_name}"
                                     )
                                 ok = _fetch_sentinel_product(
                                     local_name,
                                     str(local_zip),
                                     logger=self.logger,
                                     requested_bounds=bounds,
+                                    catalog_source=catalog_source,
+                                    collection=col,
                                 )
                         else:
                             if self.logger:
                                 self.logger.debug(
-                                    f"[sentinel_toolkit_lib] No HTTP URL for {local_name}; downloading via Copernicus catalogue"
+                                    f"[sentinel_toolkit_lib] No HTTP URL for {local_name}; "
+                                    f"downloading via {catalog_source} catalog backend"
                                 )
                             ok = _fetch_sentinel_product(
                                 local_name,
                                 str(local_zip),
                                 logger=self.logger,
                                 requested_bounds=bounds,
+                                catalog_source=catalog_source,
+                                collection=col,
                             )
                         if not ok:
                             summary["errors"].append(f"download_failed:{local_name}")
@@ -686,25 +704,122 @@ def _copernicus_au_credentials() -> Tuple[Optional[str], Optional[str]]:
     return None, None
 
 
+def _sentinel_download_timeout_sec(collection: Optional[str] = None) -> int:
+    col = str(collection or "").lower().strip()
+    if col == "s1":
+        return max(120, config_store.get_int("S1_DOWNLOAD_TIMEOUT_SEC", 3600))
+    if col == "s2":
+        return max(120, config_store.get_int("S2_DOWNLOAD_TIMEOUT_SEC", 1800))
+    return max(120, config_store.get_int("SENTINEL_DOWNLOAD_TIMEOUT_SEC", 3600))
+
+
+def _http_download_stream(
+    *,
+    url: str,
+    headers: Dict[str, str],
+    local_path: str,
+    timeout_sec: int,
+    logger: Optional[Any] = None,
+    label: str = "",
+) -> bool:
+    """GET with manual redirect handling so Authorization survives cross-host redirects."""
+    try:
+        import requests
+    except ImportError:
+        return False
+
+    try:
+        resp = requests.get(
+            url,
+            headers=headers,
+            stream=True,
+            timeout=timeout_sec,
+            allow_redirects=False,
+        )
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+        if logger:
+            logger.warning(f"{label} download connection error: {e}")
+        return False
+
+    redirect_guard = 0
+    while resp.status_code in (301, 302, 303, 307, 308) and redirect_guard < 8:
+        redirect_guard += 1
+        redirect_url = resp.headers.get("Location")
+        if not redirect_url:
+            break
+        try:
+            resp = requests.get(
+                redirect_url,
+                headers=headers,
+                stream=True,
+                timeout=timeout_sec,
+                allow_redirects=False,
+            )
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            if logger:
+                logger.warning(f"{label} redirect download failed: {e}")
+            return False
+
+    if resp.status_code != 200:
+        detail = ""
+        try:
+            detail = (resp.text or "")[:200]
+        except Exception:
+            pass
+        if logger:
+            logger.warning(f"{label} download HTTP {resp.status_code}: {detail}")
+        return False
+
+    Path(local_path).parent.mkdir(parents=True, exist_ok=True)
+    tmp = f"{local_path}.part.{uuid.uuid4().hex}"
+    try:
+        with open(tmp, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=8 * 1024 * 1024):
+                if chunk:
+                    f.write(chunk)
+        os.replace(tmp, local_path)
+        return Path(local_path).exists() and Path(local_path).stat().st_size > 0
+    except Exception as e:
+        if logger:
+            logger.warning(f"{label} write failed: {e}")
+        try:
+            Path(tmp).unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False
+
+
 def _fetch_sentinel_product(
     product_name: str,
     local_path: str,
     logger: Optional[Any] = None,
     requested_bounds: Optional[Any] = None,
+    catalog_source: Optional[str] = None,
+    collection: Optional[str] = None,
 ) -> bool:
     """
     Download a Sentinel product when the catalog row has a product name (not an HTTP URL).
 
-    Order: catalogue.copernicus.gov.au (SARA) → CDSE OData → CDSE openEO.
+    Order depends on catalog source:
+    - cdse catalog: CDSE OData → CDSE openEO (skip SARA; AU catalogue has no matching products)
+    - otherwise: SARA → CDSE OData → CDSE openEO
     """
-    ok = _fetch_sentinel_from_sara(product_name, local_path, logger=logger)
-    if ok:
-        return True
+    src = str(catalog_source or "").lower().strip()
+    if src != "cdse":
+        ok = _fetch_sentinel_from_sara(
+            product_name,
+            local_path,
+            logger=logger,
+            collection=collection,
+        )
+        if ok:
+            return True
     return _fetch_sentinel_from_cdse(
         product_name,
         local_path,
         logger=logger,
         requested_bounds=requested_bounds,
+        collection=collection,
     )
 
 
@@ -712,6 +827,7 @@ def _fetch_sentinel_from_sara(
     product_name: str,
     local_path: str,
     logger: Optional[Any] = None,
+    collection: Optional[str] = None,
 ) -> bool:
     """Download via Australian Copernicus catalogue (catalogue.copernicus.gov.au OData)."""
     import urllib.parse
@@ -796,48 +912,21 @@ def _fetch_sentinel_from_sara(
 
     if not product_id:
         if logger:
-            logger.debug(f"SARA: product not found: {product_name}")
+            logger.debug(f"SARA: product not found in catalogue.copernicus.gov.au: {product_name}")
         return False
 
     download_url = f"{catalogue_base}/Products({product_id})/$value"
-    try:
-        resp = requests.get(download_url, headers=headers, stream=True, timeout=120, allow_redirects=False)
-    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
-        if logger:
-            logger.debug(f"SARA download failed: {e}")
-        return False
-
-    redirect_guard = 0
-    while resp.status_code in (301, 302, 303, 307, 308) and redirect_guard < 8:
-        redirect_guard += 1
-        redirect_url = resp.headers.get("Location")
-        if not redirect_url:
-            break
-        resp = requests.get(redirect_url, headers=headers, stream=True, timeout=120, allow_redirects=False)
-
-    if resp.status_code != 200:
-        if logger:
-            logger.debug(f"SARA download HTTP {resp.status_code} for {product_name}")
-        return False
-
-    Path(local_path).parent.mkdir(parents=True, exist_ok=True)
-    tmp = f"{local_path}.part.{uuid.uuid4().hex}"
-    try:
-        with open(tmp, "wb") as f:
-            for chunk in resp.iter_content(chunk_size=8 * 1024 * 1024):
-                if chunk:
-                    f.write(chunk)
-        os.replace(tmp, local_path)
-        ok = Path(local_path).exists() and Path(local_path).stat().st_size > 0
-        if ok and logger:
-            logger.info(f"[sentinel_toolkit_lib] Downloaded {Path(local_path).name} via catalogue.copernicus.gov.au")
-        return ok
-    except Exception:
-        try:
-            Path(tmp).unlink(missing_ok=True)
-        except Exception:
-            pass
-        return False
+    ok = _http_download_stream(
+        url=download_url,
+        headers=headers,
+        local_path=local_path,
+        timeout_sec=_sentinel_download_timeout_sec(collection),
+        logger=logger,
+        label="SARA",
+    )
+    if ok and logger:
+        logger.info(f"[sentinel_toolkit_lib] Downloaded {Path(local_path).name} via catalogue.copernicus.gov.au")
+    return ok
 
 
 def _fetch_sentinel_from_cdse(
@@ -845,6 +934,7 @@ def _fetch_sentinel_from_cdse(
     local_path: str,
     logger: Optional[Any] = None,
     requested_bounds: Optional[Any] = None,
+    collection: Optional[str] = None,
 ) -> bool:
     """
     Fallback: download Sentinel product from Copernicus Data Space Ecosystem (CDSE)
@@ -856,7 +946,12 @@ def _fetch_sentinel_from_cdse(
     2. openEO batch download via openeo.dataspace.copernicus.eu
        Auth: CDSE_CLIENT_ID + CDSE_CLIENT_SECRET (OIDC client credentials)
     """
-    ok = _fetch_sentinel_from_cdse_odata(product_name, local_path, logger=logger)
+    ok = _fetch_sentinel_from_cdse_odata(
+        product_name,
+        local_path,
+        logger=logger,
+        collection=collection,
+    )
     if ok:
         return True
     return _fetch_sentinel_from_cdse_openeo(
@@ -867,7 +962,12 @@ def _fetch_sentinel_from_cdse(
     )
 
 
-def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: Optional[Any] = None) -> bool:
+def _fetch_sentinel_from_cdse_odata(
+    product_name: str,
+    local_path: str,
+    logger: Optional[Any] = None,
+    collection: Optional[str] = None,
+) -> bool:
     """Download via CDSE OData catalogue endpoint (catalogue.dataspace.copernicus.eu)."""
     import urllib.parse
     global _cdse_odata_token, _cdse_odata_token_expiry_epoch, _cdse_odata_block_until_epoch
@@ -949,6 +1049,7 @@ def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: 
         search_names.append(product_name[:-5] + ".zip")
 
     catalogue_base = "https://catalogue.dataspace.copernicus.eu/odata/v1"
+    download_base = "https://download.dataspace.copernicus.eu/odata/v1"
     headers = {"Authorization": f"Bearer {token}"}
 
     product_id = None
@@ -969,46 +1070,22 @@ def _fetch_sentinel_from_cdse_odata(product_name: str, local_path: str, logger: 
 
     if not product_id:
         if logger:
-            logger.debug(f"CDSE OData: product not found: {product_name}")
+            logger.warning(f"CDSE OData: product not found: {product_name}")
         return False
 
-    download_url = f"{catalogue_base}/Products({product_id})/$value"
-    try:
-        resp = requests.get(download_url, headers=headers, stream=True, timeout=120)
-    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
-        if logger:
-            logger.debug(f"CDSE OData download failed: {e}")
-        return False
-
-    if resp.status_code not in (200, 301, 302, 303, 307):
-        if logger:
-            logger.debug(f"CDSE OData download HTTP {resp.status_code}")
-        return False
-
-    while resp.status_code in (301, 302, 303, 307):
-        redirect_url = resp.headers.get("Location")
-        if not redirect_url:
-            break
-        resp = requests.get(redirect_url, headers=headers, stream=True, timeout=120)
-
-    if resp.status_code != 200:
-        return False
-
-    Path(local_path).parent.mkdir(parents=True, exist_ok=True)
-    tmp = f"{local_path}.part.{uuid.uuid4().hex}"
-    try:
-        with open(tmp, "wb") as f:
-            for chunk in resp.iter_content(chunk_size=8 * 1024 * 1024):
-                if chunk:
-                    f.write(chunk)
-        os.replace(tmp, local_path)
-        return Path(local_path).exists() and Path(local_path).stat().st_size > 0
-    except Exception:
-        try:
-            Path(tmp).unlink(missing_ok=True)
-        except Exception:
-            pass
-        return False
+    # download.dataspace is the actual zip host; catalogue URL 301-redirects and loses auth with auto-redirect
+    download_url = f"{download_base}/Products({product_id})/$value"
+    ok = _http_download_stream(
+        url=download_url,
+        headers=headers,
+        local_path=local_path,
+        timeout_sec=_sentinel_download_timeout_sec(collection),
+        logger=logger,
+        label="CDSE",
+    )
+    if ok and logger:
+        logger.info(f"[sentinel_toolkit_lib] Downloaded {Path(local_path).name} via dataspace.copernicus.eu")
+    return ok
 
 
 def _fetch_sentinel_from_cdse_openeo(
