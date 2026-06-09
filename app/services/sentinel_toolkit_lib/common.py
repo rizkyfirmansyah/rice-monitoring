@@ -307,18 +307,34 @@ def convert_to_COG(inpfile: str) -> bool:
     """
     Normalize a GeoTIFF to COG in-place.
 
+    SNAP S1 exports often carry Photometric/ExtraSamples tag quirks that make
+    direct COG conversion or GDAL warp fail even when ``gdalinfo`` looks fine.
+    We first rewrite to a clean GeoTIFF, then emit COG.
+
     Returns True on success, False on failure, and logs GDAL stderr/stdout
     for easier diagnosis.
     """
-    out_tmp_file: Path = Path(tempfile.gettempdir(), (str(uuid.uuid4()) + ".tif"))
-    src = str(inpfile)
-    dst = str(out_tmp_file.absolute())
-    cmd = (
-        "gdal_translate -of COG -co COMPRESS=DEFLATE -co BLOCKSIZE=256 "
-        "-mo Band_1=VH -mo Band_2=VV "
-        f"{shlex.quote(src)} {shlex.quote(dst)}"
-    )
+    from app.services.rs_mapper_lib.s1_validate import repair_snap_s1_geotiff
+
+    inp = Path(inpfile)
+    repair_tmp = Path(tempfile.gettempdir(), f"{uuid.uuid4()}_s1_repair.tif")
+    out_tmp_file: Path = Path(tempfile.gettempdir(), f"{uuid.uuid4()}.tif")
     try:
+        ok, repair_err = repair_snap_s1_geotiff(inp, repair_tmp)
+        if not ok:
+            logging.error(
+                "convert_to_COG repair failed input=%s stderr=%s",
+                inpfile,
+                repair_err,
+            )
+            return False
+
+        src = str(repair_tmp.absolute())
+        dst = str(out_tmp_file.absolute())
+        cmd = (
+            "gdal_translate -of COG -co COMPRESS=DEFLATE -co BLOCKSIZE=256 "
+            f"{shlex.quote(src)} {shlex.quote(dst)}"
+        )
         proc = subp.run(
             shlex.split(cmd),
             stdout=subp.PIPE,
@@ -343,8 +359,9 @@ def convert_to_COG(inpfile: str) -> bool:
         logging.exception("convert_to_COG exception for %s: %s", inpfile, e)
         return False
     finally:
-        try:
-            if out_tmp_file.exists():
-                out_tmp_file.unlink(missing_ok=True)
-        except Exception:
-            pass
+        for tmp in (repair_tmp, out_tmp_file):
+            try:
+                if tmp.exists():
+                    tmp.unlink(missing_ok=True)
+            except Exception:
+                pass

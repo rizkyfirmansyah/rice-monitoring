@@ -189,6 +189,7 @@ class SentinelToolkitService:
             "skipped_existing": 0,
             "skipped_db": 0,
             "skipped_processing": 0,
+            "corrupt_tifs_removed": 0,
             "errors": [],
         }
 
@@ -252,6 +253,49 @@ class SentinelToolkitService:
                 except Exception:
                     pass
 
+        def _s1_tif_is_fully_readable(tif_path: Path) -> bool:
+            from app.services.rs_mapper_lib.s1_validate import gdal_can_decode_entire_geotiff
+
+            ok, err = gdal_can_decode_entire_geotiff(tif_path)
+            if not ok and self.logger:
+                self.logger.warning(
+                    f"[sentinel_toolkit_lib] S1 GeoTIFF failed decode validation: {tif_path.name} — {err[:300]}"
+                )
+            return ok
+
+        def _s1_tif_is_usable(tif_path: Path) -> bool:
+            return _nonempty_file(tif_path) and _s1_tif_is_fully_readable(tif_path)
+
+        def _remove_corrupt_s1_tif(tif_path: Path) -> None:
+            if self.logger:
+                self.logger.warning(
+                    f"[sentinel_toolkit_lib] Removing corrupt S1 GeoTIFF to allow re-download/reprocess: "
+                    f"{tif_path.name}"
+                )
+            try:
+                tif_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            summary["corrupt_tifs_removed"] = int(summary.get("corrupt_tifs_removed") or 0) + 1
+            if db_session is None:
+                return
+            try:
+                from app.database import ImageryFile
+
+                row = (
+                    db_session.query(ImageryFile)
+                    .filter(ImageryFile.collection == "S1", ImageryFile.filename == tif_path.name)
+                    .first()
+                )
+                if row is not None:
+                    row.status = "corrupt"
+                    db_session.commit()
+            except Exception:
+                try:
+                    db_session.rollback()
+                except Exception:
+                    pass
+
         def _process_zip_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
             local_zip = Path(str(entry.get("path") or ""))
             direction = str(entry.get("direction") or "").strip() or None
@@ -262,11 +306,26 @@ class SentinelToolkitService:
 
             local_tif = local_zip.with_suffix(".tif")
             if local_tif.exists() and local_tif.stat().st_size > 0:
-                return {"zip": str(local_zip), "tif": str(local_tif), "status": "exists"}
+                if _s1_tif_is_fully_readable(local_tif):
+                    return {"zip": str(local_zip), "tif": str(local_tif), "status": "exists"}
+                if self.logger:
+                    self.logger.warning(
+                        f"[sentinel_toolkit_lib] Removing corrupt S1 GeoTIFF and re-running SNAP: {local_tif.name}"
+                    )
+                try:
+                    local_tif.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
             rc_code = process_with_snap(str(local_zip), str(local_tif), GEO_BOUNDS=bounds, direction=direction)
             if rc_code != 0 or not local_tif.exists():
                 return {"zip": str(local_zip), "status": "error", "error": "process_failed"}
+            if not _s1_tif_is_fully_readable(local_tif):
+                try:
+                    local_tif.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                return {"zip": str(local_zip), "status": "error", "error": "corrupt_snap_output"}
 
             # Validate/COG (best-effort)
             try:
@@ -568,30 +627,44 @@ class SentinelToolkitService:
 
                     existing_path = _db_get_existing(collection_uc, final_name)
                     if existing_path and _nonempty_file(Path(existing_path)):
-                        summary["skipped_db"] += 1
-                        produced_files.append(str(Path(existing_path)))
-                        continue
-                    # If file exists on disk but DB doesn't know, register and skip.
+                        existing_p = Path(existing_path)
+                        if col == "s1" and not _s1_tif_is_usable(existing_p):
+                            _remove_corrupt_s1_tif(existing_p)
+                        else:
+                            summary["skipped_db"] += 1
+                            produced_files.append(str(existing_p))
+                            continue
+                    # If file exists on disk but DB doesn't know, register and skip when valid.
                     if _nonempty_file(final_path):
-                        _db_upsert(collection_uc, final_name, final_path, extra={"source": "sentinel_toolkit_lib"})
-                        if str(final_path) not in downloaded_entry_paths:
-                            summary["skipped_existing"] += 1
-                        produced_files.append(str(final_path))
-                        continue
+                        if col == "s1" and not _s1_tif_is_usable(final_path):
+                            _remove_corrupt_s1_tif(final_path)
+                        else:
+                            _db_upsert(collection_uc, final_name, final_path, extra={"source": "sentinel_toolkit_lib"})
+                            if str(final_path) not in downloaded_entry_paths:
+                                summary["skipped_existing"] += 1
+                            produced_files.append(str(final_path))
+                            continue
 
-                    # If already processed, keep it.
-                    if _nonempty_file(local_tif):
-                        summary["skipped_existing"] += 1
-                        _db_upsert(collection_uc, local_tif.name, local_tif, extra={"source": "sentinel_toolkit_lib"})
-                        produced_files.append(str(local_tif))
-                        continue
+                    # S1: skip only when GeoTIFF is fully readable (not merely present/non-empty).
+                    if col == "s1" and _nonempty_file(local_tif):
+                        if _s1_tif_is_usable(local_tif):
+                            summary["skipped_existing"] += 1
+                            _db_upsert(collection_uc, local_tif.name, local_tif, extra={"source": "sentinel_toolkit_lib"})
+                            produced_files.append(str(local_tif))
+                            continue
+                        _remove_corrupt_s1_tif(local_tif)
 
                     if option_norm == "metadata":
                         # metadata mode does not fetch/process; just report what's there
                         continue
 
-                    # Download if needed (retry when zip/tif is missing or zero-byte)
-                    if not _nonempty_file(local_zip) and not _nonempty_file(local_tif):
+                    # Download if needed (retry when zip/tif is missing, zero-byte, or corrupt S1 tif)
+                    s1_needs_download = col == "s1" and (
+                        not _nonempty_file(local_zip)
+                        and (not _nonempty_file(local_tif) or not _s1_tif_is_usable(local_tif))
+                    )
+                    generic_needs_download = col != "s1" and not _nonempty_file(local_zip) and not _nonempty_file(local_tif)
+                    if s1_needs_download or generic_needs_download:
                         if _looks_like_http_url(full_path):
                             ok = fetch_file(full_path, str(local_zip))
                             if not ok:
@@ -664,12 +737,20 @@ class SentinelToolkitService:
                             continue
                         summary["processed_tifs"] += 1
 
-                        try:
-                            local_zip.unlink(missing_ok=True)
-                        except Exception:
-                            pass
+                        keep_zip = config_store.get_bool("S1_KEEP_SOURCE_ZIP", False)
+                        if not keep_zip:
+                            try:
+                                local_zip.unlink(missing_ok=True)
+                            except Exception:
+                                pass
 
-                        _db_upsert(collection_uc, local_tif.name, local_tif, extra={"source": "sentinel_toolkit_lib"})
+                        _db_upsert(
+                            collection_uc,
+                            local_tif.name,
+                            local_tif,
+                            extra={"source": "sentinel_toolkit_lib"},
+                            status="processed",
+                        )
                         produced_files.append(str(local_tif))
                     else:
                         _db_upsert(collection_uc, local_zip.name, local_zip, extra={"source": "sentinel_toolkit_lib"})

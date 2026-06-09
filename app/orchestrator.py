@@ -2128,9 +2128,15 @@ class PipelineOrchestrator:
             if not s1_input_dirs:
                 s1_input_dirs = [str(Path(sb) / "s1")]
 
-            # Normalize S1 GeoTIFFs to COG in Step-2 (rs_preprocessing), so Step-3
-            # reproject/warp reads stable TIFF layouts even when Step-1 SNAP outputs
-            # have tag quirks (Photometric/ExtraSamples warnings).
+            # Repair / normalize S1 GeoTIFFs in Step-2 (rs_preprocessing). SNAP exports
+            # often carry Photometric/ExtraSamples tag quirks that make gdalinfo look fine
+            # while GDAL warp/COG conversion fails on internal tiles.
+            repair_s1_geotiff = bool(
+                config.get(
+                    "repair_s1_geotiff",
+                    config_store.get_bool("RS_PREPROCESS_REPAIR_S1_GEOTIFF", True),
+                )
+            )
             normalize_s1_cog = bool(
                 config.get(
                     "normalize_s1_cog",
@@ -2140,17 +2146,24 @@ class PipelineOrchestrator:
             force_s1_cog = bool(
                 config.get(
                     "force_s1_cog",
-                    config_store.get_bool("RS_PREPROCESS_FORCE_S1_COG", True),
+                    config_store.get_bool("RS_PREPROCESS_FORCE_S1_COG", False),
                 )
             )
-            if normalize_s1_cog and s1_input_dirs:
+            if s1_input_dirs and (repair_s1_geotiff or normalize_s1_cog):
                 try:
+                    from app.services.rs_mapper_lib.s1_validate import (
+                        repair_snap_s1_geotiff_inplace,
+                        validate_s1_geotiff_readable,
+                    )
                     from app.services.sentinel_toolkit_lib.common import convert_to_COG
                     from app.services.sentinel_toolkit_lib.validate_cloud_optimized_geotiff import validate
 
                     s1_total = 0
+                    s1_repaired = 0
+                    s1_repair_failed = 0
                     s1_converted = 0
                     s1_failed = 0
+                    s1_skipped_unreadable = 0
                     for root in s1_input_dirs:
                         year_dir = Path(str(root)) / str(int(year))
                         if not year_dir.exists():
@@ -2158,6 +2171,27 @@ class PipelineOrchestrator:
                         tifs = sorted([*year_dir.glob("*.tif"), *year_dir.glob("*.TIF")])
                         for tif in tifs:
                             s1_total += 1
+                            readable, unread_reason = validate_s1_geotiff_readable(tif)
+                            if not readable:
+                                s1_skipped_unreadable += 1
+                                std_logger.warning(
+                                    "[rs_preprocessing] S1 preprocess skipped unreadable file: "
+                                    f"{tif} ({unread_reason})"
+                                )
+                                continue
+                            if repair_s1_geotiff:
+                                ok_repair, repair_err = repair_snap_s1_geotiff_inplace(tif)
+                                if ok_repair:
+                                    s1_repaired += 1
+                                else:
+                                    s1_repair_failed += 1
+                                    std_logger.warning(
+                                        "[rs_preprocessing] S1 SNAP repair failed: "
+                                        f"{tif} ({repair_err})"
+                                    )
+                                    continue
+                            if not normalize_s1_cog:
+                                continue
                             needs_convert = force_s1_cog
                             pre_errors = []
                             if not needs_convert:
@@ -2188,12 +2222,15 @@ class PipelineOrchestrator:
                                     f"{tif} (pre_validate={pre_msg}; post_validate={post_msg})"
                                 )
                     std_logger.info(
-                        "[rs_preprocessing] S1 COG normalize summary: "
-                        f"total={s1_total} converted={s1_converted} failed={s1_failed} "
-                        f"year={int(year)} force={force_s1_cog}"
+                        "[rs_preprocessing] S1 preprocess summary: "
+                        f"total={s1_total} repaired={s1_repaired} repair_failed={s1_repair_failed} "
+                        f"converted={s1_converted} cog_failed={s1_failed} "
+                        f"skipped_unreadable={s1_skipped_unreadable} "
+                        f"year={int(year)} repair={repair_s1_geotiff} cog={normalize_s1_cog} "
+                        f"force_cog={force_s1_cog}"
                     )
                 except Exception as e:
-                    std_logger.warning(f"[rs_preprocessing] S1 COG normalize step failed/skipped: {e}")
+                    std_logger.warning(f"[rs_preprocessing] S1 preprocess step failed/skipped: {e}")
 
             # Pick a year dir to validate presence
             hls_year_dirs = [Path(d) / str(int(year)) for d in hls_input_dirs]

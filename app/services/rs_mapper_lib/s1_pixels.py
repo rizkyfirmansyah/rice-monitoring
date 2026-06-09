@@ -14,6 +14,7 @@ from rasterio.warp import Resampling, reproject
 
 from app.services import config_store
 from app.services.rice_mapper_lib.models import RiceMapperPaths, slugify_aoi
+from .s1_validate import filter_readable_s1_tifs, resolve_s1_vv_vh_bands
 from .utils import normalize_workdir
 
 
@@ -134,20 +135,71 @@ def _reproject_band_to_template(
     template_crs: Any,
     template_transform: Any,
     template_shape: Tuple[int, int],
+    logger: Optional[Any] = None,
 ) -> np.ndarray:
     dst = np.full(template_shape, np.nan, dtype=np.float32)
-    reproject(
-        source=rasterio.band(src, band_index),
-        destination=dst,
-        src_transform=src.transform,
-        src_crs=src.crs,
-        dst_transform=template_transform,
-        dst_crs=template_crs,
-        resampling=Resampling.nearest,
-        src_nodata=src.nodata,
-        dst_nodata=np.nan,
-    )
-    return dst
+    src_nodata = src.nodata if src.nodata is not None else np.nan
+    try:
+        reproject(
+            source=rasterio.band(src, band_index),
+            destination=dst,
+            src_transform=src.transform,
+            src_crs=src.crs,
+            dst_transform=template_transform,
+            dst_crs=template_crs,
+            resampling=Resampling.nearest,
+            src_nodata=src_nodata,
+            dst_nodata=np.nan,
+            num_threads=1,
+        )
+        return dst
+    except TypeError:
+        reproject(
+            source=rasterio.band(src, band_index),
+            destination=dst,
+            src_transform=src.transform,
+            src_crs=src.crs,
+            dst_transform=template_transform,
+            dst_crs=template_crs,
+            resampling=Resampling.nearest,
+            src_nodata=src_nodata,
+            dst_nodata=np.nan,
+        )
+        return dst
+    except Exception as warp_e:
+        if logger:
+            logger.warning(
+                f"[rs_mapper_lib] s1_pixels: band warp failed band={band_index}; "
+                f"retrying array read. error={warp_e}"
+            )
+        src_arr = src.read(band_index).astype("float32", copy=False)
+        dst = np.full(template_shape, np.nan, dtype=np.float32)
+        try:
+            reproject(
+                source=src_arr,
+                destination=dst,
+                src_transform=src.transform,
+                src_crs=src.crs,
+                dst_transform=template_transform,
+                dst_crs=template_crs,
+                src_nodata=src_nodata,
+                dst_nodata=np.nan,
+                resampling=Resampling.nearest,
+                num_threads=1,
+            )
+        except TypeError:
+            reproject(
+                source=src_arr,
+                destination=dst,
+                src_transform=src.transform,
+                src_crs=src.crs,
+                dst_transform=template_transform,
+                dst_crs=template_crs,
+                src_nodata=src_nodata,
+                dst_nodata=np.nan,
+                resampling=Resampling.nearest,
+            )
+        return dst
 
 
 @dataclass(frozen=True)
@@ -214,6 +266,25 @@ class S1PixelExtractor:
                 self.logger.warning(f"[rs_mapper_lib] s1_pixels: {msg}")
             return {"ok": False, "reason": "no_s1_files", "inputs": s1_input_dirs}
 
+        s1_files, rejected = filter_readable_s1_tifs(
+            s1_files, logger=self.logger, context="s1_pixels"
+        )
+        if rejected and self.logger:
+            self.logger.warning(
+                f"[rs_mapper_lib] s1_pixels: {len(rejected)} unreadable S1 file(s) skipped "
+                f"(re-download or re-process in Step 1). Examples: "
+                + ", ".join(p.name for p, _ in rejected[:5])
+            )
+        if not s1_files:
+            msg = (
+                f"All {len(rejected)} S1 GeoTIFF(s) for year={int(cfg.year)} failed readability checks. "
+                "Files are likely truncated (incomplete SNAP export or interrupted download). "
+                "Re-run Step 1 for the affected products."
+            )
+            if cfg.require_input:
+                raise RuntimeError(msg)
+            return {"ok": False, "reason": "all_s1_unreadable", "rejected": len(rejected)}
+
         direction_default = str(cfg.direction_default or config_store.get_str("S1_DIRECTION_DEFAULT", "descending")).strip() or "descending"
         zero_is_na = cfg.zero_is_na if cfg.zero_is_na is not None else config_store.get_bool("BALI_ZERO_IS_NA", True)
 
@@ -223,34 +294,52 @@ class S1PixelExtractor:
         total_written = 0
         outputs: Dict[str, List[str]] = {slugify_aoi([a]): [] for a in aoi_names}
 
+        skipped_scenes = 0
         for tif_path in s1_files:
             date_str = _parse_date_from_name(tif_path.name)
             if not date_str:
                 ts = datetime.utcfromtimestamp(tif_path.stat().st_mtime)
                 date_str = ts.strftime("%Y-%m-%d")
 
-            with rasterio.open(str(tif_path)) as src:
-                if src.count < 2:
-                    raise RuntimeError(f"S1 GeoTIFF missing VH/VV bands: {tif_path}")
-                template_meta = next(iter(masks.values()))
-                tpl_crs = template_meta["crs"]
-                tpl_transform = template_meta["transform"]
-                tpl_shape = (template_meta["height"], template_meta["width"])
+            try:
+                with rasterio.open(str(tif_path)) as src:
+                    if src.count < 2:
+                        raise RuntimeError(f"missing VH/VV bands (count={src.count})")
+                    vv_band, vh_band = resolve_s1_vv_vh_bands(src.descriptions)
+                    if self.logger:
+                        self.logger.info(
+                            f"[rs_mapper_lib] s1_pixels: {tif_path.name} band_map "
+                            f"VV={vv_band} VH={vh_band} "
+                            f"(desc1={src.descriptions[0]!r}, desc2={src.descriptions[1]!r})"
+                        )
+                    template_meta = next(iter(masks.values()))
+                    tpl_crs = template_meta["crs"]
+                    tpl_transform = template_meta["transform"]
+                    tpl_shape = (template_meta["height"], template_meta["width"])
 
-                vh = _reproject_band_to_template(
-                    src=src,
-                    band_index=1,
-                    template_crs=tpl_crs,
-                    template_transform=tpl_transform,
-                    template_shape=tpl_shape,
-                )
-                vv = _reproject_band_to_template(
-                    src=src,
-                    band_index=2,
-                    template_crs=tpl_crs,
-                    template_transform=tpl_transform,
-                    template_shape=tpl_shape,
-                )
+                    vv = _reproject_band_to_template(
+                        src=src,
+                        band_index=vv_band,
+                        template_crs=tpl_crs,
+                        template_transform=tpl_transform,
+                        template_shape=tpl_shape,
+                        logger=self.logger,
+                    )
+                    vh = _reproject_band_to_template(
+                        src=src,
+                        band_index=vh_band,
+                        template_crs=tpl_crs,
+                        template_transform=tpl_transform,
+                        template_shape=tpl_shape,
+                        logger=self.logger,
+                    )
+            except Exception as e:
+                skipped_scenes += 1
+                if self.logger:
+                    self.logger.warning(
+                        f"[rs_mapper_lib] s1_pixels: skipping {tif_path.name}: {e}"
+                    )
+                continue
 
             if zero_is_na:
                 vh = np.where(vh == 0, np.nan, vh)
@@ -291,10 +380,18 @@ class S1PixelExtractor:
                         f"[rs_mapper_lib] s1_pixels: wrote {out_path} rows={len(df)} date={date_str}"
                     )
 
+        if total_written == 0 and cfg.require_input:
+            raise RuntimeError(
+                "S1 pixel extraction produced no outputs (all scenes skipped or unreadable). "
+                "Check Step-1 SNAP GeoTIFFs under sentinel_downloads/s1/."
+            )
+
         return {
-            "ok": True,
+            "ok": total_written > 0,
             "year": int(cfg.year),
             "aoi": aoi_names,
             "outputs": outputs,
             "files_written": total_written,
+            "skipped_scenes": skipped_scenes,
+            "rejected_unreadable": len(rejected),
         }

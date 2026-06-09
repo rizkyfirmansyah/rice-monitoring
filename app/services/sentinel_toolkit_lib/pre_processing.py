@@ -13,6 +13,37 @@ from .common import convert_to_COG
 from .config.config import config
 from .validate_cloud_optimized_geotiff import validate
 
+
+def _validate_snap_geotiff_output(out_file: str) -> bool:
+    """
+    SNAP can exit 0 while leaving a truncated GeoTIFF (TIFFFillTile read errors).
+    Force a full GDAL decode before accepting the product.
+    """
+    from app.services.rs_mapper_lib.s1_validate import gdal_can_decode_entire_geotiff
+
+    path = Path(out_file)
+    if not path.exists() or path.stat().st_size <= 0:
+        logging.error("SNAP output missing or empty: %s", out_file)
+        return False
+    ok, err = gdal_can_decode_entire_geotiff(path)
+    if ok:
+        return True
+    logging.error(
+        "SNAP output failed full GDAL decode (truncated/corrupt GeoTIFF): %s — %s",
+        out_file,
+        err,
+    )
+    try:
+        path.unlink(missing_ok=True)
+    except Exception:
+        pass
+    sidecar = path.with_suffix(".xml")
+    try:
+        sidecar.unlink(missing_ok=True)
+    except Exception:
+        pass
+    return False
+
 warnings.filterwarnings("ignore", category=FutureWarning)
 
 os.environ["CPL_ZIP_ENCODING"] = "UTF-8"
@@ -52,7 +83,16 @@ def process_with_snap(input_file: str, out_file: str, **kwargs) -> int:
             err = proc.stderr.readline()
             logging.info(out.decode())
             logging.error(err.decode())
-        assert proc.returncode == 0, "Processing failed"
+        if proc.returncode != 0:
+            logging.error("SNAP GPT failed rc=%s for %s", proc.returncode, input_file)
+            try:
+                Path(out_file).unlink(missing_ok=True)
+            except Exception:
+                pass
+            return 1
+
+        if not _validate_snap_geotiff_output(out_file):
+            return 1
 
         if Path(out_file).exists():
             # Optional COG normalization for SNAP outputs.
