@@ -310,7 +310,7 @@ class GeoServerClient:
     @staticmethod
     def _jndi_reference_name(resource_name: str) -> str:
         """Normalize Tomcat Resource name to GeoServer jndiReferenceName."""
-        name = str(resource_name or "").strip()
+        name = str(resource_name or "").strip().rstrip("}")
         if not name:
             name = "jdbc/rice_monitoring"
         if name.startswith("java:"):

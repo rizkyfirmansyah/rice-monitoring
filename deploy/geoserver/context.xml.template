@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   Tomcat per-app context for GeoServer (/geoserver).
-  Rendered at container start from POSTGRES_* env vars (see entrypoint.sh).
+
+  NOT written to /usr/local/tomcat/conf/context.xml (that file is the global default
+  for all webapps). entrypoint.sh renders this template to:
+    /usr/local/tomcat/conf/Catalina/localhost/geoserver.xml
+
+  The Postgres JDBC driver belongs in /usr/local/tomcat/lib/ (the official GeoServer
+  image moves postgresql-*.jar out of WEB-INF/lib at build time).
 
   Resource name must match:
     - POSTGRES_JNDI_RESOURCE_NAME (default jdbc/<POSTGRES_DB>)

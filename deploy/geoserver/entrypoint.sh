@@ -2,13 +2,20 @@
 set -e
 
 # Default JNDI name tracks POSTGRES_DB: jdbc/<database>
-export POSTGRES_JNDI_RESOURCE_NAME="${POSTGRES_JNDI_RESOURCE_NAME:-jdbc/${POSTGRES_DB:-rice_monitoring}}"
-export POSTGRES_HOST="${POSTGRES_HOST:-postgres}"
-export POSTGRES_PORT="${POSTGRES_PORT:-5432}"
-export POSTGRES_DB="${POSTGRES_DB:-rice_monitoring}"
-export POSTGRES_USERNAME="${POSTGRES_USERNAME:-rice_admin}"
-export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-rice_password}"
-export GEOFENCE_SCHEMA="${GEOFENCE_SCHEMA:-geofence}"
+# Use explicit if/assign — nested ${VAR:-jdbc/${POSTGRES_DB:-...}} breaks Docker Compose (trailing '}).
+POSTGRES_HOST="${POSTGRES_HOST:-postgres}"
+POSTGRES_PORT="${POSTGRES_PORT:-5432}"
+POSTGRES_DB="${POSTGRES_DB:-rice_monitoring}"
+POSTGRES_USERNAME="${POSTGRES_USERNAME:-rice_admin}"
+POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-rice_password}"
+GEOFENCE_SCHEMA="${GEOFENCE_SCHEMA:-geofence}"
+if [ -z "${POSTGRES_JNDI_RESOURCE_NAME:-}" ]; then
+  POSTGRES_JNDI_RESOURCE_NAME="jdbc/${POSTGRES_DB}"
+fi
+# Strip stray '}' from older compose interpolation bugs (java:comp/env/jdbc/rice_monitoring})
+POSTGRES_JNDI_RESOURCE_NAME="${POSTGRES_JNDI_RESOURCE_NAME%\}}"
+export POSTGRES_HOST POSTGRES_PORT POSTGRES_DB POSTGRES_USERNAME POSTGRES_PASSWORD GEOFENCE_SCHEMA
+export POSTGRES_JNDI_RESOURCE_NAME
 
 BOOTSTRAP_DIR="${GEOSERVER_BOOTSTRAP_DIR:-/opt/geoserver-bootstrap}"
 CATALINA_HOME="${CATALINA_HOME:-/usr/local/tomcat}"
@@ -48,4 +55,16 @@ if _geofence_enabled && [ -f "${BOOTSTRAP_DIR}/geofence-datasource-ovr.propertie
   echo "[geoserver] GeoFence datasource -> postgres://${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB} (schema=${GEOFENCE_SCHEMA})"
 fi
 
-exec /usr/local/tomcat/bin/catalina.sh run
+# Official image installs postgresql-*.jar into $CATALINA_HOME/lib (not WEB-INF/lib).
+if ls "${CATALINA_HOME}/lib"/postgresql-*.jar >/dev/null 2>&1; then
+  echo "[geoserver] Postgres JDBC driver: $(ls "${CATALINA_HOME}/lib"/postgresql-*.jar | head -n 1)"
+else
+  echo "[geoserver] WARNING: no postgresql-*.jar in ${CATALINA_HOME}/lib — JNDI pool will fail until driver is installed"
+fi
+
+# Chain to upstream startup (extensions, server.xml, admin creds, catalina).
+# Do not exec catalina.sh directly — that skips /opt/startup.sh from docker.osgeo.org/geoserver.
+if [ -x /opt/startup.sh ]; then
+  exec /opt/startup.sh
+fi
+exec "${CATALINA_HOME}/bin/catalina.sh" run

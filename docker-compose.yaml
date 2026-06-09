@@ -113,7 +113,8 @@ services:
       - GEOSERVER_STORE_NAME=${GEOSERVER_STORE_NAME:-inference_store}
       - GEOSERVER_DATA_ROOT=${GEOSERVER_DATA_ROOT:-}
       - POSTGRES_JNDI_ENABLED=${POSTGRES_JNDI_ENABLED:-true}
-      - POSTGRES_JNDI_RESOURCE_NAME=${POSTGRES_JNDI_RESOURCE_NAME:-jdbc/${POSTGRES_DB:-rice_monitoring}}
+      # POSTGRES_JNDI_RESOURCE_NAME: set in .env or derived in deploy/geoserver/entrypoint.sh as jdbc/<POSTGRES_DB>
+      - POSTGRES_JNDI_RESOURCE_NAME=${POSTGRES_JNDI_RESOURCE_NAME:-}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
       - DATA_YEAR=${DATA_YEAR:-2025}
       - BALI_NDVI_TIF=${BALI_NDVI_TIF:-/app/data/ndvi/valid_values_NDVI_2025_COG.tif}
@@ -206,8 +207,8 @@ services:
       - POSTGRES_DB=${POSTGRES_DB:-rice_monitoring}
       - POSTGRES_USERNAME=${POSTGRES_USER:-rice_admin}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-rice_password}
-      # JNDI Resource name: defaults to jdbc/<POSTGRES_DB> (see deploy/geoserver/entrypoint.sh)
-      - POSTGRES_JNDI_RESOURCE_NAME=${POSTGRES_JNDI_RESOURCE_NAME:-jdbc/${POSTGRES_DB:-rice_monitoring}}
+      # JNDI Resource name: defaults to jdbc/<POSTGRES_DB> in deploy/geoserver/entrypoint.sh
+      - POSTGRES_JNDI_RESOURCE_NAME=${POSTGRES_JNDI_RESOURCE_NAME:-}
       # GeoFence embedded server (deploy/geoserver/geofence-datasource-ovr.properties.template)
       - GEOFENCE_ENABLED=${GEOFENCE_ENABLED:-true}
       - GEOFENCE_SCHEMA=${GEOFENCE_SCHEMA:-geofence}
