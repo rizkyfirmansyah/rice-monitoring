@@ -158,6 +158,22 @@ class MergeConfig:
     district_field: str = "district"
 
 
+def _parse_hls_yyyyddd_from_name(filename: str) -> Optional[Tuple[int, int]]:
+    """
+    Parse (calendar_year, doy) from an HLS-style filename token YYYYDDD or YYYYDDDT....
+    Returns None when no valid token is found.
+    """
+    for part in str(filename).split("."):
+        if len(part) < 7 or not part[:7].isdigit():
+            continue
+        token = part[:7]
+        year = int(token[:4])
+        doy = int(token[4:7])
+        if 1 <= doy <= 366:
+            return year, doy
+    return None
+
+
 class MergeService:
     """
     CPU-first merge of L30 and S30 index rasters.
@@ -165,6 +181,25 @@ class MergeService:
 
     def __init__(self, *, logger: Optional[Any] = None):
         self.logger = logger
+
+    def _scan_available_doys(
+        self,
+        *,
+        workdir: str,
+        year: int,
+        index: str,
+    ) -> List[int]:
+        """Unique DOYs present in S30/L30 index rasters for the given calendar year."""
+        doys: set[int] = set()
+        for sensor in ("S30", "L30"):
+            for fp in Path(f"{workdir}/{sensor}/{int(year)}").glob(f"*.{index}.tif"):
+                parsed = _parse_hls_yyyyddd_from_name(fp.name)
+                if parsed is None:
+                    continue
+                y, d = parsed
+                if y == int(year):
+                    doys.add(int(d))
+        return sorted(doys)
 
     def merge_doy(self, *, cfg: MergeConfig, doy: int) -> Optional[str]:
         workdir = normalize_workdir(cfg.workdir)
@@ -203,45 +238,80 @@ class MergeService:
         half_length = cfg.frequency // 2 if cfg.overlap else cfg.frequency
         doy_range = range(half_length, 365, half_length) if cfg.overlap else range(0, 365, cfg.frequency)
 
+        available_doys = self._scan_available_doys(
+            workdir=workdir,
+            year=int(cfg.year),
+            index=str(cfg.index),
+        )
+        if self.logger:
+            if available_doys:
+                self.logger.info(
+                    f"[rs_mapper_lib] merge index inventory year={int(cfg.year)} index={str(cfg.index)}: "
+                    f"{len(available_doys)} scene DOY(s) in {workdir}/S30|L30/{int(cfg.year)} "
+                    f"(DOY {available_doys[0]:03d}–{available_doys[-1]:03d}). "
+                    f"Empty composite windows later in the year are normal when Step 1 only covered part of the season."
+                )
+            else:
+                self.logger.warning(
+                    f"[rs_mapper_lib] merge found no *.{str(cfg.index)}.tif inputs under "
+                    f"{workdir}/S30/{int(cfg.year)} or {workdir}/L30/{int(cfg.year)}. "
+                    "Run mosaic + indices first, or check year/workdir."
+                )
+
         written: List[str] = []
         skipped = 0
+        empty_windows = 0
         for doy in doy_range:
             if doy >= 365:
                 continue
-            # Diagnostic visibility: show per-DOY input counts before attempting merge.
-            # This makes it obvious which windows are empty (e.g. only Jan-Feb data present).
+            s30_files = self._get_files(
+                doy=int(doy),
+                workdir=workdir,
+                year=int(cfg.year),
+                frequency=int(cfg.frequency),
+                overlap=bool(cfg.overlap),
+                index=str(cfg.index),
+                sensor="S30",
+            )
+            l30_files = self._get_files(
+                doy=int(doy),
+                workdir=workdir,
+                year=int(cfg.year),
+                frequency=int(cfg.frequency),
+                overlap=bool(cfg.overlap),
+                index=str(cfg.index),
+                sensor="L30",
+            )
+            if not s30_files and not l30_files:
+                empty_windows += 1
+                if self.logger:
+                    self.logger.debug(
+                        f"[rs_mapper_lib] merge skip empty window year={int(cfg.year)} index={str(cfg.index)} "
+                        f"doy={int(doy):03d} (no scenes in this {int(cfg.frequency)}-day composite)"
+                    )
+                skipped += 1
+                continue
             if self.logger:
-                s30_n = len(
-                    self._get_files(
-                        doy=int(doy),
-                        workdir=workdir,
-                        year=int(cfg.year),
-                        frequency=int(cfg.frequency),
-                        overlap=bool(cfg.overlap),
-                        index=str(cfg.index),
-                        sensor="S30",
-                    )
-                )
-                l30_n = len(
-                    self._get_files(
-                        doy=int(doy),
-                        workdir=workdir,
-                        year=int(cfg.year),
-                        frequency=int(cfg.frequency),
-                        overlap=bool(cfg.overlap),
-                        index=str(cfg.index),
-                        sensor="L30",
-                    )
-                )
                 self.logger.info(
                     f"[rs_mapper_lib] merge input counts year={int(cfg.year)} index={str(cfg.index)} "
-                    f"doy={int(doy):03d} S30={s30_n} L30={l30_n}"
+                    f"doy={int(doy):03d} S30={len(s30_files)} L30={len(l30_files)}"
                 )
             out = self.merge_doy(cfg=cfg, doy=int(doy))
             if out:
                 written.append(out)
             else:
                 skipped += 1
+        if self.logger and available_doys and not written:
+            self.logger.warning(
+                f"[rs_mapper_lib] merge produced no outputs for year={int(cfg.year)} index={str(cfg.index)} "
+                f"despite {len(available_doys)} input scene DOY(s). "
+                "Check AOI mask overlap, raster validity, or district shapefile/aoi_names."
+            )
+        elif self.logger and written:
+            self.logger.info(
+                f"[rs_mapper_lib] merge complete year={int(cfg.year)} index={str(cfg.index)}: "
+                f"written={len(written)} skipped_windows={skipped} (empty={empty_windows})"
+            )
         return {
             "workdir": workdir,
             "year": cfg.year,
@@ -269,21 +339,12 @@ class MergeService:
         filelist = sorted(Path(f"{workdir}/{sensor}/{year}").glob(f"*.{index}.tif"))
         pruned: List[str] = []
         for file in filelist:
-            # HLS naming: HLS.<S30|L30>.<tile>.<YYYYDDD>....<band>.tif
-            # Many scripts used split('.')[2] like "T50LKR.2025001" etc; keep robust:
-            parts = str(file.name).split(".")
-            if len(parts) < 4:
+            parsed = _parse_hls_yyyyddd_from_name(file.name)
+            if parsed is None:
                 continue
-            # The date token we normalized in mosaics is usually the 4th part (index 3) as YYYYDDD
-            # but some datasets place it elsewhere. Use first 7-digit token found.
-            date_token = None
-            for p in parts:
-                if len(p) >= 7 and p[:7].isdigit():
-                    date_token = p[:7]
-                    break
-            if not date_token:
+            year_file, doy_file = parsed
+            if int(year_file) != int(year):
                 continue
-            doy_file = int(date_token[4:7])
 
             if overlap and doy != 0:
                 if (doy_file >= max(doy - frequency, 0)) and (doy_file < min(doy + frequency, 365)):
@@ -323,12 +384,11 @@ class MergeService:
 
         all_files = [*s30_files, *l30_files]
         if not all_files:
+            # merge_year skips empty windows before calling merge_doy; keep this as debug guard.
             if self.logger:
-                self.logger.warning(
-                    f"No input files found for merge: "
-                    f"workdir={workdir}, year={year}, doy={doy}, index={index}. "
-                    f"Expected to find *.{index}.tif in {workdir}/S30/{year} or {workdir}/L30/{year}. "
-                    f"Check that Step 1 (download) completed successfully and Step 2 'mosaic' and 'indices' steps produced output."
+                self.logger.debug(
+                    f"merge_doy called with no inputs: workdir={workdir}, year={year}, "
+                    f"doy={doy}, index={index}"
                 )
             return None
 
