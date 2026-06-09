@@ -4,4 +4,5 @@ RUN apt-get update && apt-get install -y \
     gdal-bin \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --chmod=755 scripts/init_geofence_schema.sh /docker-entrypoint-initdb.d/10_geofence_schema.sh
 COPY --chmod=755 scripts/import_boundaries.sh /docker-entrypoint-initdb.d/20_import_boundaries.sh

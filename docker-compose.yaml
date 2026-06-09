@@ -25,6 +25,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-rice_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rice_password}
       POSTGRES_DB: ${POSTGRES_DB:-rice_monitoring}
+      GEOFENCE_SCHEMA: ${GEOFENCE_SCHEMA:-geofence}
       PGDATA: /var/lib/postgresql/data/pgdata
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
@@ -207,6 +208,12 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-rice_password}
       # JNDI Resource name: defaults to jdbc/<POSTGRES_DB> (see deploy/geoserver/entrypoint.sh)
       - POSTGRES_JNDI_RESOURCE_NAME=${POSTGRES_JNDI_RESOURCE_NAME:-jdbc/${POSTGRES_DB:-rice_monitoring}}
+      # GeoFence embedded server (deploy/geoserver/geofence-datasource-ovr.properties.template)
+      - GEOFENCE_ENABLED=${GEOFENCE_ENABLED:-true}
+      - GEOFENCE_SCHEMA=${GEOFENCE_SCHEMA:-geofence}
+      - INSTALL_EXTENSIONS=${INSTALL_EXTENSIONS:-true}
+      - STABLE_EXTENSIONS=${STABLE_EXTENSIONS:-geofence-server,querylayer}
+      - CORS_ENABLED=${CORS_ENABLED:-false}
     volumes:
       - geoserver_data:/var/local/geoserver
       - ./data/results/inference:/var/local/geoserver/data/inference:ro
