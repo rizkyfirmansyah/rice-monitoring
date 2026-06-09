@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Tomcat per-app context for GeoServer (/geoserver).
+  Rendered at container start from POSTGRES_* env vars (see entrypoint.sh).
+
+  Resource name must match:
+    - POSTGRES_JNDI_RESOURCE_NAME (default jdbc/<POSTGRES_DB>)
+    - res-ref-name in web.xml
+    - jndiReferenceName in GeoServer store: java:comp/env/<POSTGRES_JNDI_RESOURCE_NAME>
+-->
+<Context>
+    <Resource
+        name="${POSTGRES_JNDI_RESOURCE_NAME}"
+        auth="Container"
+        type="javax.sql.DataSource"
+        factory="org.apache.tomcat.jdbc.pool.DataSourceFactory"
+        driverClassName="org.postgresql.Driver"
+        url="jdbc:postgresql://${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
+        username="${POSTGRES_USERNAME}"
+        password="${POSTGRES_PASSWORD}"
+        maxTotal="20"
+        maxIdle="10"
+        minIdle="0"
+        maxWaitMillis="10000"
+        testOnBorrow="true"
+        validationQuery="SELECT 1"
+    />
+</Context>

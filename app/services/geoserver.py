@@ -1,4 +1,5 @@
 """GeoServer REST API client for publishing layers"""
+import os
 import requests
 from requests.auth import HTTPBasicAuth
 from pathlib import Path
@@ -306,13 +307,79 @@ class GeoServerClient:
             logger.warning("Failed to delete layer '%s': %s", layer_ref, exc)
             return False
 
+    @staticmethod
+    def _jndi_reference_name(resource_name: str) -> str:
+        """Normalize Tomcat Resource name to GeoServer jndiReferenceName."""
+        name = str(resource_name or "").strip()
+        if not name:
+            name = "jdbc/rice_monitoring"
+        if name.startswith("java:"):
+            return name
+        name = name.lstrip("/")
+        return f"java:comp/env/{name}"
+
+    @staticmethod
+    def _postgres_jndi_enabled() -> bool:
+        raw = os.environ.get("POSTGRES_JNDI_ENABLED", "true")
+        return str(raw).strip().lower() not in ("0", "false", "no", "off")
+
+    def create_postgis_jndi_datastore(
+        self,
+        store_name: str,
+        *,
+        jndi_resource_name: Optional[str] = None,
+        schema: str = "public",
+    ) -> bool:
+        """Create a PostGIS (JNDI) datastore backed by Tomcat context.xml Resource."""
+        workspace_name = self.workspace
+        try:
+            self._request("GET", f"workspaces/{workspace_name}/datastores/{store_name}.json")
+            logger.info(f"Data store '{store_name}' already exists")
+            return True
+        except requests.exceptions.HTTPError:
+            pass
+
+        resource = (
+            jndi_resource_name
+            or os.environ.get("POSTGRES_JNDI_RESOURCE_NAME")
+            or f"jdbc/{os.environ.get('POSTGRES_DB', 'rice_monitoring')}"
+        )
+        jndi_ref = self._jndi_reference_name(resource)
+
+        try:
+            xml = f"""<dataStore>
+                <name>{store_name}</name>
+                <type>PostGIS (JNDI)</type>
+                <enabled>true</enabled>
+                <connectionParameters>
+                    <entry key="dbtype">postgis</entry>
+                    <entry key="jndiReferenceName">{jndi_ref}</entry>
+                    <entry key="schema">{schema}</entry>
+                    <entry key="validate connections">true</entry>
+                    <entry key="Expose primary keys">true</entry>
+                </connectionParameters>
+            </dataStore>"""
+            self._request("POST", f"workspaces/{workspace_name}/datastores", data=xml)
+            logger.info(
+                f"Created PostGIS JNDI data store '{store_name}' (jndiReferenceName={jndi_ref})"
+            )
+            return True
+        except Exception as e:
+            logger.error(f"Failed to create PostGIS JNDI data store: {e}")
+            return False
+
     def create_postgis_datastore(
         self,
         store_name: str,
         db_url: str,
         schema: str = "public",
+        *,
+        use_jndi: Optional[bool] = None,
     ) -> bool:
-        """Create a PostGIS datastore from a SQLAlchemy-style DATABASE_URL."""
+        """Create a PostGIS datastore (JNDI when POSTGRES_JNDI_ENABLED, else direct JDBC)."""
+        if use_jndi if use_jndi is not None else self._postgres_jndi_enabled():
+            return self.create_postgis_jndi_datastore(store_name, schema=schema)
+
         workspace_name = self.workspace
         try:
             self._request("GET", f"workspaces/{workspace_name}/datastores/{store_name}.json")
