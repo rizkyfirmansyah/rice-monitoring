@@ -684,14 +684,21 @@ class PipelineOrchestrator:
         artifact_type: str = "file",
         collection: Optional[str] = None,
         extra: Optional[Dict[str, Any]] = None,
+        max_paths: int = 250,
     ) -> None:
         """
         Best-effort insert into `pipeline_artifacts` for observability + cleanup wiring.
+        Large Step-1 downloads can list thousands of files; cap inserts to avoid blocking
+        job completion on slow filesystem stat + bulk DB writes.
         """
         try:
             from app.database import PipelineArtifact
 
-            for p in paths or []:
+            all_paths = [str(p) for p in (paths or []) if str(p).strip()]
+            if len(all_paths) > int(max_paths):
+                all_paths = all_paths[: int(max_paths)]
+
+            for p in all_paths:
                 pp = Path(str(p))
                 if not pp.exists():
                     continue
@@ -715,12 +722,33 @@ class PipelineOrchestrator:
                     extra=extra or None,
                 )
                 self.db_session.add(row)
-            self.db_session.commit()
+            if all_paths:
+                self.db_session.commit()
         except Exception:
             try:
                 self.db_session.rollback()
             except Exception:
                 pass
+
+    @staticmethod
+    def _summarize_download_paths(paths: List[str], *, max_stored: int = 200) -> Dict[str, Any]:
+        """Keep job_metadata bounded when Step-1 downloads thousands of granules."""
+        items = [str(p) for p in (paths or []) if str(p).strip()]
+        total = len(items)
+        if total <= int(max_stored):
+            return {
+                "downloaded_files": items,
+                "downloaded_filenames": [Path(p).name for p in items],
+                "downloaded_files_total": total,
+                "downloaded_files_truncated": False,
+            }
+        head = items[: int(max_stored)]
+        return {
+            "downloaded_files": head,
+            "downloaded_filenames": [Path(p).name for p in head],
+            "downloaded_files_total": total,
+            "downloaded_files_truncated": True,
+        }
 
     def _refresh_env(self):
         """
@@ -1044,6 +1072,7 @@ class PipelineOrchestrator:
             std_logger.info(f"Completed unified download job {job.id}")
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.utcnow()
+            path_summary = self._summarize_download_paths(list(result.downloaded_files or []))
             job.job_metadata = self._with_resolution_metadata({
                 "collection": collection,
                 "collections": list(result.collections),
@@ -1054,9 +1083,17 @@ class PipelineOrchestrator:
                 "results_by_collection": result.results_by_collection,
                 "granules_found": result.granules_found,
                 "files_downloaded": result.files_downloaded,
-                "downloaded_files": result.downloaded_files,
-                "downloaded_filenames": [Path(str(p)).name for p in (result.downloaded_files or [])],
+                **path_summary,
             }, config)
+            # Commit terminal status before artifact bookkeeping so the pipeline waiter
+            # (and UI) do not stay "running" while thousands of files are stat'd/inserted.
+            self.db_session.commit()
+            if std_logger:
+                std_logger.info(
+                    f"Sentinel download job {job.id} marked completed "
+                    f"(files_downloaded={result.files_downloaded}, "
+                    f"paths_stored={len(path_summary.get('downloaded_files') or [])})"
+                )
 
             # Best-effort: record downloaded files as pipeline artifacts (pipeline_id may be unknown here).
             try:

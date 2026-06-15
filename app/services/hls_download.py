@@ -264,7 +264,17 @@ class SentinelToolkitService:
             return ok
 
         def _s1_tif_is_usable(tif_path: Path) -> bool:
-            return _nonempty_file(tif_path) and _s1_tif_is_fully_readable(tif_path)
+            """Fast metadata/sample check for skip-existing (avoid full-file GDAL decode per scene)."""
+            if not _nonempty_file(tif_path):
+                return False
+            from app.services.rs_mapper_lib.s1_validate import validate_s1_geotiff_readable
+
+            ok, err = validate_s1_geotiff_readable(tif_path)
+            if not ok and self.logger:
+                self.logger.warning(
+                    f"[sentinel_toolkit_lib] S1 GeoTIFF failed quick validation: {tif_path.name} — {err[:300]}"
+                )
+            return ok
 
         def _remove_corrupt_s1_tif(tif_path: Path) -> None:
             if self.logger:
@@ -306,7 +316,7 @@ class SentinelToolkitService:
 
             local_tif = local_zip.with_suffix(".tif")
             if local_tif.exists() and local_tif.stat().st_size > 0:
-                if _s1_tif_is_fully_readable(local_tif):
+                if _s1_tif_is_usable(local_tif):
                     return {"zip": str(local_zip), "tif": str(local_tif), "status": "exists"}
                 if self.logger:
                     self.logger.warning(
