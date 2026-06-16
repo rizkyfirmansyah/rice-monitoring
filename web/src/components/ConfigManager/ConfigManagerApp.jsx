@@ -1127,7 +1127,6 @@ const ConfigManagerApp = () => {
       const apiUrl = API_BASE_URL || '';
 
       const sourceIsPhenology = String(datasetSource || 'inference').toLowerCase() === 'phenology';
-      const selectedAoiSlug = slugifyAoiNames(pipelineRequest.aoi || 'Tabanan');
       const body = {
         name: sourceIsPhenology ? 'publish_phenology_to_geoserver' : 'publish_to_geoserver',
         pipeline_id: pipelineIdRef ? Number(pipelineIdRef) : null,
@@ -1153,12 +1152,7 @@ const ConfigManagerApp = () => {
               years: pipelineRequest.years || null,
               months: Array.isArray(pipelineRequest.months) ? pipelineRequest.months.join(',') : null,
               geoserver_postgis_publish: true,
-              geoserver_store_name: sourceIsPhenology
-                ? 'rice_phenology'
-                : `${selectedAoiSlug}_rice_classification`,
-              geoserver_table_name: sourceIsPhenology
-                ? null
-                : `${selectedAoiSlug}_rice_classification`,
+              geoserver_store_name: sourceIsPhenology ? 'rice_phenology' : 'inference_store',
               geoserver_schema: 'public',
               geoserver_style_profile: sourceIsPhenology ? 'phenology_stages' : null,
               ...(datasetSource === 'inference' && selectedStep3JobId && {

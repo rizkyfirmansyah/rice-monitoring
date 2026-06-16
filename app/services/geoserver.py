@@ -1,5 +1,6 @@
 """GeoServer REST API client for publishing layers"""
 import os
+import re
 import requests
 from requests.auth import HTTPBasicAuth
 from pathlib import Path
@@ -332,6 +333,9 @@ class GeoServerClient:
     ) -> bool:
         """Create a PostGIS (JNDI) datastore backed by Tomcat context.xml Resource."""
         workspace_name = self.workspace
+        store_name = re.sub(r"[^0-9A-Za-z_]+", "_", str(store_name or "").strip()).strip("_")
+        if not store_name:
+            store_name = "inference_store"
         try:
             self._request("GET", f"workspaces/{workspace_name}/datastores/{store_name}.json")
             logger.info(f"Data store '{store_name}' already exists")
@@ -480,7 +484,7 @@ class GeoServerClient:
                     try:
                         self._request(
                             "POST",
-                            f"workspaces/{workspace_name}/datastores/{store_name}/featuretypes",
+                            f"workspaces/{workspace_name}/datastores/{store_name}/featuretypes?configure=all",
                             data=xml,
                         )
                         published = True

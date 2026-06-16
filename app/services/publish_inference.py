@@ -149,6 +149,52 @@ def _sanitize_table_name(name: str) -> str:
     return safe or "rice_classification"
 
 
+def _sanitize_store_name(name: Optional[str], *, default: str = "inference_store") -> str:
+    safe = re.sub(r"[^0-9A-Za-z_]+", "_", str(name or "").strip()).strip("_").lower()
+    if not safe or safe in {"rice_classification", "rice"}:
+        return default
+    return safe
+
+
+def _layer_name_from_tif(tif_path: Path) -> str:
+    stem = tif_path.stem
+    for suffix in ("_class_xgb", "_phenology", "_rice_extent"):
+        if stem.lower().endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    return stem.strip("_") or "inference"
+
+
+def _postgis_table_name_for_layer(layer_name: str, *, is_phenology: bool = False) -> str:
+    if is_phenology:
+        return _sanitize_table_name(layer_name)
+    return _sanitize_table_name(f"{layer_name}_rice_classification")
+
+
+def _resolve_postgis_table_name(
+    layer_name: str,
+    geoserver_table_name: Optional[str],
+    *,
+    is_phenology: bool = False,
+) -> str:
+    """Table written by upsert must match the table published to GeoServer."""
+    derived = _postgis_table_name_for_layer(layer_name, is_phenology=is_phenology)
+    if not geoserver_table_name:
+        return derived
+    candidate = _sanitize_table_name(geoserver_table_name)
+    # Empty AOI slug in UI becomes "_rice_classification" -> "rice_classification".
+    if candidate == "rice_classification" and not is_phenology:
+        return derived
+    if candidate == derived:
+        return candidate
+    logger.warning(
+        "[publish_inference] geoserver_table_name=%r does not match derived table %r; using derived",
+        geoserver_table_name,
+        derived,
+    )
+    return derived
+
+
 def _upsert_postgis(
     *,
     gdf: "gpd.GeoDataFrame",
@@ -501,16 +547,13 @@ def _publish_postgis_table(
         logger.error("GeoServer client is unavailable for PostGIS publish")
         return False
 
-    table_name = (
-        geoserver_table_name
-        or (
-            f"{layer_name}"
-            if is_phenology_profile
-            else f"{layer_name}_rice_classification"
-        )
+    table_name = _resolve_postgis_table_name(
+        layer_name,
+        geoserver_table_name,
+        is_phenology=is_phenology_profile,
     )
-    native_table_name = _sanitize_table_name(table_name)
-    store_name = (
+    native_table_name = table_name
+    store_name = _sanitize_store_name(
         geoserver_store_name
         or os.environ.get("GEOSERVER_STORE_NAME")
         or settings.GEOSERVER_STORE_NAME
@@ -520,6 +563,13 @@ def _publish_postgis_table(
     if not db_url:
         logger.error("GeoServer PostGIS publish skipped (DATABASE_URL is missing)")
         return False
+
+    logger.info(
+        "Publishing PostGIS table '%s' via store '%s' (layer stem '%s')",
+        native_table_name,
+        store_name,
+        layer_name,
+    )
 
     if not geoserver_client.create_postgis_datastore(store_name, db_url, schema=geoserver_schema):
         logger.error("GeoServer PostGIS datastore creation failed for store '%s'", store_name)
@@ -681,9 +731,14 @@ def publish_tif_as_vector(
             if not dt:
                 ts = datetime.utcfromtimestamp(tif_path.stat().st_mtime)
                 dt = ts.strftime("%Y-%m-%d")
+            table_name = _resolve_postgis_table_name(
+                layer_name,
+                geoserver_table_name,
+                is_phenology=False,
+            )
             _upsert_postgis(
                 gdf=gdf,
-                table_name=f"{layer_name}_rice_classification",
+                table_name=table_name,
                 pipeline_id=pipeline_id,
                 date_str=dt,
                 layer_name=layer_name,
@@ -891,8 +946,16 @@ def process_inference_results(
     logger.info(f"Found {len(tif_files)} inference files to process")
     
     for tif_path in tif_files:
-        # Extract layer name from filename (e.g., "Gianyar_class_xgb" -> "Gianyar")
-        layer_name = tif_path.stem.replace("_class_xgb", "").replace("_", "_")
+        layer_name = _layer_name_from_tif(tif_path)
+        is_phenology_profile = _is_phenology_profile(
+            tif_path=tif_path,
+            style_profile=geoserver_style_profile,
+        )
+        resolved_table_name = _resolve_postgis_table_name(
+            layer_name,
+            geoserver_table_name,
+            is_phenology=is_phenology_profile,
+        )
         
         try:
             if output_format in ("vector", "postgis"):
@@ -916,11 +979,7 @@ def process_inference_results(
                     geoserver_store_name,
                     geoserver_style_profile,
                     geoserver_schema,
-                    geoserver_table_name,
-                )
-                is_phenology_profile = _is_phenology_profile(
-                    tif_path=tif_path,
-                    style_profile=geoserver_style_profile,
+                    resolved_table_name,
                 )
                 should_publish_postgis = bool(geoserver_postgis_publish)
                 if should_publish_postgis:
@@ -929,7 +988,7 @@ def process_inference_results(
                         layer_name=layer_name,
                         geoserver_store_name=geoserver_store_name,
                         geoserver_schema=geoserver_schema,
-                        geoserver_table_name=geoserver_table_name,
+                        geoserver_table_name=resolved_table_name,
                         is_phenology_profile=is_phenology_profile,
                     )
                     if geoserver_publish_ok:
