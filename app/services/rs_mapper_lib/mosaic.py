@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import re
-import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -12,15 +11,13 @@ import rasterio
 from rasterio.crs import CRS
 from rasterio.io import MemoryFile
 from rasterio.merge import merge
-from rasterio.warp import Resampling, calculate_default_transform, reproject, transform_bounds
-from rasterio.windows import Window, from_bounds, transform as window_transform
+from rasterio.warp import Resampling, calculate_default_transform, reproject
+from rasterio.mask import mask as rio_mask
 
 from .utils import (
-    aoi_bbox_wgs84_from_shapefile,
     iter_date_doy_dirs,
     normalize_aoi_names,
     normalize_workdir,
-    safe_window_intersection,
 )
 from .utils import sanitize_rasterio_profile_for_write
 
@@ -38,6 +35,111 @@ def _decode_hls_qa(qa_array: np.ndarray) -> np.ndarray:
 
 def _qa_path_for(band_path: str) -> str:
     return re.sub(r"\.B\d{2}\.tif$", ".Fmask.tif", band_path)
+
+
+def _load_aoi_geometries(
+    *,
+    shp_path: Path,
+    aoi_names: List[str],
+    district_field: str,
+    dst_crs: CRS,
+) -> Optional[List[Any]]:
+    """District geometries for AOI names, reprojected to dst_crs."""
+    try:
+        import geopandas as gpd
+    except ImportError:
+        return None
+    if not shp_path.exists() or not aoi_names:
+        return None
+
+    gdf = gpd.read_file(shp_path)
+    if getattr(gdf, "empty", True):
+        return None
+
+    field = district_field if district_field in gdf.columns else None
+    if field is None:
+        for cand in ("district", "name", "NAME", "District", "DISTRICT"):
+            if cand in gdf.columns:
+                field = cand
+                break
+    if not field:
+        return None
+
+    wanted = {" ".join(str(x).strip().lower().split()) for x in aoi_names if str(x).strip()}
+    if not wanted:
+        return None
+    gdf = gdf[
+        gdf[field]
+        .astype(str)
+        .map(lambda v: " ".join(str(v).strip().lower().split()))
+        .isin(wanted)
+    ]
+    if getattr(gdf, "empty", True):
+        return None
+
+    if gdf.crs is None:
+        gdf = gdf.set_crs("EPSG:4326")
+    try:
+        gdf = gdf.to_crs(dst_crs)
+    except Exception:
+        return None
+
+    geoms = [g for g in gdf.geometry if g is not None and not g.is_empty]
+    return geoms or None
+
+
+def _clip_mosaic_to_aoi(
+    mosaic: np.ndarray,
+    out_trans: Any,
+    *,
+    dst_crs: CRS,
+    geoms: List[Any],
+    band: str,
+    date_doy: str,
+    logger: Optional[Any],
+) -> tuple[np.ndarray, Any]:
+    """Crop merged mosaic to district geometries; keep full extent when disjoint."""
+    h, w = int(mosaic.shape[1]), int(mosaic.shape[2])
+    arr = mosaic[0] if mosaic.ndim == 3 else mosaic
+    profile = {
+        "driver": "GTiff",
+        "crs": dst_crs,
+        "transform": out_trans,
+        "width": w,
+        "height": h,
+        "count": 1,
+        "dtype": arr.dtype,
+        "nodata": np.nan,
+    }
+
+    try:
+        with MemoryFile() as mem:
+            with mem.open(**profile) as ds:
+                ds.write(arr, 1)
+                clipped, clipped_transform = rio_mask(
+                    ds,
+                    geoms,
+                    crop=True,
+                    filled=True,
+                    nodata=np.nan,
+                )
+    except Exception as e:
+        if logger:
+            logger.warning(
+                f"mosaic AOI geometry clip failed band={band} date={date_doy}: {e}; "
+                "keeping full mosaic extent"
+            )
+        return mosaic, out_trans
+
+    if clipped.size == 0 or clipped.shape[1] <= 0 or clipped.shape[2] <= 0:
+        if logger:
+            logger.warning(
+                f"mosaic AOI geometry clip empty band={band} date={date_doy}; "
+                "keeping full mosaic extent"
+            )
+        return mosaic, out_trans
+
+    return clipped, clipped_transform
 
 
 @dataclass(frozen=True)
@@ -200,56 +302,35 @@ class HLSMosaicer:
             if not vshp.exists():
                 fb = Path("/app/data/boundaries/administrative/district.shp")
                 vshp = fb if fb.exists() else vshp
-            clip_bounds = aoi_bbox_wgs84_from_shapefile(
+            geoms = _load_aoi_geometries(
                 shp_path=vshp,
                 aoi_names=aoi_list,
                 district_field=str(cfg.district_field or "district"),
+                dst_crs=dst_crs,
             )
-            if clip_bounds is not None:
-                west, south, east, north = clip_bounds
+            if geoms:
                 try:
-                    x0, y0, x1, y1 = transform_bounds(
-                        CRS.from_epsg(4326), dst_crs, west, south, east, north, densify_pts=21
+                    mosaic, out_trans = _clip_mosaic_to_aoi(
+                        mosaic,
+                        out_trans,
+                        dst_crs=dst_crs,
+                        geoms=geoms,
+                        band=band,
+                        date_doy=date_doy,
+                        logger=self.logger,
                     )
-                except Exception:
-                    x0, y0, x1, y1 = transform_bounds(CRS.from_epsg(4326), dst_crs, west, south, east, north)
-                h, w = int(mosaic.shape[1]), int(mosaic.shape[2])
-                bounds_win = from_bounds(x0, y0, x1, y1, out_trans)
-                win = safe_window_intersection(bounds_win, Window(0, 0, w, h))
-                if win is None:
+                except Exception as e:
                     if self.logger:
                         self.logger.warning(
-                            f"mosaic AOI clip empty window band={band} date={date_doy} "
-                            f"bounds_wgs84={clip_bounds} mosaic_shape=({h},{w}) "
-                            f"bounds_win={bounds_win}; keeping full mosaic extent"
+                            f"mosaic AOI clip failed band={band} date={date_doy}: {e}; "
+                            "keeping full mosaic extent"
                         )
-                else:
-                    # Keep array slicing and geotransform strictly aligned:
-                    # build an integer window first, then use the SAME window for both.
-                    row_off = max(0, int(math.floor(win.row_off)))
-                    col_off = max(0, int(math.floor(win.col_off)))
-                    row_max = min(h, int(math.ceil(win.row_off + win.height)))
-                    col_max = min(w, int(math.ceil(win.col_off + win.width)))
-                    int_h = max(0, row_max - row_off)
-                    int_w = max(0, col_max - col_off)
-                    if int_h <= 0 or int_w <= 0:
-                        if self.logger:
-                            self.logger.warning(
-                                f"mosaic AOI clip produced non-positive integer window band={band} date={date_doy} "
-                                f"raw_window={win}"
-                            )
-                    else:
-                        win_i = Window(col_off=col_off, row_off=row_off, width=int_w, height=int_h)
-                        mosaic = mosaic[:, row_off:row_max, col_off:col_max]
-                        out_trans = window_transform(win_i, out_trans)
-                    if self.logger:
-                        self.logger.debug(
-                            f"mosaic AOI clip band={band} date={date_doy} window=({row_off},{col_off},{row_max},{col_max})"
-                        )
-            elif self.logger:
-                self.logger.warning(
-                    f"mosaic AOI clip skipped (no bbox match) band={band} date={date_doy} aoi={aoi_list} shp={vshp}"
-                )
+            else:
+                if self.logger:
+                    self.logger.warning(
+                        f"mosaic AOI clip skipped (no geometry match) band={band} date={date_doy} "
+                        f"aoi={aoi_list} shp={vshp}"
+                    )
 
         first_profile.update(
             {

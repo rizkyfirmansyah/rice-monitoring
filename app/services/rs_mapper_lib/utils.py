@@ -12,15 +12,20 @@ def safe_window_intersection(a: Any, b: Any) -> Optional[Any]:
     """
     Return rasterio window intersection, or None when windows are disjoint.
 
-    rasterio raises ValueError('Intersection is empty') when row/col ranges do not overlap.
+    Uses manual overlap math so we never rely on rasterio's Window.intersection(),
+    which raises rasterio.errors.WindowError (not ValueError) when disjoint.
     """
-    try:
-        win = a.intersection(b)
-    except ValueError:
+    from rasterio.windows import Window
+
+    col_off = max(float(a.col_off), float(b.col_off))
+    row_off = max(float(a.row_off), float(b.row_off))
+    col_end = min(float(a.col_off) + float(a.width), float(b.col_off) + float(b.width))
+    row_end = min(float(a.row_off) + float(a.height), float(b.row_off) + float(b.height))
+    width = col_end - col_off
+    height = row_end - row_off
+    if width <= 0 or height <= 0:
         return None
-    if win.width <= 0 or win.height <= 0:
-        return None
-    return win
+    return Window(col_off=col_off, row_off=row_off, width=width, height=height)
 
 
 def is_truthy(v: Optional[str]) -> bool:
