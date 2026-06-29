@@ -107,6 +107,31 @@ export const clampFrequencyDays = (value, fallback = DEFAULT_FREQUENCY_DAYS) => 
   return Math.max(MIN_FREQUENCY_DAYS, n);
 };
 
+/** Step-2 merged HLS directory: mosaic_imageries/{frequency}day/{year}/ */
+export const resolveHlsMergedDir = ({
+  baseDir = '/app/data',
+  variables = {},
+  frequencyDays,
+  dataYear,
+} = {}) => {
+  const root = String(
+    variables.VALID_VALUES_DATA_DIR || `${String(baseDir).replace(/\/$/, '')}/mosaic_imageries`
+  ).replace(/\/$/, '');
+  const freq = clampFrequencyDays(
+    frequencyDays ?? variables.VALID_VALUES_FREQUENCY ?? DEFAULT_FREQUENCY_DAYS
+  );
+  const year = parseInt(dataYear ?? variables.DATA_YEAR ?? variables.HLS_YEAR ?? '2024', 10);
+  const yr = Number.isFinite(year) ? year : 2024;
+  return `${root}/${freq}day/${yr}`;
+};
+
+export const resolveValidValuesNdviCog = ({ baseDir = '/app/data', variables = {}, dataYear } = {}) => {
+  const root = String(baseDir).replace(/\/$/, '');
+  const year = parseInt(dataYear ?? variables.DATA_YEAR ?? variables.HLS_YEAR ?? '2024', 10);
+  const yr = Number.isFinite(year) ? year : 2024;
+  return `${root}/ndvi/valid_values_NDVI_${yr}_COG.tif`;
+};
+
 export const parseCsvInts = (value) => {
   if (!value || !String(value).trim()) return null;
   const parts = String(value)

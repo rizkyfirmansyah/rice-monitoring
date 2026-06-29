@@ -19,6 +19,8 @@ import {
   MIN_FREQUENCY_DAYS,
   DEFAULT_FREQUENCY_DAYS,
   clampFrequencyDays,
+  resolveHlsMergedDir,
+  resolveValidValuesNdviCog,
 } from './utils';
 
 const SAFE_WORKER_DEFAULT = 1;
@@ -1044,6 +1046,22 @@ const ConfigManagerApp = () => {
         (selectedStep2JobId && String(selectedStep2JobId).startsWith('pipeline_') ? selectedStep2JobId.replace('pipeline_', '') : null) ||
         step3Pipeline?.id ||
         null;
+      const phenologyYears = resolveSelectedYears();
+      const phenologyDataYear = Number(phenologyYears[phenologyYears.length - 1] || variables.DATA_YEAR || new Date().getFullYear());
+      const hlsMergeFrequency = clampFrequencyDays(
+        pipelineRequest.frequency ?? variables.VALID_VALUES_FREQUENCY ?? DEFAULT_FREQUENCY_DAYS
+      );
+      const hlsMergedDir = resolveHlsMergedDir({
+        baseDir,
+        variables,
+        frequencyDays: hlsMergeFrequency,
+        dataYear: phenologyDataYear,
+      });
+      const ndviCogPath = resolveValidValuesNdviCog({
+        baseDir,
+        variables,
+        dataYear: phenologyDataYear,
+      });
 
       const body = {
         name: 'step4_rice_phenology',
@@ -1066,6 +1084,12 @@ const ConfigManagerApp = () => {
                     composite_days: Number(pipelineRequest.phenology_composite_days || 30),
                     composite_agg: String(pipelineRequest.phenology_composite_agg || 'median'),
                     thresholds: normalizedThresholds,
+                    data_year: phenologyDataYear,
+                    rs_year: phenologyDataYear,
+                    frequency: hlsMergeFrequency,
+                    hls_merge_frequency: hlsMergeFrequency,
+                    hls_merged_dir: hlsMergedDir,
+                    ndvi_cog_path: ndviCogPath,
                   },
                 },
               ],

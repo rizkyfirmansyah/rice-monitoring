@@ -174,6 +174,45 @@ class RiceMapperPaths:
     def phenology_model_joblib(self) -> Path:
         return self.phenology_dir / f"{self.aoi_slug}_phenology_xgb.joblib"
 
+    @property
+    def mosaic_imageries_root(self) -> Path:
+        """Root of Step-2 merged HLS rasters (VALID_VALUES_DATA_DIR or mosaic_imageries/)."""
+        from app.services import config_store
+
+        raw = config_store.get_str("VALID_VALUES_DATA_DIR", "").strip()
+        if raw:
+            p = Path(raw)
+            return p if p.is_absolute() else self.base / p
+        return self.base / "mosaic_imageries"
+
+    def hls_merged_dir(
+        self,
+        *,
+        year: Optional[int] = None,
+        frequency_days: Optional[int] = None,
+    ) -> Path:
+        """
+        Step-2 merge output directory for HLS DOY-window rasters.
+
+        Layout: mosaic_imageries/{frequency}day/{year}/merged_*_doy*.tif
+        Used by phenology to map NDVI/LSWI band indices to acquisition dates.
+        """
+        from app.services import config_store
+
+        yr = int(year if year is not None else config_store.get_int("DATA_YEAR", 2024))
+        freq = int(
+            frequency_days
+            if frequency_days is not None
+            else config_store.get_int("VALID_VALUES_FREQUENCY", 30)
+        )
+        return self.mosaic_imageries_root / f"{freq}day" / str(yr)
+
+    def valid_values_ndvi_cog(self, *, year: Optional[int] = None) -> Path:
+        from app.services import config_store
+
+        yr = int(year if year is not None else config_store.get_int("DATA_YEAR", 2024))
+        return self.ndvi_dir / f"valid_values_NDVI_{yr}_COG.tif"
+
     def ensure_dirs(self) -> None:
         for p in (
             self.logs_dir,

@@ -1415,6 +1415,38 @@ class RiceInferenceService:
                         )
                     ),
                 )
+                phenology_data_year = int(
+                    step_cfg.get("data_year")
+                    or step_cfg.get("rs_year")
+                    or config_store.get_int("DATA_YEAR", 2024)
+                )
+                hls_merge_frequency = int(
+                    step_cfg.get("hls_merge_frequency")
+                    or step_cfg.get("frequency")
+                    or config_store.get_int("VALID_VALUES_FREQUENCY", 30)
+                )
+                hls_merged_dir_cfg = step_cfg.get("hls_merged_dir") or step_cfg.get("HLS_MERGED_DIR")
+                hls_merged_dir = (
+                    Path(str(hls_merged_dir_cfg))
+                    if hls_merged_dir_cfg
+                    else p2.hls_merged_dir(
+                        year=phenology_data_year,
+                        frequency_days=hls_merge_frequency,
+                    )
+                )
+                ndvi_cog_cfg = step_cfg.get("ndvi_cog_path") or step_cfg.get("NDVI_COG_PATH")
+                ndvi_cog_path = (
+                    Path(str(ndvi_cog_cfg))
+                    if ndvi_cog_cfg
+                    else p2.valid_values_ndvi_cog(year=phenology_data_year)
+                )
+                if self.logger:
+                    self.logger.info(
+                        "[rice_mapper_lib] phenology: hls_merged_dir=%s data_year=%s merge_frequency=%sd",
+                        hls_merged_dir,
+                        phenology_data_year,
+                        hls_merge_frequency,
+                    )
                 result = run_phenology_classification(
                     step3_rice_extent_tif=step3_rice_extent_tif,
                     s1_ts_shards_dir=s1_ts_shards_dir,
@@ -1427,9 +1459,9 @@ class RiceInferenceService:
                     thresholds=thresholds,
                     template_tif=step_cfg.get("template_tif") or p2.template_tif,
                     pairs_index_csv=step_cfg.get("pairs_index_csv") or p2.pairs_index_csv,
-                    hls_merged_dir=step_cfg.get("hls_merged_dir"),
-                    ndvi_cog_path=step_cfg.get("ndvi_cog_path") or p2.ndvi_dir / f"valid_values_NDVI_{config_store.get_int('DATA_YEAR', 2024)}_COG.tif",
-                    data_year=int(step_cfg.get("data_year") or config_store.get_int("DATA_YEAR", 2024)),
+                    hls_merged_dir=hls_merged_dir,
+                    ndvi_cog_path=ndvi_cog_path,
+                    data_year=phenology_data_year,
                     use_xgboost=bool(step_cfg.get("use_xgboost", True)),
                     retrain_xgb=bool(step_cfg.get("retrain_xgb", False)),
                     logger=self.logger,

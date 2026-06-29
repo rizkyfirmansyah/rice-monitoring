@@ -25,7 +25,7 @@ from app.database import Base, engine, get_db, SessionLocal, Job, PipelineExecut
 from app.orchestrator import PipelineOrchestrator
 from app.config import settings
 from app.services import config_store
-from app.services.rice_mapper_lib.models.paths import slugify_aoi
+from app.services.rice_mapper_lib.models.paths import RiceMapperPaths, slugify_aoi
 
 # Create tables on startup
 Base.metadata.create_all(bind=engine)
@@ -685,6 +685,16 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
         aoi_slug = slugify_aoi([aoi])
         default_step3_rice_extent = str(Path(base_dir) / "results" / "inference" / f"{aoi_slug}_class_xgb.tif")
         step3_rice_extent_tif = str(req.phenology_step3_rice_extent_tif or default_step3_rice_extent).strip()
+        phenology_paths = RiceMapperPaths(base_dir=base_dir, aoi_names=[aoi])
+        phenology_data_year = int(rs_year)
+        hls_merge_frequency = int(req.frequency or config_store.get_int("VALID_VALUES_FREQUENCY", 30))
+        hls_merged_dir = str(
+            phenology_paths.hls_merged_dir(
+                year=phenology_data_year,
+                frequency_days=hls_merge_frequency,
+            )
+        )
+        ndvi_cog_path = str(phenology_paths.valid_values_ndvi_cog(year=phenology_data_year))
 
         steps.append(
             {
@@ -702,6 +712,12 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                                 "composite_days": composite_days,
                                 "composite_agg": agg,
                                 "thresholds": merged_thresholds,
+                                "data_year": phenology_data_year,
+                                "rs_year": phenology_data_year,
+                                "frequency": hls_merge_frequency,
+                                "hls_merge_frequency": hls_merge_frequency,
+                                "hls_merged_dir": hls_merged_dir,
+                                "ndvi_cog_path": ndvi_cog_path,
                             },
                         }
                     ],
