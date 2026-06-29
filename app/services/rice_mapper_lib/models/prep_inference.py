@@ -39,6 +39,9 @@ def run_prep_inference(
     script_base_dir: Optional[str] = None,
     data_year: Optional[int] = None,
     frequency_days: Optional[int] = None,
+    optical_source: Optional[str] = None,
+    ndvi_tif: Optional[str] = None,
+    lswi_tif: Optional[str] = None,
     logger: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
@@ -62,22 +65,41 @@ def run_prep_inference(
     Returns:
         Dict with keys: dem, ndvi, lswi (each result or None), ndvi_ok, lswi_ok (for script runs).
     """
+    from .optical_source import resolve_optical_stack_paths
+
     log = logger or std_logger
     base = script_base_dir or str(paths.base_dir)
     year = data_year or config_store.get_int(DATA_YEAR_KEY, 2024)
     results: Dict[str, Any] = {"dem": None, "ndvi": None, "lswi": None, "ndvi_ok": False, "lswi_ok": False}
+
+    ndvi_stack, lswi_stack, sensor_label = resolve_optical_stack_paths(
+        paths, year=int(year), optical_source=optical_source
+    )
+    ndvi_input = ndvi_tif or str(ndvi_stack)
+    lswi_input = lswi_tif or str(lswi_stack)
+    results["optical_sensor"] = sensor_label
+    results["ndvi_stack"] = ndvi_input
+    results["lswi_stack"] = lswi_input
 
     if run_dem:
         results["dem"] = run_dem_prep_inference(paths=paths, logger=log)
 
     if run_ndvi:
         results["ndvi"] = run_ndvi_prep_inference(
-            paths=paths, data_year=year, frequency_days=frequency_days, logger=log
+            paths=paths,
+            ndvi_tif=ndvi_input,
+            data_year=year,
+            frequency_days=frequency_days,
+            logger=log,
         )
 
     if run_lswi:
         results["lswi"] = run_lswi_prep_inference(
-            paths=paths, data_year=year, frequency_days=frequency_days, logger=log
+            paths=paths,
+            lswi_tif=lswi_input,
+            data_year=year,
+            frequency_days=frequency_days,
+            logger=log,
         )
 
     if run_ndvi_script:

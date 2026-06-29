@@ -26,6 +26,7 @@ from app.orchestrator import PipelineOrchestrator
 from app.config import settings
 from app.services import config_store
 from app.services.rice_mapper_lib.models.paths import RiceMapperPaths, slugify_aoi
+from app.services.rice_mapper_lib.models.optical_source import infer_optical_source_from_flags
 
 # Create tables on startup
 Base.metadata.create_all(bind=engine)
@@ -603,6 +604,17 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
             patched_steps.append(st_copy)
         inference_steps = patched_steps
 
+    optical_source = infer_optical_source_from_flags(
+        s2_l2a_enabled=bool(req.s2_l2a_ndvi_enabled),
+        hls_enabled=bool(req.hls_preprocessing_enabled),
+    )
+    for st in inference_steps:
+        st_type = str(st.get("type") or st.get("name") or "").strip()
+        if st_type == "prep_inference":
+            st_cfg = dict(st.get("config") or {})
+            st_cfg["optical_source"] = optical_source
+            st["config"] = st_cfg
+
     steps: List[dict] = [
         {
             "name": "sentinel_download",
@@ -695,6 +707,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
             )
         )
         ndvi_cog_path = str(phenology_paths.valid_values_ndvi_cog(year=phenology_data_year))
+        s2_scenes_dir = str(phenology_paths.s2_scenes_dir(phenology_data_year))
 
         steps.append(
             {
@@ -718,6 +731,8 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                                 "hls_merge_frequency": hls_merge_frequency,
                                 "hls_merged_dir": hls_merged_dir,
                                 "ndvi_cog_path": ndvi_cog_path,
+                                "optical_source": optical_source,
+                                "s2_scenes_dir": s2_scenes_dir,
                             },
                         }
                     ],

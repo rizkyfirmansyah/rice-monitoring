@@ -324,7 +324,7 @@ export default function PipelineSequential({
         const candidates = items
           .filter((it) => !it?.is_dir && (
             source === "phenology"
-              ? /\.tif$/i.test(String(it?.path || ""))
+              ? /\.(tif|gpkg)$/i.test(String(it?.path || ""))
               : /_class_xgb\.tif$/i.test(String(it?.path || ""))
           ))
           .map((it) => ({
@@ -700,16 +700,16 @@ export default function PipelineSequential({
             <Card className="pipeline-s2-l2a-card border-primary shadow-sm mb-3">
               <Card.Header className="bg-primary bg-opacity-10 border-primary py-2 px-3">
                 <Card.Title as="h6" className="mb-0 text-primary fw-semibold">
-                  Sentinel-2 L2A — BOA NDVI
+                  Sentinel-2 L2A — BOA NDVI &amp; LSWI
                 </Card.Title>
                 <Card.Subtitle className="text-muted small mt-1 mb-0">
-                  Separate from HLS: per-scene cloud-masked NDVI and monthly composites under{' '}
+                  Per-scene cloud-masked NDVI + LSWI (B08/B11), temporal stacks for Steps 3–5 under{' '}
                   <code className="small">s2_l2a_ndvi/</code>
                 </Card.Subtitle>
               </Card.Header>
               <Card.Body className="py-3 px-3">
                 <div className="pipeline-checkbox mb-0">
-                  <label title="Sentinel-2 L2A BOA reflectance: per-scene cloud-masked NDVI and monthly min/median/max composites under data/s2_l2a_ndvi/.">
+                  <label title="Sentinel-2 L2A BOA: per-scene NDVI + LSWI, valid_values stacks, Step-3 parquets, and phenology time-series under data/s2_l2a_ndvi/.">
                     <input
                       className="me-2"
                       type="checkbox"
@@ -718,7 +718,7 @@ export default function PipelineSequential({
                         setPipelineRequest((prev) => ({ ...prev, s2_l2a_ndvi_enabled: e.target.checked }))
                       }
                     />
-                    Enable processing — masked scenes + temporal composites (min / median / max)
+                    Enable processing — masked NDVI/LSWI scenes + temporal stacks (Steps 2→5)
                   </label>
                 </div>
                 {pipelineRequest.s2_l2a_ndvi_enabled &&
@@ -1242,7 +1242,7 @@ export default function PipelineSequential({
                   }}
                   options={[
                     { value: 'inference', label: 'results/inference (*_class_xgb.tif)' },
-                    { value: 'phenology', label: 'results/phenology (*.tif)' },
+                    { value: 'phenology', label: 'results/phenology (*.tif, *.gpkg)' },
                   ]}
                   className="pipeline-input"
                   classNamePrefix="select"

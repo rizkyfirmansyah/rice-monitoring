@@ -17,8 +17,7 @@ from .io import (
     read_pairs_index,
     read_s1_shards_long,
     read_s2_parquet_to_long,
-    resolve_band_dates_from_cog,
-    resolve_band_dates_from_merged,
+    resolve_optical_band_dates,
 )
 from .profiles import build_phenology_profiles
 from .provenance import build_image_provenance, build_observation_provenance_link
@@ -43,6 +42,9 @@ def run_phenology_engine(
     data_year: Optional[int] = None,
     use_xgboost: bool = True,
     retrain_xgb: bool = False,
+    optical_source: str = "auto",
+    optical_sensor: Optional[str] = None,
+    s2_scenes_dir: Optional[str | Path] = None,
     logger: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
@@ -81,11 +83,33 @@ def run_phenology_engine(
             use_xgboost,
         )
 
-    band_dates: Dict[int, pd.Timestamp] = {}
-    if ndvi_cog_path:
-        band_dates = resolve_band_dates_from_cog(Path(ndvi_cog_path))
-    if not band_dates and hls_merged_dir and data_year:
-        band_dates = resolve_band_dates_from_merged(Path(hls_merged_dir), year=int(data_year), index="NDVI")
+    from ..optical_source import resolve_optical_source_mode, resolve_optical_stack_paths
+    from ..paths import RiceMapperPaths
+
+    data_base = Path(step3_rice_extent_tif).resolve().parents[2]
+    paths = RiceMapperPaths(base_dir=str(data_base), aoi_names=[aoi_slug])
+    phenology_data_year = int(data_year or datetime.utcnow().year)
+    optical_mode = resolve_optical_source_mode(optical_source)
+    if optical_sensor:
+        sensor_label = str(optical_sensor)
+        ndvi_cog_resolved = Path(ndvi_cog_path) if ndvi_cog_path else paths.valid_values_ndvi_cog(year=phenology_data_year)
+        lswi_cog_resolved = paths.valid_values_lswi_cog(year=phenology_data_year)
+    else:
+        ndvi_cog_resolved, lswi_cog_resolved, sensor_label = resolve_optical_stack_paths(
+            paths, year=phenology_data_year, optical_source=optical_mode
+        )
+        if not ndvi_cog_path:
+            ndvi_cog_path = ndvi_cog_resolved
+    s2_scenes = Path(s2_scenes_dir) if s2_scenes_dir else paths.s2_scenes_dir(phenology_data_year)
+
+    band_dates: Dict[int, pd.Timestamp] = resolve_optical_band_dates(
+        optical_sensor=sensor_label,
+        ndvi_cog_path=Path(ndvi_cog_path),
+        hls_merged_dir=Path(hls_merged_dir) if hls_merged_dir else None,
+        data_year=phenology_data_year,
+        s2_scenes_dir=s2_scenes if s2_scenes.is_dir() else None,
+        aoi_slug=str(aoi_slug),
+    )
 
     latest_candidates: list[pd.Timestamp] = []
 
@@ -136,6 +160,7 @@ def run_phenology_engine(
         s1_long=s1_long,
         composite_days=comp_days,
         composite_agg=comp_agg,
+        optical_sensor=sensor_label,
         logger=log,
     )
     profiles.to_parquet(out_profiles, index=False)
@@ -169,8 +194,9 @@ def run_phenology_engine(
     image_provenance = build_image_provenance(
         profiles=profiles,
         pairs_index_csv=Path(pairs_index_csv) if pairs_index_csv else Path(""),
-        hls_merged_dir=Path(hls_merged_dir) if hls_merged_dir else None,
-        data_year=data_year,
+        hls_merged_dir=Path(hls_merged_dir) if hls_merged_dir and sensor_label == "HLS" else None,
+        s2_scenes_dir=s2_scenes if s2_scenes.is_dir() else None,
+        data_year=phenology_data_year,
         composite_days=comp_days,
         logger=log,
     )
@@ -227,6 +253,8 @@ def run_phenology_engine(
         "out_combined_rule_hybrid_tif": str(out_phenology_tif),
         "out_combined_rule_features": str(out_features),
         "class_counts_hybrid": class_counts,
+        "optical_sensor": sensor_label,
+        "optical_source": optical_mode,
         "engine": "time_series_v2",
     }
 

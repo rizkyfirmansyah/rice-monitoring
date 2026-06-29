@@ -102,6 +102,9 @@ def run_phenology_classification(
     data_year: Optional[int] = None,
     use_xgboost: bool = True,
     retrain_xgb: bool = False,
+    optical_source: str = "auto",
+    optical_sensor: Optional[str] = None,
+    s2_scenes_dir: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Run the time-series phenology engine (replaces collapsed rule-only pipeline)."""
     log = logger or _get_self_logger()
@@ -122,6 +125,9 @@ def run_phenology_classification(
         data_year=data_year,
         use_xgboost=use_xgboost,
         retrain_xgb=retrain_xgb,
+        optical_source=optical_source,
+        optical_sensor=optical_sensor,
+        s2_scenes_dir=s2_scenes_dir,
         logger=log,
     )
 

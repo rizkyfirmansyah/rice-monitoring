@@ -751,6 +751,7 @@ class RiceInferenceService:
                 frequency_days = int(
                     step_cfg.get("frequency", config_store.get_int("VALID_VALUES_FREQUENCY", 30))
                 )
+                optical_source = step_cfg.get("optical_source") or config_store.get_str("OPTICAL_SOURCE", "auto")
                 result = run_prep_inference(
                     paths=p2,
                     run_dem=run_dem,
@@ -761,6 +762,9 @@ class RiceInferenceService:
                     script_base_dir=script_base,
                     data_year=data_year,
                     frequency_days=frequency_days,
+                    optical_source=optical_source,
+                    ndvi_tif=step_cfg.get("ndvi_tif"),
+                    lswi_tif=step_cfg.get("lswi_tif"),
                     logger=self.logger,
                 )
                 executed.append({"type": step_type, "ok": True, "result": result})
@@ -1415,6 +1419,8 @@ class RiceInferenceService:
                         )
                     ),
                 )
+                from .models.optical_source import resolve_optical_stack_paths
+
                 phenology_data_year = int(
                     step_cfg.get("data_year")
                     or step_cfg.get("rs_year")
@@ -1435,17 +1441,21 @@ class RiceInferenceService:
                     )
                 )
                 ndvi_cog_cfg = step_cfg.get("ndvi_cog_path") or step_cfg.get("NDVI_COG_PATH")
-                ndvi_cog_path = (
-                    Path(str(ndvi_cog_cfg))
-                    if ndvi_cog_cfg
-                    else p2.valid_values_ndvi_cog(year=phenology_data_year)
+                optical_source = step_cfg.get("optical_source") or config_store.get_str("OPTICAL_SOURCE", "auto")
+                ndvi_stack, lswi_stack, sensor_label = resolve_optical_stack_paths(
+                    p2, year=phenology_data_year, optical_source=optical_source
+                )
+                ndvi_cog_path = Path(str(ndvi_cog_cfg)) if ndvi_cog_cfg else ndvi_stack
+                s2_scenes_dir = Path(
+                    str(step_cfg.get("s2_scenes_dir") or p2.s2_scenes_dir(phenology_data_year))
                 )
                 if self.logger:
                     self.logger.info(
-                        "[rice_mapper_lib] phenology: hls_merged_dir=%s data_year=%s merge_frequency=%sd",
+                        "[rice_mapper_lib] phenology: optical_source=%s sensor=%s hls_merged_dir=%s s2_scenes=%s",
+                        optical_source,
+                        sensor_label,
                         hls_merged_dir,
-                        phenology_data_year,
-                        hls_merge_frequency,
+                        s2_scenes_dir,
                     )
                 result = run_phenology_classification(
                     step3_rice_extent_tif=step3_rice_extent_tif,
@@ -1462,6 +1472,8 @@ class RiceInferenceService:
                     hls_merged_dir=hls_merged_dir,
                     ndvi_cog_path=ndvi_cog_path,
                     data_year=phenology_data_year,
+                    optical_source=optical_source,
+                    s2_scenes_dir=s2_scenes_dir,
                     use_xgboost=bool(step_cfg.get("use_xgboost", True)),
                     retrain_xgb=bool(step_cfg.get("retrain_xgb", False)),
                     logger=self.logger,

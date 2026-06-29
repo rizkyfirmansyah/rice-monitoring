@@ -15,6 +15,7 @@ def build_phenology_profiles(
     s1_long: pd.DataFrame,
     composite_days: int,
     composite_agg: str = "median",
+    optical_sensor: str = "HLS",
     logger: Optional[Any] = None,
 ) -> pd.DataFrame:
     """
@@ -23,9 +24,10 @@ def build_phenology_profiles(
     """
     frames: List[pd.DataFrame] = []
 
+    optical_label = str(optical_sensor or "HLS")
     for sensor, df_long, val_col in (
-        ("HLS", ndvi_long, "ndvi"),
-        ("HLS", lswi_long, "lswi"),
+        (optical_label, ndvi_long, "ndvi"),
+        (optical_label, lswi_long, "lswi"),
         ("Sentinel-1", s1_long, None),
     ):
         if df_long is None or df_long.empty:

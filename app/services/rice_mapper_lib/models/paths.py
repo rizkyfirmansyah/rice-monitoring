@@ -213,6 +213,27 @@ class RiceMapperPaths:
         yr = int(year if year is not None else config_store.get_int("DATA_YEAR", 2024))
         return self.ndvi_dir / f"valid_values_NDVI_{yr}_COG.tif"
 
+    def valid_values_lswi_cog(self, *, year: Optional[int] = None) -> Path:
+        from app.services import config_store
+
+        yr = int(year if year is not None else config_store.get_int("DATA_YEAR", 2024))
+        return self.lswi_dir / f"valid_values_LSWI_{yr}_COG.tif"
+
+    def s2_l2a_root(self, year: int) -> Path:
+        return self.base / "s2_l2a_ndvi" / str(int(year))
+
+    def s2_aoi_dir(self, year: int) -> Path:
+        return self.s2_l2a_root(year) / self.aoi_slug
+
+    def s2_scenes_dir(self, year: int) -> Path:
+        return self.s2_aoi_dir(year) / "scenes"
+
+    def s2_valid_values_ndvi(self, year: int) -> Path:
+        return self.s2_aoi_dir(year) / f"valid_values_NDVI_{int(year)}.tif"
+
+    def s2_valid_values_lswi(self, year: int) -> Path:
+        return self.s2_aoi_dir(year) / f"valid_values_LSWI_{int(year)}.tif"
+
     def ensure_dirs(self) -> None:
         for p in (
             self.logs_dir,

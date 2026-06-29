@@ -125,6 +125,20 @@ export const resolveHlsMergedDir = ({
   return `${root}/${freq}day/${yr}`;
 };
 
+export const resolveS2ScenesDir = ({ baseDir = '/app/data', aoiSlug, dataYear, variables = {} } = {}) => {
+  const root = String(baseDir).replace(/\/$/, '');
+  const year = parseInt(dataYear ?? variables.DATA_YEAR ?? variables.HLS_YEAR ?? '2024', 10);
+  const yr = Number.isFinite(year) ? year : 2024;
+  const slug = slugifyAoiNames(aoiSlug || 'Tabanan');
+  return `${root}/s2_l2a_ndvi/${yr}/${slug}/scenes`;
+};
+
+export const resolveOpticalSource = ({ s2Enabled, hlsEnabled } = {}) => {
+  if (s2Enabled && !hlsEnabled) return 's2';
+  if (s2Enabled) return 'auto';
+  return 'hls';
+};
+
 export const resolveValidValuesNdviCog = ({ baseDir = '/app/data', variables = {}, dataYear } = {}) => {
   const root = String(baseDir).replace(/\/$/, '');
   const year = parseInt(dataYear ?? variables.DATA_YEAR ?? variables.HLS_YEAR ?? '2024', 10);

@@ -4,10 +4,11 @@ Sentinel-2 L2A BOA NDVI pipeline with Redis/RQ support.
 
 Workflow:
 1. Process each Sentinel-2 .SAFE / .zip scene
-2. Resample B04, B08, and SCL to 30m
+2. Resample B04, B08, B11, and SCL to 30m (template grid when provided)
 3. Apply SCL cloud/shadow masking
-4. Save masked NDVI per scene
-5. Create temporal composites: min, median, max
+4. Save masked NDVI and LSWI per scene
+5. Build temporal valid_values stacks (band descriptions = acquisition dates)
+6. Create temporal composites: min, median, max
 
 Run as CLI:
 python s2_ndvi_rq_pipeline.py process \
@@ -302,6 +303,18 @@ def resample_scl_to_match(scl_path: Path, reference_profile: dict):
     return data
 
 
+def calculate_lswi(nir: np.ndarray, swir: np.ndarray):
+    """LSWI = (NIR - SWIR) / (NIR + SWIR); matches HLS convention (B08 / B11)."""
+    nir = nir.astype(np.float32)
+    swir = swir.astype(np.float32)
+    denominator = nir + swir
+    lswi = np.full(nir.shape, np.nan, dtype=np.float32)
+    valid = denominator != 0
+    lswi[valid] = (nir[valid] - swir[valid]) / denominator[valid]
+    lswi[(lswi < -1) | (lswi > 1)] = np.nan
+    return lswi
+
+
 def calculate_ndvi(red: np.ndarray, nir: np.ndarray):
     red = red.astype(np.float32)
     nir = nir.astype(np.float32)
@@ -405,35 +418,43 @@ def process_single_scene(
 
         aoi_slug = sanitize_slug(aoi_name)
         output_path = scene_output_dir / f"{scene_name}_{aoi_slug}_NDVI_30m_masked.tif"
+        lswi_output_path = scene_output_dir / f"{scene_name}_{aoi_slug}_LSWI_30m_masked.tif"
         metadata_path = scene_output_dir / f"{scene_name}_{aoi_slug}_metadata.json"
 
-        if output_path.exists() and not overwrite:
+        if output_path.exists() and lswi_output_path.exists() and not overwrite:
             return {
                 "status": "skipped",
                 "scene": scene_name,
                 "output": str(output_path),
+                "lswi_output": str(lswi_output_path),
             }
 
         red_path = find_band(safe_dir, "B04")
         nir_path = find_band(safe_dir, "B08")
+        swir_path = find_band(safe_dir, "B11")
         scl_path = find_scl(safe_dir)
 
         template_profile = load_template_profile(template_tif)
         if template_profile is not None:
             red, profile = resample_band_to_template(red_path, template_profile)
             nir, _ = resample_band_to_template(nir_path, template_profile)
+            swir, _ = resample_band_to_template(swir_path, template_profile)
         else:
             red, profile = resample_band_to_30m(red_path)
             nir, _ = resample_band_to_30m(nir_path, dst_crs=profile["crs"])
+            swir, _ = resample_band_to_30m(swir_path, dst_crs=profile["crs"])
 
         scl = resample_scl_to_match(scl_path, profile)
 
         ndvi = calculate_ndvi(red, nir)
+        lswi = calculate_lswi(nir, swir)
         cloud_mask = create_strict_scl_mask(scl) if use_strict_scl else create_scl_mask(scl)
         cloud_mask = dilate_mask(cloud_mask, radius=cloud_dilation_px)
         ndvi[cloud_mask] = np.nan
+        lswi[cloud_mask] = np.nan
 
         ndvi, profile = clip_array_with_aoi(ndvi, profile, aoi_gdf)
+        lswi, _ = clip_array_with_aoi(lswi, profile, aoi_gdf)
 
         valid_pixels = int(np.count_nonzero(~np.isnan(ndvi)))
         total_pixels = int(ndvi.size)
@@ -457,10 +478,41 @@ def process_single_scene(
             },
         )
 
+        write_geotiff(
+            lswi,
+            profile,
+            lswi_output_path,
+            tags={
+                "index": "LSWI",
+                "formula": "(B08 - B11) / (B08 + B11)",
+                "resolution": "30m",
+                "cloud_mask": "SCL",
+                "masked_classes": ",".join(
+                    map(str, sorted(STRICT_SCL_MASK_CLASSES if use_strict_scl else SCL_MASK_CLASSES))
+                ),
+                "strict_scl": str(bool(use_strict_scl)).lower(),
+                "cloud_dilation_px": str(int(cloud_dilation_px)),
+                "valid_pixel_ratio": str(valid_ratio),
+            },
+        )
+
+        acq_dt = None
+        try:
+            from app.services.sentinel_toolkit_lib.s2_optical_timeseries import parse_scene_acquisition_date
+
+            acq_dt = parse_scene_acquisition_date(Path(scene_name + ".SAFE"))
+            if acq_dt is None:
+                acq_dt = parse_scene_acquisition_date(scene_path)
+        except Exception:
+            acq_dt = None
+
         metadata = {
             "scene": scene_name,
+            "scene_id": scene_name,
             "source": str(scene_path),
             "output": str(output_path),
+            "lswi_output": str(lswi_output_path),
+            "acquisition_date": acq_dt.strftime("%Y-%m-%d") if acq_dt else None,
             "valid_pixels": valid_pixels,
             "total_pixels": total_pixels,
             "valid_ratio": valid_ratio,
@@ -469,6 +521,7 @@ def process_single_scene(
             "cloud_dilation_px": int(cloud_dilation_px),
             "aoi_name": aoi_slug,
             "template_tif": str(template_tif) if template_tif else None,
+            "source_sensor": "Sentinel-2",
         }
 
         metadata_path.write_text(json.dumps(metadata, indent=2))
@@ -477,6 +530,7 @@ def process_single_scene(
             "status": "success",
             "scene": scene_name,
             "output": str(output_path),
+            "lswi_output": str(lswi_output_path),
             "valid_ratio": valid_ratio,
         }
 

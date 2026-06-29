@@ -2679,11 +2679,53 @@ class PipelineOrchestrator:
                                         aoi_name=one_aoi,
                                         year=int(year),
                                     )
+                                    stack_res: Dict[str, Any] = {}
+                                    try:
+                                        from app.services.sentinel_toolkit_lib.s2_optical_timeseries import (
+                                            build_valid_values_stacks_from_scenes,
+                                            copy_stacks_to_prep_cog_paths,
+                                        )
+
+                                        stack_res = build_valid_values_stacks_from_scenes(
+                                            scenes_dir=aoi_out / "scenes",
+                                            aoi_slug=slug,
+                                            year=int(year),
+                                            output_dir=aoi_out,
+                                        )
+                                        if stack_res.get("ok"):
+                                            ndvi_cog = Path(workdir) / "ndvi" / f"valid_values_NDVI_{int(year)}_COG.tif"
+                                            lswi_cog = Path(workdir) / "lswi" / f"valid_values_LSWI_{int(year)}_COG.tif"
+                                            copy_stacks_to_prep_cog_paths(
+                                                ndvi_stack=stack_res["ndvi"]["output"],
+                                                lswi_stack=stack_res["lswi"]["output"],
+                                                ndvi_cog_dest=ndvi_cog,
+                                                lswi_cog_dest=lswi_cog,
+                                            )
+                                            stack_res["copied_to"] = {
+                                                "ndvi_cog": str(ndvi_cog),
+                                                "lswi_cog": str(lswi_cog),
+                                            }
+                                            std_logger.info(
+                                                "[rs_preprocessing] S2 L2A optical stacks: ndvi_bands=%s lswi_bands=%s",
+                                                stack_res.get("ndvi", {}).get("band_count"),
+                                                stack_res.get("lswi", {}).get("band_count"),
+                                            )
+                                        else:
+                                            std_logger.warning(
+                                                "[rs_preprocessing] S2 L2A stack build incomplete: %s",
+                                                stack_res,
+                                            )
+                                    except Exception as stack_exc:
+                                        std_logger.warning(
+                                            "[rs_preprocessing] S2 L2A temporal stack build failed: %s",
+                                            stack_exc,
+                                        )
                                     per_aoi.append(
                                         {
                                             "aoi": one_aoi,
                                             "scenes": scene_res,
                                             "composites": comp_res,
+                                            "temporal_stacks": stack_res,
                                             "output_base": str(aoi_out),
                                         }
                                     )

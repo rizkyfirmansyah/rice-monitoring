@@ -21,6 +21,8 @@ import {
   clampFrequencyDays,
   resolveHlsMergedDir,
   resolveValidValuesNdviCog,
+  resolveS2ScenesDir,
+  resolveOpticalSource,
 } from './utils';
 
 const SAFE_WORKER_DEFAULT = 1;
@@ -1062,6 +1064,16 @@ const ConfigManagerApp = () => {
         variables,
         dataYear: phenologyDataYear,
       });
+      const s2ScenesDir = resolveS2ScenesDir({
+        baseDir,
+        aoiSlug: selectedAoi,
+        dataYear: phenologyDataYear,
+        variables,
+      });
+      const opticalSource = resolveOpticalSource({
+        s2Enabled: !!pipelineRequest.s2_l2a_ndvi_enabled,
+        hlsEnabled: pipelineRequest.hls_preprocessing_enabled !== false,
+      });
 
       const body = {
         name: 'step4_rice_phenology',
@@ -1090,6 +1102,8 @@ const ConfigManagerApp = () => {
                     hls_merge_frequency: hlsMergeFrequency,
                     hls_merged_dir: hlsMergedDir,
                     ndvi_cog_path: ndviCogPath,
+                    optical_source: opticalSource,
+                    s2_scenes_dir: s2ScenesDir,
                   },
                 },
               ],

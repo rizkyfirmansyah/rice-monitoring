@@ -165,7 +165,53 @@ def _parse_date_token(text: str) -> Optional[pd.Timestamp]:
     return None
 
 
-def read_pairs_index(pairs_csv: Path) -> pd.DataFrame:
+def resolve_band_dates_from_s2_scenes(scenes_dir: Path, *, aoi_slug: str = "") -> Dict[int, pd.Timestamp]:
+    """Map 1-based band order to acquisition dates from S2 scene NDVI filenames."""
+    from app.services.sentinel_toolkit_lib.s2_optical_timeseries import (
+        _collect_scene_index_files,
+        parse_scene_acquisition_date,
+    )
+
+    p = Path(scenes_dir)
+    if not p.exists():
+        return {}
+    slug = re.sub(r"[^a-z0-9]+", "_", str(aoi_slug or "").strip().lower()).strip("_")
+    if slug:
+        dated = _collect_scene_index_files(p, aoi_slug=slug, index_token="NDVI")
+    else:
+        dated = []
+        for fp in sorted(p.glob("*_NDVI_30m_masked.tif")):
+            dt = parse_scene_acquisition_date(fp)
+            if dt is not None:
+                dated.append((dt, fp))
+        dated.sort(key=lambda x: x[0])
+    return {i: pd.Timestamp(dt) for i, (dt, _) in enumerate(dated, start=1)}
+
+
+def resolve_optical_band_dates(
+    *,
+    optical_sensor: str,
+    ndvi_cog_path: Path,
+    hls_merged_dir: Optional[Path] = None,
+    data_year: Optional[int] = None,
+    s2_scenes_dir: Optional[Path] = None,
+    aoi_slug: str = "",
+) -> Dict[int, pd.Timestamp]:
+    """Resolve band-index → date map for NDVI/LSWI wide parquets."""
+    sensor = str(optical_sensor or "HLS").strip().lower()
+    if sensor in {"sentinel-2", "s2"}:
+        band_dates = resolve_band_dates_from_cog(ndvi_cog_path)
+        if band_dates:
+            return band_dates
+        if s2_scenes_dir:
+            return resolve_band_dates_from_s2_scenes(s2_scenes_dir, aoi_slug=aoi_slug)
+        return {}
+
+    band_dates = resolve_band_dates_from_cog(ndvi_cog_path)
+    if not band_dates and hls_merged_dir and data_year:
+        band_dates = resolve_band_dates_from_merged(Path(hls_merged_dir), year=int(data_year), index="NDVI")
+    return band_dates
+
     """Load S1 VV/VH pair index for scene provenance."""
     p = Path(pairs_csv)
     if not p.exists():
