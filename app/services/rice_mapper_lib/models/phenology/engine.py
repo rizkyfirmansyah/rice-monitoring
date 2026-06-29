@@ -14,7 +14,6 @@ from .classifier import PhenologyThresholds, classify_phenology
 from .features import build_composite_features, build_temporal_features
 from .io import (
     max_date_in_df,
-    read_pairs_index,
     read_s1_shards_long,
     read_s2_parquet_to_long,
     resolve_optical_band_dates,

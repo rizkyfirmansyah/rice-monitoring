@@ -212,6 +212,8 @@ def resolve_optical_band_dates(
         band_dates = resolve_band_dates_from_merged(Path(hls_merged_dir), year=int(data_year), index="NDVI")
     return band_dates
 
+
+def read_pairs_index(pairs_csv: Path) -> pd.DataFrame:
     """Load S1 VV/VH pair index for scene provenance."""
     p = Path(pairs_csv)
     if not p.exists():
