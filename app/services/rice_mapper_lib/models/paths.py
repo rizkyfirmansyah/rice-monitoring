@@ -154,6 +154,26 @@ class RiceMapperPaths:
         """merge_inference_to_tif output directory (final GeoTIFFs)."""
         return self.results_dir / "inference"
 
+    @property
+    def phenology_dir(self) -> Path:
+        return self.results_dir / "phenology"
+
+    @property
+    def phenology_profiles_parquet(self) -> Path:
+        return self.phenology_dir / "phenology_profiles.parquet"
+
+    @property
+    def phenology_timeseries_gpkg(self) -> Path:
+        return self.phenology_dir / "phenology_timeseries.gpkg"
+
+    @property
+    def phenology_image_provenance_parquet(self) -> Path:
+        return self.phenology_dir / "image_provenance.parquet"
+
+    @property
+    def phenology_model_joblib(self) -> Path:
+        return self.phenology_dir / f"{self.aoi_slug}_phenology_xgb.joblib"
+
     def ensure_dirs(self) -> None:
         for p in (
             self.logs_dir,
@@ -164,6 +184,7 @@ class RiceMapperPaths:
             self.dem_dir,
             self.data_dir,
             self.inference_out_dir,
+            self.phenology_dir,
         ):
             p.mkdir(parents=True, exist_ok=True)
 

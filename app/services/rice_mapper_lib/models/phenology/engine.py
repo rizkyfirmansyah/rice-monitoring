@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import gc
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import numpy as np
+import pandas as pd
+import rasterio
+
+from .classifier import PhenologyThresholds, classify_phenology
+from .features import build_composite_features, build_temporal_features
+from .io import (
+    max_date_in_df,
+    read_pairs_index,
+    read_s1_shards_long,
+    read_s2_parquet_to_long,
+    resolve_band_dates_from_cog,
+    resolve_band_dates_from_merged,
+)
+from .profiles import build_phenology_profiles
+from .provenance import build_image_provenance, build_observation_provenance_link
+from .trajectory import build_phenology_timeseries_gpkg
+
+
+def run_phenology_engine(
+    *,
+    step3_rice_extent_tif: str | Path,
+    s1_ts_shards_dir: str | Path,
+    s2_ndvi_parquet: str | Path,
+    s2_lswi_parquet: str | Path,
+    out_dir: str | Path,
+    aoi_slug: str = "Tabanan",
+    composite_days: int = 30,
+    composite_agg: str = "median",
+    thresholds: Optional[PhenologyThresholds] = None,
+    template_tif: Optional[str | Path] = None,
+    pairs_index_csv: Optional[str | Path] = None,
+    hls_merged_dir: Optional[str | Path] = None,
+    ndvi_cog_path: Optional[str | Path] = None,
+    data_year: Optional[int] = None,
+    use_xgboost: bool = True,
+    retrain_xgb: bool = False,
+    logger: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Time-series aware phenology engine.
+
+    Pipeline:
+      1. Load NDVI / LSWI / S1 observations (preserve dates + sensors)
+      2. Build phenology_profiles.parquet
+      3. Engineer temporal features
+      4. XGBoost classification with probability + temporal attribution
+      5. Write explainable outputs, trajectory GPKG, provenance tables
+      6. Emit backward-compatible classification GeoTIFF
+    """
+    log = logger
+    step3_rice_extent_tif = Path(step3_rice_extent_tif)
+    s1_ts_shards_dir = Path(s1_ts_shards_dir)
+    s2_ndvi_parquet = Path(s2_ndvi_parquet)
+    s2_lswi_parquet = Path(s2_lswi_parquet)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if not step3_rice_extent_tif.exists():
+        raise FileNotFoundError(f"Step-3 rice extent GeoTIFF not found: {step3_rice_extent_tif}")
+
+    thr = thresholds or PhenologyThresholds()
+    comp_days = max(1, int(composite_days))
+    comp_agg = str(composite_agg or "median").strip().lower() or "median"
+    tpl_path = Path(template_tif) if template_tif else step3_rice_extent_tif
+
+    if log:
+        log.info(
+            "Starting time-series phenology engine aoi=%s composite_days=%s agg=%s xgb=%s",
+            aoi_slug,
+            comp_days,
+            comp_agg,
+            use_xgboost,
+        )
+
+    band_dates: Dict[int, pd.Timestamp] = {}
+    if ndvi_cog_path:
+        band_dates = resolve_band_dates_from_cog(Path(ndvi_cog_path))
+    if not band_dates and hls_merged_dir and data_year:
+        band_dates = resolve_band_dates_from_merged(Path(hls_merged_dir), year=int(data_year), index="NDVI")
+
+    latest_candidates: list[pd.Timestamp] = []
+
+    t0 = time.perf_counter()
+    ndvi_long = read_s2_parquet_to_long(s2_ndvi_parquet, "ndvi", band_dates=band_dates or None)
+    ndvi_max = max_date_in_df(ndvi_long)
+    if ndvi_max is not None:
+        latest_candidates.append(ndvi_max)
+    if log:
+        log.info("Loaded NDVI: rows=%s elapsed=%.2fs", len(ndvi_long), time.perf_counter() - t0)
+
+    t0 = time.perf_counter()
+    lswi_long = read_s2_parquet_to_long(s2_lswi_parquet, "lswi", band_dates=band_dates or None)
+    lswi_max = max_date_in_df(lswi_long)
+    if lswi_max is not None:
+        latest_candidates.append(lswi_max)
+    if log:
+        log.info("Loaded LSWI: rows=%s elapsed=%.2fs", len(lswi_long), time.perf_counter() - t0)
+
+    t0 = time.perf_counter()
+    s1_long = read_s1_shards_long(s1_ts_shards_dir)
+    s1_max = max_date_in_df(s1_long)
+    if s1_max is not None:
+        latest_candidates.append(s1_max)
+    if log:
+        log.info("Loaded S1: rows=%s elapsed=%.2fs", len(s1_long), time.perf_counter() - t0)
+
+    latest_yyyymm = (
+        max(latest_candidates).strftime("%Y%m")
+        if latest_candidates
+        else datetime.utcnow().strftime("%Y%m")
+    )
+
+    prefix = f"{aoi_slug}_phenology_s1s2_{comp_days}d_{latest_yyyymm}"
+    out_profiles = out_dir / "phenology_profiles.parquet"
+    out_temporal_features = out_dir / f"{prefix}_temporal_features.parquet"
+    out_classification = out_dir / f"{prefix}_classification.parquet"
+    out_features = out_dir / f"{prefix}_features.parquet"
+    out_phenology_tif = out_dir / f"{prefix}.tif"
+    out_timeseries_gpkg = out_dir / "phenology_timeseries.gpkg"
+    out_image_provenance = out_dir / "image_provenance.parquet"
+    out_obs_provenance = out_dir / f"{prefix}_observation_provenance.parquet"
+    model_path = out_dir / f"{aoi_slug}_phenology_xgb.joblib"
+
+    profiles = build_phenology_profiles(
+        ndvi_long=ndvi_long,
+        lswi_long=lswi_long,
+        s1_long=s1_long,
+        composite_days=comp_days,
+        composite_agg=comp_agg,
+        logger=log,
+    )
+    profiles.to_parquet(out_profiles, index=False)
+    if log:
+        log.info("Saved phenology profiles: %s", out_profiles)
+
+    del ndvi_long, lswi_long, s1_long
+    gc.collect()
+
+    temporal_features = build_temporal_features(profiles, logger=log)
+    temporal_features.to_parquet(out_temporal_features, index=False)
+
+    composite_summary = build_composite_features(profiles, composite_days=comp_days, composite_agg=comp_agg)
+
+    classification = classify_phenology(
+        temporal_features=temporal_features,
+        profiles=profiles,
+        composite_summary=composite_summary,
+        thresholds=thr,
+        model_path=model_path,
+        use_xgboost=use_xgboost,
+        retrain_xgb=retrain_xgb,
+        logger=log,
+    )
+
+    # Rich features parquet (temporal + classification)
+    features = temporal_features.merge(classification, on="pixel_id", how="left")
+    features.to_parquet(out_features, index=False)
+    classification.to_parquet(out_classification, index=False)
+
+    image_provenance = build_image_provenance(
+        profiles=profiles,
+        pairs_index_csv=Path(pairs_index_csv) if pairs_index_csv else Path(""),
+        hls_merged_dir=Path(hls_merged_dir) if hls_merged_dir else None,
+        data_year=data_year,
+        composite_days=comp_days,
+        logger=log,
+    )
+    image_provenance.to_parquet(out_image_provenance, index=False)
+
+    obs_provenance = build_observation_provenance_link(
+        profiles=profiles,
+        classification=classification,
+        image_provenance=image_provenance,
+    )
+    obs_provenance.to_parquet(out_obs_provenance, index=False)
+
+    build_phenology_timeseries_gpkg(
+        profiles=profiles,
+        classification=classification,
+        template_tif=tpl_path,
+        out_gpkg=out_timeseries_gpkg,
+        logger=log,
+    )
+
+    class_counts = _write_phenology_raster(
+        step3_rice_extent_tif=step3_rice_extent_tif,
+        classification=classification,
+        out_phenology_tif=out_phenology_tif,
+    )
+
+    if log:
+        log.info(
+            "Phenology engine completed aoi=%s tif=%s profiles=%s gpkg=%s",
+            aoi_slug,
+            out_phenology_tif,
+            out_profiles,
+            out_timeseries_gpkg,
+        )
+
+    return {
+        "aoi_slug": str(aoi_slug),
+        "step3_rice_extent_tif": str(step3_rice_extent_tif),
+        "s1_ts_shards_dir": str(s1_ts_shards_dir),
+        "s2_ndvi_parquet": str(s2_ndvi_parquet),
+        "s2_lswi_parquet": str(s2_lswi_parquet),
+        "composite_days": int(comp_days),
+        "composite_agg": str(comp_agg),
+        "out_phenology_tif": str(out_phenology_tif),
+        "out_phenology_features": str(out_features),
+        "out_phenology_profiles": str(out_profiles),
+        "out_temporal_features": str(out_temporal_features),
+        "out_classification": str(out_classification),
+        "out_timeseries_gpkg": str(out_timeseries_gpkg),
+        "out_image_provenance": str(out_image_provenance),
+        "out_observation_provenance": str(out_obs_provenance),
+        "out_phenology_model": str(model_path),
+        "out_combined_rule_tif": str(out_phenology_tif),
+        "out_combined_rule_hybrid_tif": str(out_phenology_tif),
+        "out_combined_rule_features": str(out_features),
+        "class_counts_hybrid": class_counts,
+        "engine": "time_series_v2",
+    }
+
+
+def _write_phenology_raster(
+    *,
+    step3_rice_extent_tif: Path,
+    classification: pd.DataFrame,
+    out_phenology_tif: Path,
+) -> Dict[int, int]:
+    with rasterio.open(step3_rice_extent_tif) as src:
+        step3_arr = src.read(1)
+        out_profile = src.profile.copy()
+        h, w = src.height, src.width
+
+    pheno_combined = np.zeros((h, w), dtype=np.uint8)
+    valid_feat = classification[classification["phenology_stage"] > 0].copy()
+    if not valid_feat.empty:
+        pid = valid_feat["pixel_id"].to_numpy(dtype=np.int64)
+        rows = pid // np.int64(w)
+        cols = pid % np.int64(w)
+        stage_vals = valid_feat["phenology_stage"].to_numpy(dtype=np.uint8)
+        ok = (rows >= 0) & (rows < h) & (cols >= 0) & (cols < w)
+        pheno_combined[rows[ok], cols[ok]] = stage_vals[ok]
+
+    step3_rice = np.isfinite(step3_arr) & (step3_arr == 1)
+    pheno_masked = np.where(step3_rice, pheno_combined, 0).astype(np.uint8)
+
+    out_profile.update({"count": 1, "dtype": rasterio.uint8, "compress": "lzw", "nodata": 0})
+    with rasterio.open(out_phenology_tif, "w", **out_profile) as dst:
+        dst.write(pheno_masked, 1)
+
+    return {int(k): int(v) for k, v in zip(*np.unique(pheno_masked, return_counts=True))}

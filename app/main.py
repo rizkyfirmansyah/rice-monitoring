@@ -1586,6 +1586,72 @@ def preview_phenology_table(
     }
 
 
+@app.get("/api/results/phenology/classification-preview")
+def preview_phenology_classification(
+    file_name: Optional[str] = None,
+    sample_limit: int = 20,
+):
+    """
+    Preview explainable phenology classification parquet outputs.
+
+    Returns per-pixel class_name, confidence_score, temporal attribution,
+    and supporting_observations JSON for traceability.
+    """
+    import pandas as pd
+
+    phenology_dir = _results_dir_for("phenology")
+    if not phenology_dir.exists():
+        return {"exists": False, "items": [], "sample": []}
+
+    candidates = sorted(phenology_dir.glob("*_classification.parquet"))
+    if not candidates:
+        return {
+            "exists": True,
+            "base_dir": str(phenology_dir),
+            "available_files": [],
+            "sample": [],
+        }
+
+    selected = Path(file_name) if file_name else candidates[-1]
+    if not selected.is_absolute():
+        selected = phenology_dir / selected.name
+    if not selected.exists() or selected.suffix != ".parquet":
+        raise HTTPException(status_code=404, detail=f"Classification parquet not found: {selected.name}")
+
+    lim = max(1, min(int(sample_limit), 500))
+    df = pd.read_parquet(selected)
+    cols = [
+        c
+        for c in (
+            "pixel_id",
+            "class_name",
+            "confidence_score",
+            "start_date",
+            "peak_date",
+            "end_date",
+            "phenology_stage",
+            "supporting_observations",
+        )
+        if c in df.columns
+    ]
+    sample = df[cols].head(lim).to_dict(orient="records") if cols else []
+
+    aggregates = []
+    if "class_name" in df.columns:
+        counts = df["class_name"].value_counts(dropna=False)
+        aggregates = [{"class_name": str(k), "pixel_count": int(v)} for k, v in counts.items()]
+
+    return {
+        "exists": True,
+        "base_dir": str(phenology_dir),
+        "file": str(selected.relative_to(phenology_dir)),
+        "available_files": [p.name for p in candidates],
+        "row_count": int(len(df)),
+        "aggregates": aggregates,
+        "sample": sample,
+    }
+
+
 @app.delete("/api/results/inference", status_code=200)
 def delete_inference_outputs():
     """Delete all files and directories under results/inference"""

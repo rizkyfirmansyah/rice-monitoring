@@ -1425,6 +1425,13 @@ class RiceInferenceService:
                     composite_days=int(step_cfg.get("composite_days", 30)),
                     composite_agg=str(step_cfg.get("composite_agg", "median")),
                     thresholds=thresholds,
+                    template_tif=step_cfg.get("template_tif") or p2.template_tif,
+                    pairs_index_csv=step_cfg.get("pairs_index_csv") or p2.pairs_index_csv,
+                    hls_merged_dir=step_cfg.get("hls_merged_dir"),
+                    ndvi_cog_path=step_cfg.get("ndvi_cog_path") or p2.ndvi_dir / f"valid_values_NDVI_{config_store.get_int('DATA_YEAR', 2024)}_COG.tif",
+                    data_year=int(step_cfg.get("data_year") or config_store.get_int("DATA_YEAR", 2024)),
+                    use_xgboost=bool(step_cfg.get("use_xgboost", True)),
+                    retrain_xgb=bool(step_cfg.get("retrain_xgb", False)),
                     logger=self.logger,
                 )
                 executed.append({"type": step_type, "ok": True, "result": result})
@@ -1449,7 +1456,17 @@ class RiceInferenceService:
             result = item.get("result")
             if not isinstance(result, dict):
                 continue
-            for key in ("out_phenology_tif", "out_combined_rule_tif", "out_combined_rule_hybrid_tif"):
+            for key in (
+                "out_phenology_tif",
+                "out_combined_rule_tif",
+                "out_combined_rule_hybrid_tif",
+                "out_phenology_profiles",
+                "out_classification",
+                "out_timeseries_gpkg",
+                "out_image_provenance",
+                "out_observation_provenance",
+                "out_temporal_features",
+            ):
                 p = result.get(key)
                 if p and str(p) not in outputs:
                     outputs.append(str(p))

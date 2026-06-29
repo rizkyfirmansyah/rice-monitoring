@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import re
+from calendar import monthrange
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import pandas as pd
+import rasterio
+
+
+def read_s2_parquet_to_long(
+    parquet_path: Path,
+    value_name: str,
+    *,
+    band_dates: Optional[Dict[int, pd.Timestamp]] = None,
+) -> pd.DataFrame:
+    """Supports long (pixel_id,date,val) and wide (pixel_id,val_b*) formats."""
+    p = Path(parquet_path)
+    if not p.exists():
+        return pd.DataFrame(columns=["pixel_id", "date", value_name, "t_index", "grid_id"])
+
+    df = pd.read_parquet(p)
+    if df.empty:
+        return pd.DataFrame(columns=["pixel_id", "date", value_name, "t_index", "grid_id"])
+
+    grid_col = next((c for c in ("grid_id", "gridid", "grid_id_code") if c in df.columns), None)
+    base_cols = ["pixel_id"]
+    if grid_col:
+        base_cols.append(grid_col)
+
+    if {"pixel_id", "date", value_name}.issubset(df.columns):
+        out = df[base_cols + ["date", value_name]].copy()
+        out["date"] = pd.to_datetime(out["date"], errors="coerce")
+        out = out.dropna(subset=["pixel_id", "date"])
+        out["t_index"] = (out["date"].astype("int64") // 10**9).astype("int64")
+        if grid_col and grid_col != "grid_id":
+            out = out.rename(columns={grid_col: "grid_id"})
+        elif "grid_id" not in out.columns:
+            out["grid_id"] = pd.NA
+        return out
+
+    band_cols = sorted([c for c in df.columns if c.startswith(f"{value_name}_b")])
+    if "pixel_id" in df.columns and band_cols:
+        id_vars = list(base_cols)
+        melted = df[id_vars + band_cols].melt(
+            id_vars=id_vars, var_name="band", value_name=value_name
+        )
+        melted["t_index"] = (
+            melted["band"].str.replace(f"{value_name}_b", "", regex=False).astype("int64")
+        )
+        if band_dates:
+            melted["date"] = melted["t_index"].map(
+                lambda i: band_dates.get(int(i), pd.NaT)
+            )
+        else:
+            melted["date"] = pd.NaT
+        if grid_col and grid_col != "grid_id":
+            melted = melted.rename(columns={grid_col: "grid_id"})
+        elif "grid_id" not in melted.columns:
+            melted["grid_id"] = pd.NA
+        return melted.drop(columns=["band"]).sort_values(["pixel_id", "t_index"])
+
+    raise KeyError(
+        f"Unsupported format in {p}. Expected long (pixel_id,date,{value_name}) or wide {value_name}_b*"
+    )
+
+
+def read_s1_shards_long(ts_shards_dir: Path) -> pd.DataFrame:
+    files = sorted(ts_shards_dir.glob("ts_slice_*.parquet"))
+    if not files:
+        return pd.DataFrame(columns=["pixel_id", "date", "vv", "vh", "vv_minus_vh", "grid_id"])
+
+    parts = []
+    for p in files:
+        df_one: Optional[pd.DataFrame] = None
+        try:
+            df_one = pd.read_parquet(p, columns=["pixel_id", "date", "VV_sg", "VH_sg"])
+            df_one = df_one.rename(columns={"VV_sg": "vv", "VH_sg": "vh"})
+        except Exception:
+            try:
+                df_one = pd.read_parquet(p, columns=["pixel_id", "date", "VV_12d", "VH_12d"])
+                df_one = df_one.rename(columns={"VV_12d": "vv", "VH_12d": "vh"})
+            except Exception as e:
+                raise KeyError(
+                    f"S1 shard missing VV/VH columns (need VV_sg/VH_sg or VV_12d/VH_12d): {p}"
+                ) from e
+        parts.append(df_one)
+
+    df = pd.concat(parts, ignore_index=True)
+    if df.empty or "date" not in df.columns:
+        return pd.DataFrame(columns=["pixel_id", "date", "vv", "vh", "vv_minus_vh", "grid_id"])
+
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df = df.dropna(subset=["pixel_id", "date"]).copy()
+    out = df[["pixel_id", "date", "vv", "vh"]].copy()
+    out["vv_minus_vh"] = out["vv"] - out["vh"]
+    out["grid_id"] = pd.NA
+    return out.sort_values(["pixel_id", "date"])
+
+
+def resolve_band_dates_from_cog(cog_path: Path) -> Dict[int, pd.Timestamp]:
+    """Map 1-based band index to observation date from raster band descriptions."""
+    p = Path(cog_path)
+    if not p.exists():
+        return {}
+    out: Dict[int, pd.Timestamp] = {}
+    with rasterio.open(p) as src:
+        for b in range(1, src.count + 1):
+            desc = (src.descriptions[b - 1] or "").strip()
+            if not desc:
+                continue
+            ts = _parse_date_token(desc)
+            if ts is not None:
+                out[b] = ts
+    return out
+
+
+def resolve_band_dates_from_merged(
+    merged_dir: Path,
+    *,
+    year: int,
+    index: str = "NDVI",
+) -> Dict[int, pd.Timestamp]:
+    """Map band order to composite-window start dates from merged DOY rasters."""
+    pattern = f"merged_{index}_{int(year)}_doy*.tif"
+    med_files = sorted(
+        p
+        for p in merged_dir.glob(pattern)
+        if not any(s in p.stem for s in ("_min", "_max", "_amp"))
+    )
+    out: Dict[int, pd.Timestamp] = {}
+    for i, med_path in enumerate(med_files, start=1):
+        m = re.search(r"doy(\d{3})$", med_path.stem)
+        if not m:
+            continue
+        doy = int(m.group(1))
+        dt = date(int(year), 1, 1) + timedelta(days=doy)
+        out[i] = pd.Timestamp(dt)
+    return out
+
+
+def _parse_date_token(text: str) -> Optional[pd.Timestamp]:
+    for pat in (
+        r"(20\d{2}-\d{2}-\d{2})",
+        r"(20\d{2})(\d{2})(\d{2})",
+        r"doy(\d{3})",
+    ):
+        m = re.search(pat, text)
+        if not m:
+            continue
+        try:
+            if m.lastindex == 1 and "-" in m.group(1):
+                return pd.to_datetime(m.group(1))
+            if m.lastindex == 3:
+                return pd.to_datetime(f"{m.group(1)}-{m.group(2)}-{m.group(3)}")
+            if text.lower().startswith("doy") or "doy" in text.lower():
+                year_m = re.search(r"(20\d{4})", text)
+                yr = int(year_m.group(1)) if year_m else date.today().year
+                doy = int(m.group(1))
+                return pd.Timestamp(date(yr, 1, 1) + timedelta(days=doy))
+        except Exception:
+            continue
+    return None
+
+
+def read_pairs_index(pairs_csv: Path) -> pd.DataFrame:
+    """Load S1 VV/VH pair index for scene provenance."""
+    p = Path(pairs_csv)
+    if not p.exists():
+        return pd.DataFrame(
+            columns=["pair_key", "date", "vv_path", "vh_path", "scene_id", "source_sensor"]
+        )
+    df = pd.read_csv(p)
+    if df.empty:
+        return pd.DataFrame(
+            columns=["pair_key", "date", "vv_path", "vh_path", "scene_id", "source_sensor"]
+        )
+    out = df.copy()
+    if "pair_key" not in out.columns:
+        out["pair_key"] = out.index.astype(str)
+    out["date"] = pd.to_datetime(out.get("date"), errors="coerce")
+    out["scene_id"] = out["pair_key"].astype(str)
+    out["source_sensor"] = "Sentinel-1"
+    return out
+
+
+def max_date_in_df(df: Optional[pd.DataFrame]) -> Optional[pd.Timestamp]:
+    if df is None or df.empty or "date" not in df.columns:
+        return None
+    dt = pd.to_datetime(df["date"], errors="coerce")
+    if dt.empty:
+        return None
+    one_max = dt.max()
+    return None if pd.isna(one_max) else one_max
+
+
+def composite_window_bounds(
+    obs_date: pd.Timestamp, composite_days: int
+) -> Tuple[pd.Timestamp, pd.Timestamp]:
+    """Return [start, end] for the composite bucket containing obs_date."""
+    if pd.isna(obs_date):
+        return pd.NaT, pd.NaT
+    day_num = int(obs_date.normalize().timestamp() // 86400)
+    bucket_start = (day_num // composite_days) * composite_days
+    start = pd.to_datetime(bucket_start, unit="D", origin="unix")
+    end = start + pd.Timedelta(days=composite_days - 1)
+    return start, end

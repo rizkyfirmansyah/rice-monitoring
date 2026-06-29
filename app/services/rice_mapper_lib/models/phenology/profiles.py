@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+import numpy as np
+import pandas as pd
+
+from .io import composite_window_bounds
+
+
+def build_phenology_profiles(
+    *,
+    ndvi_long: pd.DataFrame,
+    lswi_long: pd.DataFrame,
+    s1_long: pd.DataFrame,
+    composite_days: int,
+    composite_agg: str = "median",
+    logger: Optional[Any] = None,
+) -> pd.DataFrame:
+    """
+    Merge NDVI, LSWI, and S1 observations into a unified long-form profile table.
+    Each row is one pixel × observation date × source sensor.
+    """
+    frames: List[pd.DataFrame] = []
+
+    for sensor, df_long, val_col in (
+        ("HLS", ndvi_long, "ndvi"),
+        ("HLS", lswi_long, "lswi"),
+        ("Sentinel-1", s1_long, None),
+    ):
+        if df_long is None or df_long.empty:
+            continue
+        part = _sensor_profiles(
+            df_long,
+            value_col=val_col,
+            source_sensor=sensor,
+            composite_days=composite_days,
+            composite_agg=composite_agg,
+        )
+        if not part.empty:
+            frames.append(part)
+
+    if not frames:
+        return _empty_profiles()
+
+    profiles = pd.concat(frames, ignore_index=True)
+    profiles = _merge_profiles_by_pixel_date(profiles)
+    profiles = profiles.sort_values(["pixel_id", "observation_date", "source_sensor"]).reset_index(
+        drop=True
+    )
+    if logger:
+        logger.info(
+            "Built phenology profiles: rows=%s pixels=%s",
+            len(profiles),
+            profiles["pixel_id"].nunique(),
+        )
+    return profiles
+
+
+def _empty_profiles() -> pd.DataFrame:
+    return pd.DataFrame(
+        columns=[
+            "pixel_id",
+            "grid_id",
+            "observation_date",
+            "ndvi",
+            "lswi",
+            "vv",
+            "vh",
+            "vv_vh_ratio",
+            "month",
+            "year",
+            "source_sensor",
+            "composite_window_start",
+            "composite_window_end",
+            "t_index",
+        ]
+    )
+
+
+def _sensor_profiles(
+    df_long: pd.DataFrame,
+    *,
+    value_col: Optional[str],
+    source_sensor: str,
+    composite_days: int,
+    composite_agg: str,
+) -> pd.DataFrame:
+    if value_col:
+        cols = ["pixel_id", "date", value_col]
+        if "grid_id" in df_long.columns:
+            cols.append("grid_id")
+        if "t_index" in df_long.columns:
+            cols.append("t_index")
+        work = df_long[cols].copy()
+        work = work.rename(columns={"date": "observation_date", value_col: value_col})
+    else:
+        cols = ["pixel_id", "date", "vv", "vh"]
+        if "vv_minus_vh" in df_long.columns:
+            cols.append("vv_minus_vh")
+        if "grid_id" in df_long.columns:
+            cols.append("grid_id")
+        work = df_long[cols].copy()
+        work = work.rename(columns={"date": "observation_date"})
+
+    work["observation_date"] = pd.to_datetime(work["observation_date"], errors="coerce")
+    work = work.dropna(subset=["pixel_id"])
+    if work.empty:
+        return _empty_profiles()
+
+    # Composite within sensor stream when multiple obs fall in same window.
+    value_cols = [c for c in ("ndvi", "lswi", "vv", "vh", "vv_minus_vh") if c in work.columns]
+    comp = _composite_sensor_observations(
+        work, value_cols=value_cols, composite_days=composite_days, agg=composite_agg
+    )
+
+    comp["source_sensor"] = source_sensor
+    comp["month"] = comp["observation_date"].dt.month.astype("Int64")
+    comp["year"] = comp["observation_date"].dt.year.astype("Int64")
+
+    if "vv" in comp.columns and "vh" in comp.columns:
+        comp["vv_vh_ratio"] = np.where(
+            comp["vh"].notna() & (comp["vh"] != 0),
+            comp["vv"] / comp["vh"],
+            np.nan,
+        )
+    else:
+        comp["vv_vh_ratio"] = np.nan
+
+    for col in ("ndvi", "lswi", "vv", "vh", "vv_vh_ratio"):
+        if col not in comp.columns:
+            comp[col] = np.nan
+
+    if "grid_id" not in comp.columns:
+        comp["grid_id"] = pd.NA
+
+    starts, ends = [], []
+    for dt in comp["observation_date"]:
+        s, e = composite_window_bounds(dt, composite_days)
+        starts.append(s)
+        ends.append(e)
+    comp["composite_window_start"] = starts
+    comp["composite_window_end"] = ends
+
+    return comp[
+        [
+            "pixel_id",
+            "grid_id",
+            "observation_date",
+            "ndvi",
+            "lswi",
+            "vv",
+            "vh",
+            "vv_vh_ratio",
+            "month",
+            "year",
+            "source_sensor",
+            "composite_window_start",
+            "composite_window_end",
+            "t_index",
+        ]
+    ]
+
+
+def _composite_sensor_observations(
+    df: pd.DataFrame,
+    *,
+    value_cols: List[str],
+    composite_days: int,
+    agg: str,
+) -> pd.DataFrame:
+    out = df.copy()
+    use_dates = out["observation_date"].notna().any()
+
+    if use_dates:
+        day_num = (out["observation_date"].astype("int64") // (24 * 3600 * 10**9)).astype("int64")
+        bucket = (day_num // composite_days) * composite_days
+        out["period_start"] = pd.to_datetime(bucket, unit="D", origin="unix")
+        out["observation_date"] = out["period_start"]
+    elif "t_index" in out.columns:
+        bucket = (out["t_index"] // composite_days) * composite_days
+        out["period_start"] = bucket.astype("int64")
+        out["observation_date"] = pd.to_datetime(out["period_start"], unit="D", origin="unix")
+    else:
+        out["period_start"] = 0
+
+    group_cols = ["pixel_id", "period_start"]
+    if "grid_id" in out.columns:
+        group_cols.append("grid_id")
+    if "t_index" in out.columns:
+        group_cols.append("t_index")
+
+    gb = out.groupby(group_cols, as_index=False)[value_cols]
+    if agg == "mean":
+        comp = gb.mean(numeric_only=True)
+    elif agg == "min":
+        comp = gb.min(numeric_only=True)
+    elif agg == "max":
+        comp = gb.max(numeric_only=True)
+    else:
+        comp = gb.median(numeric_only=True)
+
+    comp = comp.rename(columns={"period_start": "observation_date"})
+    if "t_index" not in comp.columns and "t_index" in out.columns:
+        last_t = out.sort_values("t_index").groupby(group_cols, as_index=False).tail(1)
+        comp = comp.merge(
+            last_t[group_cols + ["t_index"]],
+            on=group_cols,
+            how="left",
+        )
+    return comp
+
+
+def _merge_profiles_by_pixel_date(profiles: pd.DataFrame) -> pd.DataFrame:
+    """Coalesce NDVI/LSWI/S1 into one row per pixel × observation_date."""
+    key = ["pixel_id", "observation_date"]
+    value_cols = ["ndvi", "lswi", "vv", "vh", "vv_vh_ratio"]
+    sensors = profiles.groupby(key)["source_sensor"].apply(
+        lambda s: "+".join(sorted(set(str(x) for x in s if pd.notna(x))))
+    )
+
+    merged = profiles.groupby(key, as_index=False).agg(
+        {
+            **{c: "first" for c in value_cols if c in profiles.columns},
+            **({"grid_id": "first"} if "grid_id" in profiles.columns else {}),
+            **({"t_index": "first"} if "t_index" in profiles.columns else {}),
+            "month": "first",
+            "year": "first",
+            "composite_window_start": "first",
+            "composite_window_end": "first",
+        }
+    )
+    sensor_map = sensors.to_dict()
+    merged["source_sensor"] = [sensor_map.get((r.pixel_id, r.observation_date), "") for r in merged.itertuples()]
+
+    for col in value_cols:
+        if col not in merged.columns:
+            merged[col] = np.nan
+        fill = profiles.groupby(key)[col].max()
+        fill_map = fill.to_dict()
+        merged[col] = merged[col].fillna(
+            [fill_map.get((r.pixel_id, r.observation_date), np.nan) for r in merged.itertuples()]
+        )
+
+    need_ratio = (
+        merged["vv_vh_ratio"].isna()
+        & merged["vv"].notna()
+        & merged["vh"].notna()
+        & (merged["vh"] != 0)
+    )
+    merged.loc[need_ratio, "vv_vh_ratio"] = merged.loc[need_ratio, "vv"] / merged.loc[need_ratio, "vh"]
+    return merged
