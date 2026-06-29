@@ -20,6 +20,7 @@ from .utils import (
     iter_date_doy_dirs,
     normalize_aoi_names,
     normalize_workdir,
+    safe_window_intersection,
 )
 from .utils import sanitize_rasterio_profile_for_write
 
@@ -213,12 +214,14 @@ class HLSMosaicer:
                 except Exception:
                     x0, y0, x1, y1 = transform_bounds(CRS.from_epsg(4326), dst_crs, west, south, east, north)
                 h, w = int(mosaic.shape[1]), int(mosaic.shape[2])
-                win = from_bounds(x0, y0, x1, y1, out_trans).intersection(Window(0, 0, w, h))
-                if win.width <= 0 or win.height <= 0:
+                bounds_win = from_bounds(x0, y0, x1, y1, out_trans)
+                win = safe_window_intersection(bounds_win, Window(0, 0, w, h))
+                if win is None:
                     if self.logger:
                         self.logger.warning(
                             f"mosaic AOI clip empty window band={band} date={date_doy} "
-                            f"bounds_wgs84={clip_bounds}"
+                            f"bounds_wgs84={clip_bounds} mosaic_shape=({h},{w}) "
+                            f"bounds_win={bounds_win}; keeping full mosaic extent"
                         )
                 else:
                     # Keep array slicing and geotransform strictly aligned:

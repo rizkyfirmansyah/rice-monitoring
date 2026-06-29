@@ -7,6 +7,22 @@ from typing import Any, Iterable, List, Optional, Sequence, Tuple
 
 from app.services import config_store
 
+
+def safe_window_intersection(a: Any, b: Any) -> Optional[Any]:
+    """
+    Return rasterio window intersection, or None when windows are disjoint.
+
+    rasterio raises ValueError('Intersection is empty') when row/col ranges do not overlap.
+    """
+    try:
+        win = a.intersection(b)
+    except ValueError:
+        return None
+    if win.width <= 0 or win.height <= 0:
+        return None
+    return win
+
+
 def is_truthy(v: Optional[str]) -> bool:
     return str(v or "").strip().upper() in ("1", "YES", "TRUE", "ON")
 

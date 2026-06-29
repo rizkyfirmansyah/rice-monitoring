@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import shlex
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -156,7 +157,7 @@ def repair_snap_s1_geotiff_inplace(path: Path) -> Tuple[bool, str]:
         ok, err = repair_snap_s1_geotiff(p, tmp)
         if not ok:
             return False, err
-        tmp.replace(p)
+        shutil.move(str(tmp), str(p))
     return True, ""
 
 
