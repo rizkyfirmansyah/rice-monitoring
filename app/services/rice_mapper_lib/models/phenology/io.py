@@ -4,10 +4,38 @@ import re
 from calendar import monthrange
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
+import numpy as np
 import pandas as pd
 import rasterio
+
+PixelIdFilter = Optional[Union[Sequence[int], np.ndarray, set]]
+
+
+def load_rice_extent_pixel_ids(rice_extent_tif: Path) -> np.ndarray:
+    """1D sorted pixel_id values where Step-3 rice extent raster equals 1."""
+    with rasterio.open(rice_extent_tif) as src:
+        arr = src.read(1)
+        width = int(src.width)
+    rice = np.isfinite(arr) & (arr == 1)
+    rows, cols = np.where(rice)
+    if rows.size == 0:
+        return np.array([], dtype=np.int64)
+    return (rows.astype(np.int64) * np.int64(width) + cols.astype(np.int64))
+
+
+def _apply_pixel_filter(df: pd.DataFrame, pixel_ids: PixelIdFilter) -> pd.DataFrame:
+    if pixel_ids is None or df.empty or "pixel_id" not in df.columns:
+        return df
+    if isinstance(pixel_ids, set):
+        mask = df["pixel_id"].isin(pixel_ids)
+    else:
+        ids = np.asarray(list(pixel_ids), dtype=np.int64)
+        if ids.size == 0:
+            return df.iloc[0:0].copy()
+        mask = df["pixel_id"].isin(ids)
+    return df.loc[mask]
 
 
 def read_s2_parquet_to_long(
@@ -15,15 +43,21 @@ def read_s2_parquet_to_long(
     value_name: str,
     *,
     band_dates: Optional[Dict[int, pd.Timestamp]] = None,
+    pixel_ids: PixelIdFilter = None,
 ) -> pd.DataFrame:
     """Supports long (pixel_id,date,val) and wide (pixel_id,val_b*) formats."""
+    empty = pd.DataFrame(columns=["pixel_id", "date", value_name, "t_index", "grid_id"])
     p = Path(parquet_path)
     if not p.exists():
-        return pd.DataFrame(columns=["pixel_id", "date", value_name, "t_index", "grid_id"])
+        return empty
 
     df = pd.read_parquet(p)
     if df.empty:
-        return pd.DataFrame(columns=["pixel_id", "date", value_name, "t_index", "grid_id"])
+        return empty
+
+    df = _apply_pixel_filter(df, pixel_ids)
+    if df.empty:
+        return empty
 
     grid_col = next((c for c in ("grid_id", "gridid", "grid_id_code") if c in df.columns), None)
     base_cols = ["pixel_id"]
@@ -33,7 +67,8 @@ def read_s2_parquet_to_long(
     if {"pixel_id", "date", value_name}.issubset(df.columns):
         out = df[base_cols + ["date", value_name]].copy()
         out["date"] = pd.to_datetime(out["date"], errors="coerce")
-        out = out.dropna(subset=["pixel_id", "date"])
+        out = out.dropna(subset=["pixel_id", "date", value_name])
+        out[value_name] = pd.to_numeric(out[value_name], errors="coerce").astype("float32")
         out["t_index"] = (out["date"].astype("int64") // 10**9).astype("int64")
         if grid_col and grid_col != "grid_id":
             out = out.rename(columns={grid_col: "grid_id"})
@@ -43,31 +78,71 @@ def read_s2_parquet_to_long(
 
     band_cols = sorted([c for c in df.columns if c.startswith(f"{value_name}_b")])
     if "pixel_id" in df.columns and band_cols:
-        id_vars = list(base_cols)
-        melted = df[id_vars + band_cols].melt(
-            id_vars=id_vars, var_name="band", value_name=value_name
+        return _wide_index_parquet_to_long(
+            df,
+            value_name=value_name,
+            band_cols=band_cols,
+            base_cols=base_cols,
+            grid_col=grid_col,
+            band_dates=band_dates,
         )
-        melted["t_index"] = (
-            melted["band"].str.replace(f"{value_name}_b", "", regex=False).astype("int64")
-        )
-        if band_dates:
-            melted["date"] = melted["t_index"].map(
-                lambda i: band_dates.get(int(i), pd.NaT)
-            )
-        else:
-            melted["date"] = pd.NaT
-        if grid_col and grid_col != "grid_id":
-            melted = melted.rename(columns={grid_col: "grid_id"})
-        elif "grid_id" not in melted.columns:
-            melted["grid_id"] = pd.NA
-        return melted.drop(columns=["band"]).sort_values(["pixel_id", "t_index"])
 
     raise KeyError(
         f"Unsupported format in {p}. Expected long (pixel_id,date,{value_name}) or wide {value_name}_b*"
     )
 
 
-def read_s1_shards_long(ts_shards_dir: Path) -> pd.DataFrame:
+def _wide_index_parquet_to_long(
+    df: pd.DataFrame,
+    *,
+    value_name: str,
+    band_cols: List[str],
+    base_cols: List[str],
+    grid_col: Optional[str],
+    band_dates: Optional[Dict[int, pd.Timestamp]],
+) -> pd.DataFrame:
+    """
+    Convert wide inference parquet to long form without materializing all pixel×band NaNs.
+    Processes one band column at a time to keep peak memory low.
+    """
+    prefix = f"{value_name}_b"
+    parts: List[pd.DataFrame] = []
+    for bcol in band_cols:
+        try:
+            t_index = int(bcol[len(prefix) :])
+        except ValueError:
+            continue
+        use_cols = list(base_cols) + [bcol]
+        chunk = df[use_cols].dropna(subset=[bcol])
+        if chunk.empty:
+            continue
+        chunk = chunk.rename(columns={bcol: value_name})
+        chunk[value_name] = pd.to_numeric(chunk[value_name], errors="coerce").astype("float32")
+        chunk = chunk.dropna(subset=[value_name])
+        if chunk.empty:
+            continue
+        chunk["t_index"] = np.int32(t_index)
+        if band_dates:
+            chunk["date"] = band_dates.get(int(t_index), pd.NaT)
+        else:
+            chunk["date"] = pd.NaT
+        if grid_col and grid_col != "grid_id":
+            chunk = chunk.rename(columns={grid_col: "grid_id"})
+        elif "grid_id" not in chunk.columns:
+            chunk["grid_id"] = pd.NA
+        parts.append(chunk[["pixel_id", "date", value_name, "t_index", "grid_id"]])
+
+    if not parts:
+        return pd.DataFrame(columns=["pixel_id", "date", value_name, "t_index", "grid_id"])
+    out = pd.concat(parts, ignore_index=True)
+    return out.sort_values(["pixel_id", "t_index"], kind="mergesort")
+
+
+def read_s1_shards_long(
+    ts_shards_dir: Path,
+    *,
+    pixel_ids: PixelIdFilter = None,
+) -> pd.DataFrame:
     files = sorted(ts_shards_dir.glob("ts_slice_*.parquet"))
     if not files:
         return pd.DataFrame(columns=["pixel_id", "date", "vv", "vh", "vv_minus_vh", "grid_id"])
@@ -86,9 +161,15 @@ def read_s1_shards_long(ts_shards_dir: Path) -> pd.DataFrame:
                 raise KeyError(
                     f"S1 shard missing VV/VH columns (need VV_sg/VH_sg or VV_12d/VH_12d): {p}"
                 ) from e
-        parts.append(df_one)
+        df_one = _apply_pixel_filter(df_one, pixel_ids)
+        if df_one is not None and not df_one.empty:
+            parts.append(df_one)
+
+    if not parts:
+        return pd.DataFrame(columns=["pixel_id", "date", "vv", "vh", "vv_minus_vh", "grid_id"])
 
     df = pd.concat(parts, ignore_index=True)
+    df = _apply_pixel_filter(df, pixel_ids)
     if df.empty or "date" not in df.columns:
         return pd.DataFrame(columns=["pixel_id", "date", "vv", "vh", "vv_minus_vh", "grid_id"])
 

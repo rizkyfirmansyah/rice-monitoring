@@ -13,6 +13,7 @@ import rasterio
 from .classifier import PhenologyThresholds, classify_phenology
 from .features import build_composite_features, build_temporal_features
 from .io import (
+    load_rice_extent_pixel_ids,
     max_date_in_df,
     read_s1_shards_long,
     read_s2_parquet_to_long,
@@ -110,10 +111,27 @@ def run_phenology_engine(
         aoi_slug=str(aoi_slug),
     )
 
+    rice_pixel_ids = load_rice_extent_pixel_ids(step3_rice_extent_tif)
+    if log:
+        log.info(
+            "Phenology rice-extent filter: pixels=%s (from %s)",
+            len(rice_pixel_ids),
+            step3_rice_extent_tif,
+        )
+    if rice_pixel_ids.size == 0:
+        raise ValueError(
+            f"No rice pixels (value==1) in Step-3 extent raster: {step3_rice_extent_tif}"
+        )
+
     latest_candidates: list[pd.Timestamp] = []
 
     t0 = time.perf_counter()
-    ndvi_long = read_s2_parquet_to_long(s2_ndvi_parquet, "ndvi", band_dates=band_dates or None)
+    ndvi_long = read_s2_parquet_to_long(
+        s2_ndvi_parquet,
+        "ndvi",
+        band_dates=band_dates or None,
+        pixel_ids=rice_pixel_ids,
+    )
     ndvi_max = max_date_in_df(ndvi_long)
     if ndvi_max is not None:
         latest_candidates.append(ndvi_max)
@@ -121,7 +139,12 @@ def run_phenology_engine(
         log.info("Loaded NDVI: rows=%s elapsed=%.2fs", len(ndvi_long), time.perf_counter() - t0)
 
     t0 = time.perf_counter()
-    lswi_long = read_s2_parquet_to_long(s2_lswi_parquet, "lswi", band_dates=band_dates or None)
+    lswi_long = read_s2_parquet_to_long(
+        s2_lswi_parquet,
+        "lswi",
+        band_dates=band_dates or None,
+        pixel_ids=rice_pixel_ids,
+    )
     lswi_max = max_date_in_df(lswi_long)
     if lswi_max is not None:
         latest_candidates.append(lswi_max)
@@ -129,7 +152,7 @@ def run_phenology_engine(
         log.info("Loaded LSWI: rows=%s elapsed=%.2fs", len(lswi_long), time.perf_counter() - t0)
 
     t0 = time.perf_counter()
-    s1_long = read_s1_shards_long(s1_ts_shards_dir)
+    s1_long = read_s1_shards_long(s1_ts_shards_dir, pixel_ids=rice_pixel_ids)
     s1_max = max_date_in_df(s1_long)
     if s1_max is not None:
         latest_candidates.append(s1_max)

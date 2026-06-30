@@ -217,32 +217,29 @@ def _merge_profiles_by_pixel_date(profiles: pd.DataFrame) -> pd.DataFrame:
     """Coalesce NDVI/LSWI/S1 into one row per pixel × observation_date."""
     key = ["pixel_id", "observation_date"]
     value_cols = ["ndvi", "lswi", "vv", "vh", "vv_vh_ratio"]
-    sensors = profiles.groupby(key)["source_sensor"].apply(
-        lambda s: "+".join(sorted(set(str(x) for x in s if pd.notna(x))))
+
+    sensors = (
+        profiles.groupby(key, as_index=False)["source_sensor"]
+        .agg(lambda s: "+".join(sorted({str(x) for x in s.dropna()})))
+        .rename(columns={"source_sensor": "source_sensor_joined"})
     )
 
-    merged = profiles.groupby(key, as_index=False).agg(
-        {
-            **{c: "first" for c in value_cols if c in profiles.columns},
-            **({"grid_id": "first"} if "grid_id" in profiles.columns else {}),
-            **({"t_index": "first"} if "t_index" in profiles.columns else {}),
-            "month": "first",
-            "year": "first",
-            "composite_window_start": "first",
-            "composite_window_end": "first",
-        }
-    )
-    sensor_map = sensors.to_dict()
-    merged["source_sensor"] = [sensor_map.get((r.pixel_id, r.observation_date), "") for r in merged.itertuples()]
+    agg: Dict[str, str] = {}
+    for col in value_cols:
+        if col in profiles.columns:
+            agg[col] = "max"
+    for col in ("grid_id", "t_index", "month", "year", "composite_window_start", "composite_window_end"):
+        if col in profiles.columns:
+            agg[col] = "first"
+
+    merged = profiles.groupby(key, as_index=False).agg(agg)
+    merged = merged.merge(sensors, on=key, how="left")
+    merged["source_sensor"] = merged["source_sensor_joined"].fillna("")
+    merged = merged.drop(columns=["source_sensor_joined"])
 
     for col in value_cols:
         if col not in merged.columns:
             merged[col] = np.nan
-        fill = profiles.groupby(key)[col].max()
-        fill_map = fill.to_dict()
-        merged[col] = merged[col].fillna(
-            [fill_map.get((r.pixel_id, r.observation_date), np.nan) for r in merged.itertuples()]
-        )
 
     need_ratio = (
         merged["vv_vh_ratio"].isna()
