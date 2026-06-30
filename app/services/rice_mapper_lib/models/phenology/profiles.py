@@ -177,6 +177,9 @@ def _composite_sensor_observations(
     use_dates = out["observation_date"].notna().any()
 
     if use_dates:
+        out = out[out["observation_date"].notna()].copy()
+        if out.empty:
+            return pd.DataFrame(columns=[c for c in df.columns if c in df.columns])
         day_num = (out["observation_date"].astype("int64") // (24 * 3600 * 10**9)).astype("int64")
         bucket = (day_num // composite_days) * composite_days
         out["period_start"] = pd.to_datetime(bucket, unit="D", origin="unix")
@@ -192,8 +195,6 @@ def _composite_sensor_observations(
     group_cols = ["pixel_id", "period_start"]
     if "grid_id" in out.columns:
         group_cols.append("grid_id")
-    if "t_index" in out.columns:
-        group_cols.append("t_index")
 
     gb = out.groupby(group_cols, as_index=False)[value_cols]
     if agg == "mean":

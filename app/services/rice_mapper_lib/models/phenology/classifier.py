@@ -58,7 +58,14 @@ def predict_combined_rules(df: pd.DataFrame, thresholds: PhenologyThresholds) ->
     vh_last, vh_max, vh_amp = _col("vh_last"), _col("vh_max"), _col("vh_amp")
     vvvh_last, vvvh_amp = _col("vv_minus_vh_last"), _col("vv_minus_vh_amp")
     vh_drop = vh_max - vh_last
-    valid_core = np.isfinite(ndvi_last) | np.isfinite(lswi_last) | np.isfinite(vh_last)
+    valid_core = (
+        np.isfinite(ndvi_last)
+        | np.isfinite(lswi_last)
+        | np.isfinite(vh_last)
+        | np.isfinite(ndvi_max)
+        | np.isfinite(lswi_mean)
+        | np.isfinite(vh_max)
+    )
 
     flooded = (
         valid_core
@@ -335,6 +342,24 @@ def classify_phenology(
         merged = temporal_features.merge(rule_df, on="pixel_id", how="left")
         stages = merged["phenology_stage"].fillna(0).to_numpy(dtype=np.uint8)
         confidence = np.where(stages > 0, 0.75, 0.0)
+
+    if len(stages) > 0 and int(np.sum(stages > 0)) == 0:
+        obs = pd.to_numeric(temporal_features.get("observation_count"), errors="coerce").fillna(0)
+        has_signal = (
+            temporal_features.get("ndvi_mean", pd.Series(np.nan)).notna()
+            | temporal_features.get("ndvi_max", pd.Series(np.nan)).notna()
+            | temporal_features.get("vh_max", pd.Series(np.nan)).notna()
+            | temporal_features.get("lswi_max", pd.Series(np.nan)).notna()
+        )
+        fallback = (obs > 0) & has_signal.to_numpy()
+        if int(np.sum(fallback)) > 0:
+            if logger:
+                logger.warning(
+                    "All rule/model stages were 0; assigning vegetative fallback to %s pixels",
+                    int(np.sum(fallback)),
+                )
+            stages = np.where(fallback, np.uint8(2), stages).astype(np.uint8)
+            confidence = np.where(stages > 0, np.maximum(confidence, 0.5), confidence)
 
     return build_explainable_outputs(
         temporal_features=temporal_features,

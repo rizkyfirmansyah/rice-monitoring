@@ -148,6 +148,7 @@ def build_composite_features(
 
     rows: List[Dict[str, Any]] = []
     for pixel_id, grp in profiles.groupby("pixel_id", sort=False):
+        grp = grp.sort_values("observation_date", kind="mergesort")
         row: Dict[str, Any] = {"pixel_id": int(pixel_id)}
         for col in ("ndvi", "lswi", "vv", "vh"):
             if col not in grp.columns:
@@ -159,12 +160,12 @@ def build_composite_features(
             row[f"{col}_max"] = float(s.max())
             row[f"{col}_median"] = float(s.median())
             row[f"{col}_amp"] = float(s.max() - s.min())
-            row[f"{col}_last"] = float(s.iloc[-1])
+            row[f"{col}_last"] = _last_valid(s)
         if "vv_vh_ratio" in grp.columns:
             ratio = pd.to_numeric(grp["vv_vh_ratio"], errors="coerce")
             if ratio.notna().any():
                 row["vv_minus_vh_mean"] = float(ratio.mean())
-                row["vv_minus_vh_last"] = float(ratio.iloc[-1])
+                row["vv_minus_vh_last"] = _last_valid(ratio)
                 row["vv_minus_vh_amp"] = float(ratio.max() - ratio.min())
         if "vv" in grp.columns and "vh" in grp.columns:
             vv = pd.to_numeric(grp["vv"], errors="coerce")
@@ -172,7 +173,14 @@ def build_composite_features(
             diff = vv - vh
             if diff.notna().any():
                 row["vv_minus_vh_mean"] = float(diff.mean())
-                row["vv_minus_vh_last"] = float(diff.iloc[-1])
+                row["vv_minus_vh_last"] = _last_valid(diff)
                 row["vv_minus_vh_amp"] = float(diff.max() - diff.min())
         rows.append(row)
     return pd.DataFrame(rows)
+
+
+def _last_valid(series: pd.Series) -> float:
+    s = pd.to_numeric(series, errors="coerce").dropna()
+    if s.empty:
+        return float("nan")
+    return float(s.iloc[-1])

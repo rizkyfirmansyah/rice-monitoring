@@ -44,6 +44,8 @@ def read_s2_parquet_to_long(
     *,
     band_dates: Optional[Dict[int, pd.Timestamp]] = None,
     pixel_ids: PixelIdFilter = None,
+    timeline_anchor: Optional[pd.Timestamp] = None,
+    timeline_step_days: int = 30,
 ) -> pd.DataFrame:
     """Supports long (pixel_id,date,val) and wide (pixel_id,val_b*) formats."""
     empty = pd.DataFrame(columns=["pixel_id", "date", value_name, "t_index", "grid_id"])
@@ -85,6 +87,8 @@ def read_s2_parquet_to_long(
             base_cols=base_cols,
             grid_col=grid_col,
             band_dates=band_dates,
+            timeline_anchor=timeline_anchor,
+            timeline_step_days=timeline_step_days,
         )
 
     raise KeyError(
@@ -100,6 +104,8 @@ def _wide_index_parquet_to_long(
     base_cols: List[str],
     grid_col: Optional[str],
     band_dates: Optional[Dict[int, pd.Timestamp]],
+    timeline_anchor: Optional[pd.Timestamp] = None,
+    timeline_step_days: int = 30,
 ) -> pd.DataFrame:
     """
     Convert wide inference parquet to long form without materializing all pixel×band NaNs.
@@ -124,6 +130,10 @@ def _wide_index_parquet_to_long(
         chunk["t_index"] = np.int32(t_index)
         if band_dates:
             chunk["date"] = band_dates.get(int(t_index), pd.NaT)
+        elif timeline_anchor is not None:
+            chunk["date"] = timeline_anchor + pd.Timedelta(
+                days=max(0, int(t_index) - 1) * max(1, int(timeline_step_days))
+            )
         else:
             chunk["date"] = pd.NaT
         if grid_col and grid_col != "grid_id":
@@ -205,11 +215,16 @@ def resolve_band_dates_from_merged(
     index: str = "NDVI",
 ) -> Dict[int, pd.Timestamp]:
     """Map band order to composite-window start dates from merged DOY rasters."""
-    pattern = f"merged_{index}_{int(year)}_doy*.tif"
+    p = Path(merged_dir)
+    if not p.is_dir():
+        return {}
+
+    idx_token = str(index or "NDVI").upper()
     med_files = sorted(
-        p
-        for p in merged_dir.glob(pattern)
-        if not any(s in p.stem for s in ("_min", "_max", "_amp"))
+        fp
+        for fp in p.glob(f"merged_*_{int(year)}_doy*.tif")
+        if idx_token in fp.stem.upper()
+        and not any(s in fp.stem for s in ("_min", "_max", "_amp"))
     )
     out: Dict[int, pd.Timestamp] = {}
     for i, med_path in enumerate(med_files, start=1):

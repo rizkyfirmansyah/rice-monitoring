@@ -110,6 +110,25 @@ def run_phenology_engine(
         s2_scenes_dir=s2_scenes if s2_scenes.is_dir() else None,
         aoi_slug=str(aoi_slug),
     )
+    timeline_anchor: Optional[pd.Timestamp] = None
+    if not band_dates:
+        timeline_anchor = pd.Timestamp(f"{phenology_data_year}-01-01")
+        if log:
+            log.warning(
+                "No optical band dates resolved (cog=%s merged=%s); "
+                "using synthetic timeline anchor=%s step_days=%s",
+                ndvi_cog_path,
+                hls_merged_dir,
+                timeline_anchor.date(),
+                comp_days,
+            )
+    elif log:
+        sample = sorted(band_dates.items())[:3]
+        log.info(
+            "Resolved optical band dates: count=%s sample=%s",
+            len(band_dates),
+            [(int(k), str(v.date())) for k, v in sample],
+        )
 
     rice_pixel_ids = load_rice_extent_pixel_ids(step3_rice_extent_tif)
     if log:
@@ -131,6 +150,8 @@ def run_phenology_engine(
         "ndvi",
         band_dates=band_dates or None,
         pixel_ids=rice_pixel_ids,
+        timeline_anchor=timeline_anchor,
+        timeline_step_days=comp_days,
     )
     ndvi_max = max_date_in_df(ndvi_long)
     if ndvi_max is not None:
@@ -144,6 +165,8 @@ def run_phenology_engine(
         "lswi",
         band_dates=band_dates or None,
         pixel_ids=rice_pixel_ids,
+        timeline_anchor=timeline_anchor,
+        timeline_step_days=comp_days,
     )
     lswi_max = max_date_in_df(lswi_long)
     if lswi_max is not None:
@@ -185,6 +208,20 @@ def run_phenology_engine(
         optical_sensor=sensor_label,
         logger=log,
     )
+    if profiles.empty:
+        raise ValueError(
+            "Phenology profiles are empty after loading sensor time series. "
+            f"ndvi_rows={len(ndvi_long)} lswi_rows={len(lswi_long)} s1_rows={len(s1_long)} "
+            f"band_dates={len(band_dates)} rice_pixels={len(rice_pixel_ids)}"
+        )
+    if log:
+        log.info(
+            "Profile value coverage: ndvi=%s lswi=%s vv=%s vh=%s",
+            int(profiles["ndvi"].notna().sum()) if "ndvi" in profiles.columns else 0,
+            int(profiles["lswi"].notna().sum()) if "lswi" in profiles.columns else 0,
+            int(profiles["vv"].notna().sum()) if "vv" in profiles.columns else 0,
+            int(profiles["vh"].notna().sum()) if "vh" in profiles.columns else 0,
+        )
     profiles.to_parquet(out_profiles, index=False)
     if log:
         log.info("Saved phenology profiles: %s", out_profiles)
@@ -207,6 +244,21 @@ def run_phenology_engine(
         retrain_xgb=retrain_xgb,
         logger=log,
     )
+    if log:
+        stage_counts = (
+            classification["phenology_stage"].value_counts(dropna=False).sort_index()
+            if not classification.empty and "phenology_stage" in classification.columns
+            else pd.Series(dtype=int)
+        )
+        log.info(
+            "Phenology classification: pixels=%s stages=%s",
+            len(classification),
+            {int(k): int(v) for k, v in stage_counts.items()},
+        )
+        if classification.empty or int((classification["phenology_stage"] > 0).sum()) == 0:
+            log.warning(
+                "No rice pixels received phenology stage > 0; raster/GPKG outputs will be empty"
+            )
 
     # Rich features parquet (temporal + classification)
     features = temporal_features.merge(classification, on="pixel_id", how="left")
