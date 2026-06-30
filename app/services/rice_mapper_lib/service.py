@@ -1432,14 +1432,15 @@ class RiceInferenceService:
                     or config_store.get_int("VALID_VALUES_FREQUENCY", 30)
                 )
                 hls_merged_dir_cfg = step_cfg.get("hls_merged_dir") or step_cfg.get("HLS_MERGED_DIR")
-                hls_merged_dir = (
-                    Path(str(hls_merged_dir_cfg))
-                    if hls_merged_dir_cfg
-                    else p2.hls_merged_dir(
+                if hls_merged_dir_cfg:
+                    merged_raw = os.path.expandvars(os.path.expanduser(str(hls_merged_dir_cfg).strip()))
+                    merged_raw = merged_raw.replace("${BALI_BASE_DIR}", base).replace("$BALI_BASE_DIR", base)
+                    hls_merged_dir = Path(merged_raw)
+                else:
+                    hls_merged_dir = p2.hls_merged_dir(
                         year=phenology_data_year,
                         frequency_days=hls_merge_frequency,
                     )
-                )
                 ndvi_cog_cfg = step_cfg.get("ndvi_cog_path") or step_cfg.get("NDVI_COG_PATH")
                 optical_source = step_cfg.get("optical_source") or config_store.get_str("OPTICAL_SOURCE", "auto")
                 ndvi_stack, lswi_stack, sensor_label = resolve_optical_stack_paths(

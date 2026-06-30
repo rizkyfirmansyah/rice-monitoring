@@ -181,10 +181,11 @@ def _composite_sensor_observations(
         out["observation_date"] = out["period_start"]
     elif "t_index" in out.columns:
         bucket = (out["t_index"] // composite_days) * composite_days
-        out["period_start"] = bucket.astype("int64")
-        out["observation_date"] = pd.to_datetime(out["period_start"], unit="D", origin="unix")
+        out["period_start"] = pd.to_datetime(bucket.astype("int64"), unit="D", origin="unix")
+        out["observation_date"] = out["period_start"]
     else:
-        out["period_start"] = 0
+        out["period_start"] = pd.to_datetime(0, unit="D", origin="unix")
+        out["observation_date"] = out["period_start"]
 
     group_cols = ["pixel_id", "period_start"]
     if "grid_id" in out.columns:
@@ -203,6 +204,7 @@ def _composite_sensor_observations(
         comp = gb.median(numeric_only=True)
 
     comp = comp.rename(columns={"period_start": "observation_date"})
+    comp["observation_date"] = pd.to_datetime(comp["observation_date"], errors="coerce")
     if "t_index" not in comp.columns and "t_index" in out.columns:
         last_t = out.sort_values("t_index").groupby(group_cols, as_index=False).tail(1)
         comp = comp.merge(
