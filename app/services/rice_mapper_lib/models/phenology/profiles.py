@@ -206,8 +206,6 @@ def _composite_sensor_observations(
     else:
         comp = gb.median(numeric_only=True)
 
-    comp = comp.rename(columns={"period_start": "observation_date"})
-    comp["observation_date"] = pd.to_datetime(comp["observation_date"], errors="coerce")
     if "t_index" not in comp.columns and "t_index" in out.columns:
         last_t = out.sort_values("t_index").groupby(group_cols, as_index=False).tail(1)
         comp = comp.merge(
