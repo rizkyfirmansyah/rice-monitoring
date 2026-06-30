@@ -144,24 +144,26 @@ def _sensor_profiles(
     comp["composite_window_start"] = starts
     comp["composite_window_end"] = ends
 
-    return comp[
-        [
-            "pixel_id",
-            "grid_id",
-            "observation_date",
-            "ndvi",
-            "lswi",
-            "vv",
-            "vh",
-            "vv_vh_ratio",
-            "month",
-            "year",
-            "source_sensor",
-            "composite_window_start",
-            "composite_window_end",
-            "t_index",
-        ]
+    out_cols = [
+        "pixel_id",
+        "grid_id",
+        "observation_date",
+        "ndvi",
+        "lswi",
+        "vv",
+        "vh",
+        "vv_vh_ratio",
+        "month",
+        "year",
+        "source_sensor",
+        "composite_window_start",
+        "composite_window_end",
+        "t_index",
     ]
+    for col in out_cols:
+        if col not in comp.columns:
+            comp[col] = pd.NA
+    return comp[out_cols]
 
 
 def _composite_sensor_observations(
@@ -206,10 +208,12 @@ def _composite_sensor_observations(
     comp = comp.rename(columns={"period_start": "observation_date"})
     comp["observation_date"] = pd.to_datetime(comp["observation_date"], errors="coerce")
     if "t_index" not in comp.columns and "t_index" in out.columns:
+        merge_on = [c if c != "period_start" else "observation_date" for c in group_cols]
         last_t = out.sort_values("t_index").groupby(group_cols, as_index=False).tail(1)
+        last_t = last_t.rename(columns={"period_start": "observation_date"})
         comp = comp.merge(
-            last_t[group_cols + ["t_index"]],
-            on=group_cols,
+            last_t[merge_on + ["t_index"]],
+            on=merge_on,
             how="left",
         )
     return comp
