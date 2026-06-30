@@ -4,7 +4,8 @@ A microservice for orchestrating Sentinel & Landsat data processing and rice pad
 
 ## Features
 
-- **Sequential Pipeline Orchestration**: Automated end-to-end pipeline execution (Sentinel Download → RS Preprocessing → Rice Inference → GeoServer Publish)
+- **Sequential Pipeline Orchestration**: Automated end-to-end pipeline execution (Sentinel Download → RS Preprocessing → Rice Inference → optional Rice Phenology → GeoServer Publish)
+- **Rice Phenology Classification**: Time-series aware phenology engine (NDVI/LSWI/S1) with XGBoost classification, rule-based fallback, provenance tracking, and 5-stage growth mapping
 - **Master Pipeline Scheduling**: Schedule recurring pipeline runs with configurable time and frequency (every N days)
 - **Job Management**: Track and monitor background jobs with detailed status and logs
 - **Multi-Index Support**: Process both NDVI and LSWI indices simultaneously in preprocessing
@@ -50,9 +51,11 @@ Step 2: RS Preprocessing (mosaic → indices → merge → count_valid)
   ↓ (NDVI + LSWI merged rasters)
 Step 3: Rice Inference (timeseries → inference → merge)
   ↓ (Classification & probability rasters)
-Step 4: GeoServer Publish (raster → vector → publish)
+Step 4 (optional): Rice Phenology (profiles → features → XGBoost/rules → raster + GPKG)
+  ↓ (5-stage phenology maps + explainable parquet outputs)
+Step 5: GeoServer Publish (raster → vector/PostGIS → publish)
   ↓
-Published WMS/WCS Layers
+Published WMS/WCS Layers (inference extent ± phenology stages)
 ```
 
 ## Quick Start
@@ -111,6 +114,7 @@ The Configuration Manager provides:
 - **Pipeline Panel**: Configure and run sequential pipelines with scheduling
 - **Pipeline Status**: View all running and completed pipelines with collapsible details
 - **Inference Outputs**: Browse and manage inference results
+- **Phenology Outputs**: Browse phenology rasters, GPKG trajectories, and classification previews
 
 ## Services
 
@@ -134,7 +138,7 @@ The Configuration Manager provides:
   - REST API for jobs, pipelines, and logs
   - Database-backed configuration management (config_vars table)
   - Master pipeline scheduling with APScheduler (configurable time + frequency)
-  - Sequential pipeline orchestration (Step 1 → 2 → 3 → 4)
+  - Sequential pipeline orchestration (Step 1 → 2 → 3 → optional 4 → publish)
   - GeoServer integration endpoints
   - Static file serving for React frontend (web/build/)
 
@@ -205,6 +209,7 @@ Access the configuration manager at `http://localhost:8000/config` to:
 
 - **Pipeline Panel**:
   - Configure master pipeline parameters (AOI, years, months, indices, etc.)
+  - Enable optional rice phenology processing (Step 4) with configurable thresholds
   - Schedule recurring pipeline runs (time + frequency in days)
   - Run individual pipeline steps or full sequential pipeline
   - View all pipelines (running, completed, failed) with detailed status
@@ -228,7 +233,7 @@ Access the configuration manager at `http://localhost:8000/config` to:
 - `POST /api/pipelines` - Create and execute a pipeline
 - `GET /api/pipelines` - List all pipelines (with limit parameter)
 - `GET /api/pipelines/{pipeline_id}` - Get pipeline status with steps and results
-- `POST /api/pipelines/master` - Start the master pipeline (sequential: download → preprocess → inference → publish)
+- `POST /api/pipelines/master` - Start the master pipeline (sequential: download → preprocess → inference → optional phenology → publish)
 - `GET /api/pipelines/master/schedule` - Get master pipeline schedule
 - `POST /api/pipelines/master/schedule` - Update master pipeline schedule (time + interval_days)
 
@@ -238,11 +243,17 @@ Access the configuration manager at `http://localhost:8000/config` to:
 - `POST /api/config` - Update environment variables (writes to database config_vars table, updates in-process caches)
 - `GET /api/config/schema` - Get variable schema/metadata with defaults and descriptions
 
+### Results
+
+- `GET /api/results/inference` - List inference output files and directories
+- `DELETE /api/results/inference` - Delete all inference outputs
+- `GET /api/results/phenology` - List phenology output files and directories
+- `GET /api/results/phenology/table-preview` - Preview PostGIS phenology polygon tables (aggregates + sample features)
+- `GET /api/results/phenology/classification-preview` - Preview explainable phenology classification parquet (per-pixel confidence + temporal attribution)
+
 ### GeoServer Integration
 
 - `GET /api/geoserver/test` - Test GeoServer connection
-- `GET /api/results/inference` - List inference output files and directories
-- `DELETE /api/results/inference` - Delete all inference outputs
 - `POST /api/geoserver/publish` - Publish a layer to GeoServer
 - `POST /api/geoserver/publish-all` - Publish all outputs
 - `GET /api/geoserver/layers` - List GeoServer layers
@@ -267,7 +278,10 @@ curl -X POST http://localhost:8000/api/pipelines/master \
     "sensor": "sentinel30",
     "frequency": 30,
     "index": ["NDVI", "LSWI"],
-    "include_training": false
+    "include_training": false,
+    "phenology_processing_enabled": true,
+    "phenology_composite_days": 30,
+    "phenology_composite_agg": "median"
   }'
 ```
 
@@ -275,11 +289,14 @@ The master pipeline will automatically execute:
 1. **Step 1**: Sentinel Download (HLS/Sentinel data)
 2. **Step 2**: RS Preprocessing (mosaic → indices → merge → count_valid) for each index
 3. **Step 3**: Rice Inference (timeseries → inference → merge)
-4. **Step 4**: GeoServer Publish (raster → vector → publish)
+4. **Step 4** *(optional, when `phenology_processing_enabled=true`)*: Rice Phenology (time-series profiles → temporal features → XGBoost/rules → raster + GPKG)
+5. **Publish**: GeoServer Publish (inference extent rasters; phenology stage rasters when Step 4 is enabled)
 
 Notes:
 - Step 3 now uses `auto_train_if_missing=true` by default. If the AOI-specific model does not exist yet, the service will train it once and continue inference.
 - `include_training` remains optional and is useful for proactive/scheduled model refresh, but it is not required for a first-time inference run anymore.
+- Phenology reads Step-3 outputs (`{AOI}_class_xgb.tif`, S1 time-series shards, NDVI/LSWI parquets). Override the extent raster with `phenology_step3_rice_extent_tif` if needed.
+- Phenology thresholds are configurable via `phenology_thresholds` (rule-based fallback / pseudo-labels for XGBoost training). Defaults match the `PhenologyThresholds` dataclass in `rice_mapper_lib`.
 
 ### Schedule Master Pipeline
 
@@ -354,7 +371,17 @@ rice-monitoring/
 │   │   ├── config_resolver.py    # Template variable resolution
 │   │   ├── sentinel_toolkit_lib/ # Sentinel data processing
 │   │   ├── rs_mapper_lib/        # Remote sensing preprocessing
-│   │   └── rice_mapper_lib/      # ML inference pipeline
+│   │   └── rice_mapper_lib/      # ML inference + phenology pipeline
+│   │       └── models/phenology/ # Time-series phenology package
+│   │           ├── __init__.py   # run_phenology_classification (public API)
+│   │           ├── engine.py     # run_phenology_engine orchestration
+│   │           ├── io.py         # NDVI/LSWI/S1 loaders + band-date resolution
+│   │           ├── profiles.py   # Composite time-series profiles
+│   │           ├── features.py   # Temporal feature engineering
+│   │           ├── classifier.py # XGBoost + rule-based stages
+│   │           ├── trajectory.py # phenology_timeseries.gpkg
+│   │           ├── provenance.py # Image/observation provenance
+│   │           └── constants.py  # Stage definitions (1–5)
 │   └── api/                       # API route modules (if any)
 ├── web/                           # React configuration manager
 │   ├── src/
@@ -372,7 +399,8 @@ rice-monitoring/
 │   └── package.json
 ├── data/                          # Data directory (mounted volume)
 │   ├── results/
-│   │   └── inference/            # ML inference outputs (rasters + vectors)
+│   │   ├── inference/            # ML inference outputs (rasters + vectors)
+│   │   └── phenology/            # Phenology rasters, parquets, GPKG, provenance
 │   ├── boundaries/                # Administrative shapefiles
 │   ├── sentinel_downloads/        # Downloaded Sentinel/HLS data
 │   └── mosaic_imageries/          # Preprocessed mosaics and indices
@@ -446,7 +474,7 @@ docker-compose exec api python init_db.py
 
 ## Pipeline Steps Detail
 
-The system executes a **sequential master pipeline** with 4 main steps:
+The system executes a **sequential master pipeline** with 3 core steps plus optional phenology and publish:
 
 ### Step 1: Sentinel Download
 - Downloads Sentinel-1/2 and HLS (HLSS30/HLSL30/ECO) data
@@ -483,10 +511,63 @@ When S1/S2 primary download (via Earthdata/catalogue.copernicus.gov.au) fails, t
 - Optional training step can be included
 - Outputs stored in `results/inference/`
 
-### Step 4: GeoServer Publish
-- Converts classification rasters to vector format
-- Publishes as GeoServer WMS/WCS layers
-- Supports automatic layer naming and workspace management
+### Step 4: Rice Phenology *(optional)*
+
+Enabled with `phenology_processing_enabled=true` in the master pipeline or via the Configuration Manager UI.
+
+The phenology module lives at `app/services/rice_mapper_lib/models/phenology/` and exposes `run_phenology_classification()` (delegates to `run_phenology_engine()`). It replaces the earlier rule-only pipeline with a **time-series aware engine** (`engine: time_series_v2`).
+
+**Inputs** (resolved automatically per AOI unless overridden):
+- Step-3 rice extent GeoTIFF (`{AOI}_class_xgb.tif` by default)
+- S1 time-series shards (`{AOI}_ts_12d_sg_shards/`)
+- NDVI and LSWI inference parquets (`ndvi/{AOI}_ndvi.parquet`, `lswi/{AOI}_lswi.parquet`)
+- Optical band dates from HLS merged rasters, valid-values COGs, or Sentinel-2 L2A scenes (`optical_source`: `auto`, `hls`, or `s2`)
+
+**Pipeline stages** (inside `run_phenology_engine`):
+1. Load NDVI / LSWI / S1 observations (preserve dates + sensors; filter to rice pixels)
+2. Build `phenology_profiles.parquet` (per-pixel composite time series)
+3. Engineer temporal features (slopes, amplitudes, peak/flood/harvest dates)
+4. Classify with XGBoost (auto-trains from rule pseudo-labels if no model exists); rule-only fallback via `--no-xgb` or `use_xgboost=false`
+5. Write explainable outputs, trajectory GPKG, and image/observation provenance tables
+6. Emit backward-compatible classification GeoTIFF masked to Step-3 rice extent
+
+**Phenology stages** (raster class values):
+
+| Class | Stage |
+|-------|-------|
+| 1 | flooded |
+| 2 | vegetative |
+| 3 | generative |
+| 4 | harvest |
+| 5 | fallow |
+
+**Outputs** stored in `results/phenology/`:
+
+```
+results/phenology/
+├── phenology_profiles.parquet
+├── phenology_timeseries.gpkg
+├── image_provenance.parquet
+├── {AOI}_phenology_xgb.joblib
+├── {AOI}_phenology_s1s2_{N}d_{YYYYMM}_classification.parquet
+├── {AOI}_phenology_s1s2_{N}d_{YYYYMM}_temporal_features.parquet
+├── {AOI}_phenology_s1s2_{N}d_{YYYYMM}_features.parquet
+├── {AOI}_phenology_s1s2_{N}d_{YYYYMM}_observation_provenance.parquet
+└── {AOI}_phenology_s1s2_{N}d_{YYYYMM}.tif
+```
+
+**CLI** (inside worker container):
+
+```bash
+python -m app.services.rice_mapper_lib.models.phenology --aoi Tabanan
+python -m app.services.rice_mapper_lib.models.phenology --aoi Tabanan --no-xgb
+python -m app.services.rice_mapper_lib.models.phenology --aoi Tabanan --retrain-xgb
+```
+
+### Step 5: GeoServer Publish
+- Converts classification rasters to vector format (or PostGIS upsert for phenology)
+- Publishes inference extent layers (`*_class_xgb.tif`) and, when phenology is enabled, stage rasters (`*_phenology_*.tif`) with dedicated `phenology_stages` SLD styling
+- Supports automatic layer naming and workspace management (`inference_store` / `rice_phenology`)
 
 ### Inference Outputs
 
@@ -499,7 +580,24 @@ data/results/inference/
     └── {AOI}_rice_classification     # Vectorized outputs (Shapefile)
 ```
 
-These can be automatically published to GeoServer via Step 4 or manually using the API.
+These can be automatically published to GeoServer via the publish step or manually using the API.
+
+### Phenology Outputs
+
+Phenology outputs are stored in `data/results/phenology/` (see Step 4 above). Key deliverables:
+
+- **Classification raster**: `{AOI}_phenology_s1s2_{N}d_{YYYYMM}.tif` — 5-stage map masked to rice extent
+- **Trajectory GPKG**: `phenology_timeseries.gpkg` — per-pixel composite trajectories with class attributes
+- **Explainable classification**: `*_classification.parquet` — per-pixel `class_name`, `confidence_score`, temporal attribution, and `supporting_observations`
+- **Provenance**: `image_provenance.parquet` and `*_observation_provenance.parquet` — traceability back to source scenes/composites
+
+Preview via API:
+
+```bash
+curl "http://localhost:8000/api/results/phenology"
+curl "http://localhost:8000/api/results/phenology/classification-preview?sample_limit=10"
+curl "http://localhost:8000/api/results/phenology/table-preview"
+```
 
 ## GeoServer Integration
 
@@ -518,6 +616,9 @@ These can be automatically published to GeoServer via Step 4 or manually using t
    ```bash
    POST /api/geoserver/publish-all
    ```
+
+3. **Phenology layers** (automatic when `phenology_processing_enabled=true`):
+   The master pipeline runs a `geoserver_publish_phenology` step that polygonizes `results/phenology/*_phenology_*.tif`, upserts to PostGIS, and publishes with the `phenology_stages` style (`rice_phenology` store).
 
 ### Accessing Published Layers
 
@@ -575,7 +676,8 @@ Key categories for initial setup:
 ### Runtime Configuration (config_vars database table)
 These can be edited via the web UI and take effect immediately:
 - **Paths**: `WORKDIR_*`, `DATA_*`, `BALI_*`
-- **Processing**: `HLS_YEAR`, `DATA_YEAR`, `SENSOR`, `FREQUENCY`, `INDEX`
+- **Processing**: `HLS_YEAR`, `DATA_YEAR`, `SENSOR`, `FREQUENCY`, `INDEX`, `VALID_VALUES_*`
+- **Phenology**: `phenology_processing_enabled`, `phenology_composite_days`, `phenology_composite_agg`, `phenology_thresholds` (via master pipeline API / UI)
 - **AOI Management**: `AOI_SLUG`, `BALI_AOI_NAMES`
 - **GeoServer**: Can be overridden at runtime
 
@@ -617,7 +719,8 @@ Large data files (`.parquet`, `.tif`, `.geotiff`, etc.) are excluded from git vi
 - `*.tif`, `*.tiff`, `*.geotiff` - GeoTIFF raster files
 - `*.joblib`, `*.pkl` - Model files
 - `data/boundaries/dem/*` - DEM data files
-- `data/results/**/*` - Inference outputs
+- `data/results/inference/**/*` - Inference outputs
+- `data/results/phenology/**/*` - Phenology outputs
 - `data/sentinel_downloads/**/*` - Downloaded satellite data
 
 **To handle large files:**
