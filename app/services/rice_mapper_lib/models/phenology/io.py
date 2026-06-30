@@ -13,6 +13,14 @@ import rasterio
 PixelIdFilter = Optional[Union[Sequence[int], np.ndarray, set]]
 
 
+def _normalize_timestamps(series: pd.Series) -> pd.Series:
+    dt = pd.to_datetime(series, errors="coerce", utc=True)
+    try:
+        return dt.dt.tz_convert(None)
+    except (TypeError, AttributeError):
+        return pd.to_datetime(series, errors="coerce")
+
+
 def load_rice_extent_pixel_ids(rice_extent_tif: Path) -> np.ndarray:
     """1D sorted pixel_id values where Step-3 rice extent raster equals 1."""
     with rasterio.open(rice_extent_tif) as src:
@@ -68,10 +76,10 @@ def read_s2_parquet_to_long(
 
     if {"pixel_id", "date", value_name}.issubset(df.columns):
         out = df[base_cols + ["date", value_name]].copy()
-        out["date"] = pd.to_datetime(out["date"], errors="coerce")
+        out["date"] = _normalize_timestamps(out["date"])
         out = out.dropna(subset=["pixel_id", "date", value_name])
         out[value_name] = pd.to_numeric(out[value_name], errors="coerce").astype("float32")
-        out["t_index"] = (out["date"].astype("int64") // 10**9).astype("int64")
+        out["t_index"] = (out["date"].view("int64") // 10**9).astype("int64")
         if grid_col and grid_col != "grid_id":
             out = out.rename(columns={grid_col: "grid_id"})
         elif "grid_id" not in out.columns:
@@ -154,15 +162,16 @@ def _resolve_band_date(
     timeline_step_days: int,
 ) -> pd.Timestamp:
     """Map band index to an observation date, filling gaps from a synthetic timeline."""
+    dt = pd.NaT
     if band_dates:
         dt = band_dates.get(int(t_index), pd.NaT)
-        if not pd.isna(dt):
-            return dt
-    if timeline_anchor is not None:
-        return timeline_anchor + pd.Timedelta(
+    if pd.isna(dt) and timeline_anchor is not None:
+        dt = timeline_anchor + pd.Timedelta(
             days=max(0, int(t_index) - 1) * max(1, int(timeline_step_days))
         )
-    return pd.NaT
+    if pd.isna(dt):
+        return pd.NaT
+    return pd.Timestamp(_normalize_timestamps(pd.Series([dt])).iloc[0])
 
 
 def read_s1_shards_long(

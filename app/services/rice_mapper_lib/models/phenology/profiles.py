@@ -16,6 +16,8 @@ def build_phenology_profiles(
     composite_days: int,
     composite_agg: str = "median",
     optical_sensor: str = "HLS",
+    timeline_anchor: Optional[pd.Timestamp] = None,
+    timeline_step_days: Optional[int] = None,
     logger: Optional[Any] = None,
 ) -> pd.DataFrame:
     """
@@ -38,6 +40,8 @@ def build_phenology_profiles(
             source_sensor=sensor,
             composite_days=composite_days,
             composite_agg=composite_agg,
+            timeline_anchor=timeline_anchor,
+            timeline_step_days=timeline_step_days or composite_days,
             logger=logger,
         )
         if logger:
@@ -95,6 +99,8 @@ def _sensor_profiles(
     source_sensor: str,
     composite_days: int,
     composite_agg: str,
+    timeline_anchor: Optional[pd.Timestamp] = None,
+    timeline_step_days: int = 30,
     logger: Optional[Any] = None,
 ) -> pd.DataFrame:
     if value_col:
@@ -114,7 +120,12 @@ def _sensor_profiles(
         work = df_long[cols].copy()
         work = work.rename(columns={"date": "observation_date"})
 
-    work["observation_date"] = pd.to_datetime(work["observation_date"], errors="coerce")
+    work["observation_date"] = _normalize_timestamps(work["observation_date"])
+    work = _fill_missing_observation_dates(
+        work,
+        timeline_anchor=timeline_anchor,
+        timeline_step_days=timeline_step_days,
+    )
     work = work.dropna(subset=["pixel_id"])
     if work.empty:
         return _empty_profiles()
@@ -124,7 +135,12 @@ def _sensor_profiles(
     for col in value_cols:
         work[col] = pd.to_numeric(work[col], errors="coerce")
     comp = _composite_sensor_observations(
-        work, value_cols=value_cols, composite_days=composite_days, agg=composite_agg
+        work,
+        value_cols=value_cols,
+        composite_days=composite_days,
+        agg=composite_agg,
+        timeline_anchor=timeline_anchor,
+        timeline_step_days=timeline_step_days,
     )
     if comp.empty and logger:
         logger.warning(
@@ -184,31 +200,65 @@ def _sensor_profiles(
     return comp[out_cols]
 
 
+def _normalize_timestamps(series: pd.Series) -> pd.Series:
+    dt = pd.to_datetime(series, errors="coerce", utc=True)
+    try:
+        dt = dt.dt.tz_convert(None)
+    except (TypeError, AttributeError):
+        dt = pd.to_datetime(series, errors="coerce")
+    return dt
+
+
+def _fill_missing_observation_dates(
+    df: pd.DataFrame,
+    *,
+    timeline_anchor: Optional[pd.Timestamp],
+    timeline_step_days: int,
+) -> pd.DataFrame:
+    """Assign calendar dates from band index when the optical date column is missing."""
+    out = df.copy()
+    if timeline_anchor is None or "t_index" not in out.columns:
+        return out
+
+    step = max(1, int(timeline_step_days))
+    anchor = pd.Timestamp(timeline_anchor)
+    missing = out["observation_date"].isna()
+    epochish = out["observation_date"].notna() & (out["observation_date"] < pd.Timestamp("1990-01-01"))
+    fill_mask = missing | epochish
+    if not fill_mask.any():
+        return out
+
+    ti = pd.to_numeric(out.loc[fill_mask, "t_index"], errors="coerce")
+    out.loc[fill_mask, "observation_date"] = anchor + pd.to_timedelta((ti - 1) * step, unit="D")
+    return out
+
+
 def _composite_sensor_observations(
     df: pd.DataFrame,
     *,
     value_cols: List[str],
     composite_days: int,
     agg: str,
+    timeline_anchor: Optional[pd.Timestamp] = None,
+    timeline_step_days: int = 30,
 ) -> pd.DataFrame:
     out = df.copy()
-    out["observation_date"] = pd.to_datetime(out["observation_date"], errors="coerce")
+    out["observation_date"] = _normalize_timestamps(out["observation_date"])
+    out = _fill_missing_observation_dates(
+        out,
+        timeline_anchor=timeline_anchor,
+        timeline_step_days=timeline_step_days,
+    )
 
-    dated = out[out["observation_date"].notna()]
-    if not dated.empty:
-        day_num = (dated["observation_date"].astype("int64") // (24 * 3600 * 10**9)).astype("int64")
-        bucket = (day_num // composite_days) * composite_days
-        out = dated.copy()
-        out["period_start"] = pd.to_datetime(bucket, unit="D", origin="unix")
-    elif "t_index" in out.columns:
-        bucket = (out["t_index"] // composite_days) * composite_days
-        out = out.copy()
-        out["period_start"] = pd.to_datetime(bucket.astype("int64"), unit="D", origin="unix")
-    else:
+    dated = out[out["observation_date"].notna()].copy()
+    if dated.empty:
         return pd.DataFrame(columns=list(df.columns))
 
-    if "observation_date" in out.columns:
-        out = out.drop(columns=["observation_date"])
+    epoch = pd.Timestamp("1970-01-01")
+    day_num = (dated["observation_date"] - epoch).dt.days
+    bucket_days = (day_num // composite_days) * composite_days
+    dated["period_start"] = epoch + pd.to_timedelta(bucket_days, unit="D")
+    out = dated.drop(columns=["observation_date"], errors="ignore")
 
     group_cols = ["pixel_id", "period_start"]
     if "grid_id" in out.columns and out["grid_id"].notna().any():

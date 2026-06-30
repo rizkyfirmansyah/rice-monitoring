@@ -158,10 +158,17 @@ def run_phenology_engine(
         latest_candidates.append(ndvi_max)
     if log:
         ndvi_nat = int(ndvi_long["date"].isna().sum()) if not ndvi_long.empty and "date" in ndvi_long.columns else 0
+        ndvi_min = ndvi_max_d = None
+        if not ndvi_long.empty and "date" in ndvi_long.columns:
+            valid = pd.to_datetime(ndvi_long["date"], errors="coerce").dropna()
+            if not valid.empty:
+                ndvi_min, ndvi_max_d = valid.min(), valid.max()
         log.info(
-            "Loaded NDVI: rows=%s nat_dates=%s elapsed=%.2fs",
+            "Loaded NDVI: rows=%s nat_dates=%s date_range=%s..%s elapsed=%.2fs",
             len(ndvi_long),
             ndvi_nat,
+            ndvi_min.date() if ndvi_min is not None else None,
+            ndvi_max_d.date() if ndvi_max_d is not None else None,
             time.perf_counter() - t0,
         )
 
@@ -212,6 +219,8 @@ def run_phenology_engine(
         composite_days=comp_days,
         composite_agg=comp_agg,
         optical_sensor=sensor_label,
+        timeline_anchor=timeline_anchor,
+        timeline_step_days=comp_days,
         logger=log,
     )
     if profiles.empty:
@@ -228,6 +237,20 @@ def run_phenology_engine(
             int(profiles["vv"].notna().sum()) if "vv" in profiles.columns else 0,
             int(profiles["vh"].notna().sum()) if "vh" in profiles.columns else 0,
         )
+        if "observation_date" in profiles.columns:
+            for sensor_label in sorted(profiles["source_sensor"].dropna().unique()):
+                sub = profiles[profiles["source_sensor"] == sensor_label]
+                if sub.empty:
+                    continue
+                dmin = pd.to_datetime(sub["observation_date"], errors="coerce").min()
+                dmax = pd.to_datetime(sub["observation_date"], errors="coerce").max()
+                log.info(
+                    "Profile dates sensor=%s rows=%s range=%s..%s",
+                    sensor_label,
+                    len(sub),
+                    dmin.date() if pd.notna(dmin) else None,
+                    dmax.date() if pd.notna(dmax) else None,
+                )
     profiles.to_parquet(out_profiles, index=False)
     if log:
         log.info("Saved phenology profiles: %s", out_profiles)
