@@ -110,9 +110,8 @@ def run_phenology_engine(
         s2_scenes_dir=s2_scenes if s2_scenes.is_dir() else None,
         aoi_slug=str(aoi_slug),
     )
-    timeline_anchor: Optional[pd.Timestamp] = None
+    timeline_anchor: pd.Timestamp = pd.Timestamp(f"{phenology_data_year}-01-01")
     if not band_dates:
-        timeline_anchor = pd.Timestamp(f"{phenology_data_year}-01-01")
         if log:
             log.warning(
                 "No optical band dates resolved (cog=%s merged=%s); "
@@ -125,9 +124,10 @@ def run_phenology_engine(
     elif log:
         sample = sorted(band_dates.items())[:3]
         log.info(
-            "Resolved optical band dates: count=%s sample=%s",
+            "Resolved optical band dates: count=%s sample=%s (gaps use anchor=%s)",
             len(band_dates),
             [(int(k), str(v.date())) for k, v in sample],
+            timeline_anchor.date(),
         )
 
     rice_pixel_ids = load_rice_extent_pixel_ids(step3_rice_extent_tif)
@@ -157,7 +157,13 @@ def run_phenology_engine(
     if ndvi_max is not None:
         latest_candidates.append(ndvi_max)
     if log:
-        log.info("Loaded NDVI: rows=%s elapsed=%.2fs", len(ndvi_long), time.perf_counter() - t0)
+        ndvi_nat = int(ndvi_long["date"].isna().sum()) if not ndvi_long.empty and "date" in ndvi_long.columns else 0
+        log.info(
+            "Loaded NDVI: rows=%s nat_dates=%s elapsed=%.2fs",
+            len(ndvi_long),
+            ndvi_nat,
+            time.perf_counter() - t0,
+        )
 
     t0 = time.perf_counter()
     lswi_long = read_s2_parquet_to_long(

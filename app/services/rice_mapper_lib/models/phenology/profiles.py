@@ -174,20 +174,20 @@ def _composite_sensor_observations(
     agg: str,
 ) -> pd.DataFrame:
     out = df.copy()
-    use_dates = out["observation_date"].notna().any()
+    out["observation_date"] = pd.to_datetime(out["observation_date"], errors="coerce")
 
-    if use_dates:
-        out = out[out["observation_date"].notna()].copy()
-        if out.empty:
-            return pd.DataFrame(columns=[c for c in df.columns if c in df.columns])
-        day_num = (out["observation_date"].astype("int64") // (24 * 3600 * 10**9)).astype("int64")
+    dated = out[out["observation_date"].notna()]
+    if not dated.empty:
+        day_num = (dated["observation_date"].astype("int64") // (24 * 3600 * 10**9)).astype("int64")
         bucket = (day_num // composite_days) * composite_days
+        out = dated.copy()
         out["period_start"] = pd.to_datetime(bucket, unit="D", origin="unix")
     elif "t_index" in out.columns:
         bucket = (out["t_index"] // composite_days) * composite_days
+        out = out.copy()
         out["period_start"] = pd.to_datetime(bucket.astype("int64"), unit="D", origin="unix")
     else:
-        out["period_start"] = pd.to_datetime(0, unit="D", origin="unix")
+        return pd.DataFrame(columns=list(df.columns))
 
     if "observation_date" in out.columns:
         out = out.drop(columns=["observation_date"])

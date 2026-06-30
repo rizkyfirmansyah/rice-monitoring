@@ -128,14 +128,12 @@ def _wide_index_parquet_to_long(
         if chunk.empty:
             continue
         chunk["t_index"] = np.int32(t_index)
-        if band_dates:
-            chunk["date"] = band_dates.get(int(t_index), pd.NaT)
-        elif timeline_anchor is not None:
-            chunk["date"] = timeline_anchor + pd.Timedelta(
-                days=max(0, int(t_index) - 1) * max(1, int(timeline_step_days))
-            )
-        else:
-            chunk["date"] = pd.NaT
+        chunk["date"] = _resolve_band_date(
+            int(t_index),
+            band_dates=band_dates,
+            timeline_anchor=timeline_anchor,
+            timeline_step_days=timeline_step_days,
+        )
         if grid_col and grid_col != "grid_id":
             chunk = chunk.rename(columns={grid_col: "grid_id"})
         elif "grid_id" not in chunk.columns:
@@ -146,6 +144,25 @@ def _wide_index_parquet_to_long(
         return pd.DataFrame(columns=["pixel_id", "date", value_name, "t_index", "grid_id"])
     out = pd.concat(parts, ignore_index=True)
     return out.sort_values(["pixel_id", "t_index"], kind="mergesort")
+
+
+def _resolve_band_date(
+    t_index: int,
+    *,
+    band_dates: Optional[Dict[int, pd.Timestamp]],
+    timeline_anchor: Optional[pd.Timestamp],
+    timeline_step_days: int,
+) -> pd.Timestamp:
+    """Map band index to an observation date, filling gaps from a synthetic timeline."""
+    if band_dates:
+        dt = band_dates.get(int(t_index), pd.NaT)
+        if not pd.isna(dt):
+            return dt
+    if timeline_anchor is not None:
+        return timeline_anchor + pd.Timedelta(
+            days=max(0, int(t_index) - 1) * max(1, int(timeline_step_days))
+        )
+    return pd.NaT
 
 
 def read_s1_shards_long(
