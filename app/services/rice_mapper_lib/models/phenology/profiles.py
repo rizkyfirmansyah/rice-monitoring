@@ -183,14 +183,14 @@ def _composite_sensor_observations(
         day_num = (out["observation_date"].astype("int64") // (24 * 3600 * 10**9)).astype("int64")
         bucket = (day_num // composite_days) * composite_days
         out["period_start"] = pd.to_datetime(bucket, unit="D", origin="unix")
-        out["observation_date"] = out["period_start"]
     elif "t_index" in out.columns:
         bucket = (out["t_index"] // composite_days) * composite_days
         out["period_start"] = pd.to_datetime(bucket.astype("int64"), unit="D", origin="unix")
-        out["observation_date"] = out["period_start"]
     else:
         out["period_start"] = pd.to_datetime(0, unit="D", origin="unix")
-        out["observation_date"] = out["period_start"]
+
+    if "observation_date" in out.columns:
+        out = out.drop(columns=["observation_date"])
 
     group_cols = ["pixel_id", "period_start"]
     if "grid_id" in out.columns:
@@ -209,14 +209,15 @@ def _composite_sensor_observations(
     comp = comp.rename(columns={"period_start": "observation_date"})
     comp["observation_date"] = pd.to_datetime(comp["observation_date"], errors="coerce")
     if "t_index" not in comp.columns and "t_index" in out.columns:
-        merge_on = [c if c != "period_start" else "observation_date" for c in group_cols]
         last_t = out.sort_values("t_index").groupby(group_cols, as_index=False).tail(1)
-        last_t = last_t.rename(columns={"period_start": "observation_date"})
         comp = comp.merge(
-            last_t[merge_on + ["t_index"]],
-            on=merge_on,
+            last_t[group_cols + ["t_index"]],
+            on=group_cols,
             how="left",
         )
+
+    comp = comp.rename(columns={"period_start": "observation_date"})
+    comp["observation_date"] = pd.to_datetime(comp["observation_date"], errors="coerce")
     return comp
 
 
