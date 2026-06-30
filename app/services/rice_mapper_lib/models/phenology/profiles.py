@@ -38,7 +38,15 @@ def build_phenology_profiles(
             source_sensor=sensor,
             composite_days=composite_days,
             composite_agg=composite_agg,
+            logger=logger,
         )
+        if logger:
+            logger.info(
+                "Phenology profile stream %s: input_rows=%s output_rows=%s",
+                sensor,
+                len(df_long),
+                len(part),
+            )
         if not part.empty:
             frames.append(part)
 
@@ -87,6 +95,7 @@ def _sensor_profiles(
     source_sensor: str,
     composite_days: int,
     composite_agg: str,
+    logger: Optional[Any] = None,
 ) -> pd.DataFrame:
     if value_col:
         cols = ["pixel_id", "date", value_col]
@@ -112,9 +121,18 @@ def _sensor_profiles(
 
     # Composite within sensor stream when multiple obs fall in same window.
     value_cols = [c for c in ("ndvi", "lswi", "vv", "vh", "vv_minus_vh") if c in work.columns]
+    for col in value_cols:
+        work[col] = pd.to_numeric(work[col], errors="coerce")
     comp = _composite_sensor_observations(
         work, value_cols=value_cols, composite_days=composite_days, agg=composite_agg
     )
+    if comp.empty and logger:
+        logger.warning(
+            "Phenology composite produced 0 rows for sensor=%s (input_rows=%s value_cols=%s)",
+            source_sensor,
+            len(work),
+            value_cols,
+        )
 
     comp["source_sensor"] = source_sensor
     comp["month"] = comp["observation_date"].dt.month.astype("Int64")
@@ -193,10 +211,13 @@ def _composite_sensor_observations(
         out = out.drop(columns=["observation_date"])
 
     group_cols = ["pixel_id", "period_start"]
-    if "grid_id" in out.columns:
+    if "grid_id" in out.columns and out["grid_id"].notna().any():
         group_cols.append("grid_id")
 
-    gb = out.groupby(group_cols, as_index=False)[value_cols]
+    if not value_cols:
+        return pd.DataFrame(columns=list(df.columns))
+
+    gb = out.groupby(group_cols, as_index=False, dropna=False)[value_cols]
     if agg == "mean":
         comp = gb.mean(numeric_only=True)
     elif agg == "min":
@@ -207,7 +228,7 @@ def _composite_sensor_observations(
         comp = gb.median(numeric_only=True)
 
     if "t_index" not in comp.columns and "t_index" in out.columns:
-        last_t = out.sort_values("t_index").groupby(group_cols, as_index=False).tail(1)
+        last_t = out.sort_values("t_index").groupby(group_cols, as_index=False, dropna=False).tail(1)
         comp = comp.merge(
             last_t[group_cols + ["t_index"]],
             on=group_cols,
