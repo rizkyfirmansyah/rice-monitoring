@@ -298,6 +298,87 @@ def _safe_float(v: Any) -> Optional[float]:
         return None
 
 
+def _prefix_composite_row(grp: pd.DataFrame, end_idx: int) -> Dict[str, Any]:
+    """Per-observation summary stats using observations up to and including end_idx."""
+    sub = grp.iloc[: end_idx + 1]
+    row: Dict[str, Any] = {}
+    for col in ("ndvi", "lswi", "vv", "vh"):
+        if col not in sub.columns:
+            continue
+        s = pd.to_numeric(sub[col], errors="coerce")
+        if not s.notna().any():
+            continue
+        row[f"{col}_mean"] = float(s.mean())
+        row[f"{col}_max"] = float(s.max())
+        row[f"{col}_amp"] = float(s.max() - s.min())
+        row[f"{col}_last"] = float(s.iloc[-1]) if pd.notna(s.iloc[-1]) else float("nan")
+    if "vv_vh_ratio" in sub.columns:
+        ratio = pd.to_numeric(sub["vv_vh_ratio"], errors="coerce")
+        if ratio.notna().any():
+            row["vv_minus_vh_mean"] = float(ratio.mean())
+            row["vv_minus_vh_last"] = float(ratio.iloc[-1]) if pd.notna(ratio.iloc[-1]) else float("nan")
+            row["vv_minus_vh_amp"] = float(ratio.max() - ratio.min())
+    if "vv" in sub.columns and "vh" in sub.columns:
+        diff = pd.to_numeric(sub["vv"], errors="coerce") - pd.to_numeric(sub["vh"], errors="coerce")
+        if diff.notna().any():
+            row.setdefault("vv_minus_vh_mean", float(diff.mean()))
+            row.setdefault("vv_minus_vh_last", float(diff.iloc[-1]) if pd.notna(diff.iloc[-1]) else float("nan"))
+            row.setdefault("vv_minus_vh_amp", float(diff.max() - diff.min()))
+    return row
+
+
+def build_pixel_stage_curves(
+    grp: pd.DataFrame,
+    *,
+    thresholds: PhenologyThresholds,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Build ordered stage transition curves for one pixel.
+
+    Each composite observation is classified using cumulative stats up to that date.
+    Consecutive identical stages collapse to a single transition entry; when only one
+    stage is detected across the period, the curve contains one entry.
+    """
+    if grp is None or grp.empty:
+        return [], []
+
+    work = grp.sort_values("observation_date", kind="mergesort").reset_index(drop=True)
+    dated: List[Tuple[str, int]] = []
+    for i in range(len(work)):
+        obs_date = work.iloc[i].get("observation_date")
+        if pd.isna(obs_date):
+            continue
+        feat = _prefix_composite_row(work, i)
+        if not feat:
+            continue
+        stage = int(predict_combined_rules(pd.DataFrame([feat]), thresholds).iloc[0])
+        if stage <= 0:
+            continue
+        dated.append((str(pd.Timestamp(obs_date).date()), stage))
+
+    if not dated:
+        return [], []
+
+    unique_stages = {stage for _, stage in dated}
+    if len(unique_stages) == 1:
+        date, stage = dated[0]
+        stage_entry = {"date": date, "phenology_stage": int(stage)}
+        class_entry = {"date": date, "class_name": PHENOLOGY_CLASS_NAMES.get(int(stage), "unknown")}
+        return [stage_entry], [class_entry]
+
+    stage_curve: List[Dict[str, Any]] = []
+    class_curve: List[Dict[str, Any]] = []
+    prev_stage: Optional[int] = None
+    for date, stage in dated:
+        if prev_stage is None or stage != prev_stage:
+            stage_curve.append({"date": date, "phenology_stage": int(stage)})
+            class_curve.append(
+                {"date": date, "class_name": PHENOLOGY_CLASS_NAMES.get(int(stage), "unknown")}
+            )
+            prev_stage = stage
+    return stage_curve, class_curve
+
+
 def classify_phenology(
     *,
     temporal_features: pd.DataFrame,

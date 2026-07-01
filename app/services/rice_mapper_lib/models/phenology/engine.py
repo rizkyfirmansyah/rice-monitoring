@@ -202,13 +202,13 @@ def run_phenology_engine(
     )
 
     prefix = f"{aoi_slug}_phenology_s1s2_{comp_days}d_{latest_yyyymm}"
-    out_profiles = out_dir / "phenology_profiles.parquet"
+    out_profiles = paths.phenology_aoi_output("phenology_profiles.parquet", out_dir=out_dir)
     out_temporal_features = out_dir / f"{prefix}_temporal_features.parquet"
     out_classification = out_dir / f"{prefix}_classification.parquet"
     out_features = out_dir / f"{prefix}_features.parquet"
     out_phenology_tif = out_dir / f"{prefix}.tif"
-    out_timeseries_gpkg = out_dir / "phenology_timeseries.gpkg"
-    out_image_provenance = out_dir / "image_provenance.parquet"
+    out_timeseries_gpkg = paths.phenology_aoi_output("phenology_timeseries.gpkg", out_dir=out_dir)
+    out_image_provenance = paths.phenology_aoi_output("image_provenance.parquet", out_dir=out_dir)
     out_obs_provenance = out_dir / f"{prefix}_observation_provenance.parquet"
     model_path = out_dir / f"{aoi_slug}_phenology_xgb.joblib"
 
@@ -317,6 +317,7 @@ def run_phenology_engine(
         classification=classification,
         template_tif=tpl_path,
         out_gpkg=out_timeseries_gpkg,
+        thresholds=thr,
         logger=log,
     )
 

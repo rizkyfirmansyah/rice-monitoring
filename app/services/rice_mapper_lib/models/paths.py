@@ -158,17 +158,22 @@ class RiceMapperPaths:
     def phenology_dir(self) -> Path:
         return self.results_dir / "phenology"
 
+    def phenology_aoi_output(self, name: str, *, out_dir: Optional[Path] = None) -> Path:
+        """AOI-scoped phenology artifact path so parallel AOI runs do not overwrite each other."""
+        root = Path(out_dir) if out_dir is not None else self.phenology_dir
+        return root / f"{self.aoi_slug}_{name}"
+
     @property
     def phenology_profiles_parquet(self) -> Path:
-        return self.phenology_dir / "phenology_profiles.parquet"
+        return self.phenology_aoi_output("phenology_profiles.parquet")
 
     @property
     def phenology_timeseries_gpkg(self) -> Path:
-        return self.phenology_dir / "phenology_timeseries.gpkg"
+        return self.phenology_aoi_output("phenology_timeseries.gpkg")
 
     @property
     def phenology_image_provenance_parquet(self) -> Path:
-        return self.phenology_dir / "image_provenance.parquet"
+        return self.phenology_aoi_output("image_provenance.parquet")
 
     @property
     def phenology_model_joblib(self) -> Path:
