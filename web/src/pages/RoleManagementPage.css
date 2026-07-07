@@ -1,0 +1,16 @@
+.role-management-page {
+  min-height: calc(100vh - 60px);
+  background: #f3f4f6;
+  padding: 2rem 1.5rem;
+}
+
+.role-management-page-inner {
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+@media (max-width: 640px) {
+  .role-management-page {
+    padding: 1rem;
+  }
+}

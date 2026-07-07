@@ -5,20 +5,42 @@
  */
 
 const AUTH_KEY = 'rice_monitoring_auth';
+const CREDS_KEY = 'rice_monitoring_auth_creds';
 const REMEMBER_DAYS = 30;
 
-export const isValidCredentials = (username, password) => {
-  // Demo: fallback to admin/admin if no custom credentials are set.
-  const storedCreds = localStorage.getItem('rice_monitoring_auth_creds');
-  if (storedCreds) {
-    try {
-      const creds = JSON.parse(storedCreds);
-      return username === (creds.username || 'admin') && password === (creds.password || 'admin');
-    } catch (e) {
-      console.error(e);
+const DEFAULT_ADMINS = [{ id: 'default', username: 'admin', password: 'admin' }];
+
+export const loadAdministrators = () => {
+  const stored = localStorage.getItem(CREDS_KEY);
+  if (!stored) return [...DEFAULT_ADMINS];
+
+  try {
+    const parsed = JSON.parse(stored);
+    if (Array.isArray(parsed)) {
+      return parsed.length > 0 ? parsed : [...DEFAULT_ADMINS];
     }
+    if (parsed?.username) {
+      return [{
+        id: 'default',
+        username: parsed.username,
+        password: parsed.password || 'admin',
+      }];
+    }
+  } catch (e) {
+    console.error(e);
   }
-  return username === 'admin' && password === 'admin';
+
+  return [...DEFAULT_ADMINS];
+};
+
+export const saveAdministrators = (admins) => {
+  localStorage.setItem(CREDS_KEY, JSON.stringify(admins));
+};
+
+export const isValidCredentials = (username, password) => {
+  return loadAdministrators().some(
+    (admin) => admin.username === username && admin.password === password,
+  );
 };
 
 export const setLoggedIn = (username, rememberMe = false) => {

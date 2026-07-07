@@ -5,8 +5,6 @@ import { Button, Modal, Toast, ToastContainer } from 'react-bootstrap';
 import NavSidebar from './NavSidebar';
 import PipelinePanel from './PipelinePanel';
 import VariablesPanel from './VariablesPanel';
-import RoleManagementPanel from './RoleManagementPanel';
-
 import {
   API_BASE_URL,
   filterHiddenVars,
@@ -364,7 +362,7 @@ const ConfigManagerApp = () => {
       const categorizedKeys = Object.values(categorized).flat();
       categorized.Other = allKeys.filter((key) => !categorizedKeys.includes(key));
 
-      const groups = ['Master Pipeline', 'Training Samples', 'Role Management', ...Object.keys(categorized).filter((cat) => categorized[cat].length > 0)];
+      const groups = ['Master Pipeline', 'Training Samples', ...Object.keys(categorized).filter((cat) => categorized[cat].length > 0)];
       const scrollPosition = window.pageYOffset + 150;
       for (let i = groups.length - 1; i >= 0; i--) {
         const element = document.getElementById(getGroupId(groups[i]));
@@ -1577,7 +1575,6 @@ const ConfigManagerApp = () => {
             handleDelete={handleDelete}
           />
 
-          <RoleManagementPanel />
         </div>
       </div>
 

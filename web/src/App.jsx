@@ -1,6 +1,7 @@
 import React from "react";
 import { Routes, Route, Outlet, Navigate } from "react-router-dom";
 import LoginPage from "./pages/LoginPage";
+import RoleManagementPage from "./pages/RoleManagementPage";
 import Navbar from "./components/Navbar";
 import ConfigManager from "./components/ConfigManager";
 import { isLoggedIn } from "./utils/auth";
@@ -32,6 +33,7 @@ const App = () => {
         }
       >
         <Route path="config" element={<ConfigManager />} />
+        <Route path="roles" element={<RoleManagementPage />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />
