@@ -10,18 +10,25 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { RoleTable } from '@/features/role-management/RoleTable';
-import { MobileRoleCard } from '@/features/role-management/MobileRoleCard';
-import { RoleDialog } from '@/features/role-management/RoleDialog';
-import { DeleteRoleDialog } from '@/features/role-management/DeleteRoleDialog';
+import { UserTable } from '@/features/role-management/UserTable';
+import { MobileUserCard } from '@/features/role-management/MobileUserCard';
+import { UserDialog } from '@/features/role-management/UserDialog';
+import { ChangePasswordDialog } from '@/features/role-management/ChangePasswordDialog';
+import { DeleteUserDialog } from '@/features/role-management/DeleteUserDialog';
 import {
-  createRoleId,
-  duplicateRole,
-  loadRoles,
+  createUserId,
+  duplicateUser,
   loadUsers,
-  saveRoles,
+  normalizeUser,
+  saveUsers,
 } from '@/utils/roles';
-import type { AdminUser, Role, RoleFilter, RoleFormValues } from '@/types/roles';
+import type {
+  ChangePasswordFormValues,
+  EditUserFormValues,
+  PlatformUser,
+  UserFilter,
+  UserFormValues,
+} from '@/types/roles';
 
 const PAGE_SIZE = 10;
 
@@ -61,37 +68,37 @@ function EmptyState({ onCreate }: { onCreate: () => void }) {
       <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
         <Shield className="h-6 w-6" aria-hidden="true" />
       </div>
-      <h3 className="text-lg font-semibold text-foreground">No Roles Found</h3>
+      <h3 className="text-lg font-semibold text-foreground">No Users Found</h3>
       <p className="mt-2 max-w-sm text-sm text-muted-foreground">
-        Create a role to manage access permissions.
+        Create a user account to manage platform access.
       </p>
       <Button className="mt-6" onClick={onCreate}>
         <Plus className="h-4 w-4" />
-        Create Role
+        Add User
       </Button>
     </div>
   );
 }
 
 export default function RoleManagementPage() {
-  const [roles, setRoles] = React.useState<Role[]>([]);
-  const [users, setUsers] = React.useState<AdminUser[]>([]);
+  const [users, setUsers] = React.useState<PlatformUser[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState('');
-  const [filter, setFilter] = React.useState<RoleFilter>('all');
+  const [filter, setFilter] = React.useState<UserFilter>('all');
   const [page, setPage] = React.useState(1);
 
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [dialogMode, setDialogMode] = React.useState<'create' | 'edit'>('create');
-  const [focusAssignment, setFocusAssignment] = React.useState(false);
-  const [selectedRole, setSelectedRole] = React.useState<Role | null>(null);
+  const [selectedUser, setSelectedUser] = React.useState<PlatformUser | null>(null);
+
+  const [passwordDialogOpen, setPasswordDialogOpen] = React.useState(false);
+  const [passwordUser, setPasswordUser] = React.useState<PlatformUser | null>(null);
 
   const [deleteOpen, setDeleteOpen] = React.useState(false);
-  const [roleToDelete, setRoleToDelete] = React.useState<Role | null>(null);
+  const [userToDelete, setUserToDelete] = React.useState<PlatformUser | null>(null);
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
-      setRoles(loadRoles());
       setUsers(loadUsers());
       setLoading(false);
     }, 350);
@@ -99,29 +106,26 @@ export default function RoleManagementPage() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  const persistRoles = (nextRoles: Role[]) => {
-    setRoles(nextRoles);
-    saveRoles(nextRoles);
+  const persistUsers = (nextUsers: PlatformUser[]) => {
+    setUsers(nextUsers);
+    saveUsers(nextUsers);
   };
 
-  const filteredRoles = React.useMemo(() => {
+  const filteredUsers = React.useMemo(() => {
     const query = search.trim().toLowerCase();
 
-    return roles.filter((role) => {
-      const matchesFilter =
-        filter === 'all' ||
-        role.name.toLowerCase() === filter;
-
+    return users.filter((user) => {
+      const matchesFilter = filter === 'all' || user.role === filter;
       const matchesSearch =
         !query ||
-        role.name.toLowerCase().includes(query) ||
-        role.description.toLowerCase().includes(query);
+        user.username.toLowerCase().includes(query) ||
+        user.roleName.toLowerCase().includes(query);
 
       return matchesFilter && matchesSearch;
     });
-  }, [roles, search, filter]);
+  }, [users, search, filter]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredRoles.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / PAGE_SIZE));
 
   React.useEffect(() => {
     if (page > totalPages) {
@@ -129,71 +133,103 @@ export default function RoleManagementPage() {
     }
   }, [page, totalPages]);
 
-  const paginatedRoles = React.useMemo(() => {
+  const paginatedUsers = React.useMemo(() => {
     const start = (page - 1) * PAGE_SIZE;
-    return filteredRoles.slice(start, start + PAGE_SIZE);
-  }, [filteredRoles, page]);
+    return filteredUsers.slice(start, start + PAGE_SIZE);
+  }, [filteredUsers, page]);
+
+  const existingUsernames = users.map((user) => user.username);
 
   const openCreateDialog = () => {
     setDialogMode('create');
-    setSelectedRole(null);
-    setFocusAssignment(false);
+    setSelectedUser(null);
     setDialogOpen(true);
   };
 
-  const openEditDialog = (role: Role, assignUsers = false) => {
+  const openEditDialog = (user: PlatformUser) => {
     setDialogMode('edit');
-    setSelectedRole(role);
-    setFocusAssignment(assignUsers);
+    setSelectedUser(user);
     setDialogOpen(true);
   };
 
-  const openDeleteDialog = (role: Role) => {
-    setRoleToDelete(role);
+  const openPasswordDialog = (user: PlatformUser) => {
+    setPasswordUser(user);
+    setPasswordDialogOpen(true);
+  };
+
+  const openDeleteDialog = (user: PlatformUser) => {
+    setUserToDelete(user);
     setDeleteOpen(true);
   };
 
-  const handleSaveRole = (values: RoleFormValues) => {
+  const handleSaveUser = (values: UserFormValues | EditUserFormValues) => {
     if (dialogMode === 'create') {
-      const newRole: Role = {
-        id: createRoleId(),
-        name: values.name,
-        description: values.description,
-        isSystem: false,
-        assignedUserIds: values.assignedUserIds,
+      const createValues = values as UserFormValues;
+      const newUser = normalizeUser({
+        id: createUserId(),
+        username: createValues.username,
+        roleName: createValues.roleName,
+        role: createValues.role,
+        password: createValues.password,
         updatedAt: new Date().toISOString(),
-      };
-      persistRoles([...roles, newRole]);
-    } else if (selectedRole) {
-      persistRoles(
-        roles.map((role) =>
-          role.id === selectedRole.id
-            ? {
-                ...role,
-                name: role.isSystem ? role.name : values.name,
-                description: values.description,
-                assignedUserIds: values.assignedUserIds,
+      });
+      persistUsers([...users, newUser]);
+    } else if (selectedUser) {
+      persistUsers(
+        users.map((user) =>
+          user.id === selectedUser.id
+            ? normalizeUser({
+                ...user,
+                username: values.username,
+                roleName: values.roleName,
+                role: values.role,
                 updatedAt: new Date().toISOString(),
-              }
-            : role,
+              })
+            : user,
         ),
       );
     }
 
     setDialogOpen(false);
-    setSelectedRole(null);
-    setFocusAssignment(false);
+    setSelectedUser(null);
   };
 
-  const handleDuplicateRole = (role: Role) => {
-    persistRoles([...roles, duplicateRole(role)]);
+  const handleDuplicateUser = (user: PlatformUser) => {
+    persistUsers([...users, duplicateUser(user, existingUsernames)]);
   };
 
-  const handleDeleteRole = () => {
-    if (!roleToDelete || roleToDelete.isSystem) return;
-    persistRoles(roles.filter((role) => role.id !== roleToDelete.id));
+  const handleChangePassword = (values: ChangePasswordFormValues) => {
+    if (!passwordUser) return;
+
+    persistUsers(
+      users.map((user) =>
+        user.id === passwordUser.id
+          ? {
+              ...user,
+              password: values.password,
+              updatedAt: new Date().toISOString(),
+            }
+          : user,
+      ),
+    );
+
+    setPasswordDialogOpen(false);
+    setPasswordUser(null);
+  };
+
+  const handleDeleteUser = () => {
+    if (!userToDelete) return;
+
+    if (users.length <= 1) {
+      window.alert('At least one user must remain in the system.');
+      setDeleteOpen(false);
+      setUserToDelete(null);
+      return;
+    }
+
+    persistUsers(users.filter((user) => user.id !== userToDelete.id));
     setDeleteOpen(false);
-    setRoleToDelete(null);
+    setUserToDelete(null);
   };
 
   if (loading) {
@@ -212,15 +248,15 @@ export default function RoleManagementPage() {
         <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1">
             <h1 className="text-2xl font-bold tracking-tight text-[#0F172A]">Role Management</h1>
-            <p className="text-sm text-[#64748B]">Manage administrator access and system roles.</p>
+            <p className="text-sm text-[#64748B]">Manage user accounts and system role assignments.</p>
           </div>
           <Button onClick={openCreateDialog} className="w-full sm:w-auto">
             <Plus className="h-4 w-4" />
-            Add Role
+            Add User
           </Button>
         </header>
 
-        {roles.length === 0 ? (
+        {users.length === 0 ? (
           <EmptyState onCreate={openCreateDialog} />
         ) : (
           <>
@@ -231,19 +267,19 @@ export default function RoleManagementPage() {
                   setSearch(event.target.value);
                   setPage(1);
                 }}
-                placeholder="Search roles..."
-                aria-label="Search roles"
+                placeholder="Search users..."
+                aria-label="Search users"
                 containerClassName="w-full md:max-w-sm"
               />
 
               <Select
                 value={filter}
-                onValueChange={(value: RoleFilter) => {
+                onValueChange={(value: UserFilter) => {
                   setFilter(value);
                   setPage(1);
                 }}
               >
-                <SelectTrigger className="w-full md:w-44" aria-label="Filter roles">
+                <SelectTrigger className="w-full md:w-44" aria-label="Filter by role">
                   <SelectValue placeholder="All Roles" />
                 </SelectTrigger>
                 <SelectContent>
@@ -254,37 +290,37 @@ export default function RoleManagementPage() {
               </Select>
             </div>
 
-            <RoleTable
-              roles={paginatedRoles}
-              onEdit={(role) => openEditDialog(role)}
-              onAssignUsers={(role) => openEditDialog(role, true)}
-              onDuplicate={handleDuplicateRole}
+            <UserTable
+              users={paginatedUsers}
+              onEdit={openEditDialog}
+              onDuplicate={handleDuplicateUser}
+              onChangePassword={openPasswordDialog}
               onDelete={openDeleteDialog}
             />
 
             <div className="space-y-3 md:hidden">
-              {paginatedRoles.length === 0 ? (
+              {paginatedUsers.length === 0 ? (
                 <div className="rounded-xl border border-border bg-card px-4 py-10 text-center text-sm text-muted-foreground shadow-sm">
-                  No roles match your search.
+                  No users match your search.
                 </div>
               ) : (
-                paginatedRoles.map((role) => (
-                  <MobileRoleCard
-                    key={role.id}
-                    role={role}
-                    onEdit={(item) => openEditDialog(item)}
-                    onAssignUsers={(item) => openEditDialog(item, true)}
-                    onDuplicate={handleDuplicateRole}
+                paginatedUsers.map((user) => (
+                  <MobileUserCard
+                    key={user.id}
+                    user={user}
+                    onEdit={openEditDialog}
+                    onDuplicate={handleDuplicateUser}
+                    onChangePassword={openPasswordDialog}
                     onDelete={openDeleteDialog}
                   />
                 ))
               )}
             </div>
 
-            {filteredRoles.length > PAGE_SIZE ? (
+            {filteredUsers.length > PAGE_SIZE ? (
               <div className="flex flex-col items-center justify-between gap-3 sm:flex-row">
                 <p className="text-sm text-muted-foreground">
-                  Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, filteredRoles.length)} of {filteredRoles.length}
+                  Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, filteredUsers.length)} of {filteredUsers.length}
                 </p>
                 <div className="flex items-center gap-2">
                   <Button
@@ -312,21 +348,27 @@ export default function RoleManagementPage() {
           </>
         )}
 
-        <RoleDialog
+        <UserDialog
           open={dialogOpen}
           mode={dialogMode}
-          role={selectedRole}
-          users={users}
+          user={selectedUser}
+          existingUsernames={existingUsernames}
           onOpenChange={setDialogOpen}
-          onSubmit={handleSaveRole}
-          focusAssignment={focusAssignment}
+          onSubmit={handleSaveUser}
         />
 
-        <DeleteRoleDialog
+        <ChangePasswordDialog
+          open={passwordDialogOpen}
+          username={passwordUser?.username || ''}
+          onOpenChange={setPasswordDialogOpen}
+          onSubmit={handleChangePassword}
+        />
+
+        <DeleteUserDialog
           open={deleteOpen}
-          role={roleToDelete}
+          user={userToDelete}
           onOpenChange={setDeleteOpen}
-          onConfirm={handleDeleteRole}
+          onConfirm={handleDeleteUser}
         />
       </div>
     </div>

@@ -8,7 +8,15 @@ const AUTH_KEY = 'rice_monitoring_auth';
 const CREDS_KEY = 'rice_monitoring_auth_creds';
 const REMEMBER_DAYS = 30;
 
-const DEFAULT_ADMINS = [{ id: 'default', username: 'admin', password: 'admin' }];
+const DEFAULT_ADMINS = [{
+  id: 'default',
+  username: 'admin',
+  password: 'admin',
+  roleName: 'Administrator',
+  role: 'administrator',
+  updatedAt: new Date().toISOString(),
+  isSystem: true,
+}];
 
 export const loadAdministrators = () => {
   const stored = localStorage.getItem(CREDS_KEY);
@@ -17,13 +25,23 @@ export const loadAdministrators = () => {
   try {
     const parsed = JSON.parse(stored);
     if (Array.isArray(parsed)) {
-      return parsed.length > 0 ? parsed : [...DEFAULT_ADMINS];
+      const users = parsed.length > 0 ? parsed : [...DEFAULT_ADMINS];
+      return users.map((user) => ({
+        ...user,
+        roleName: user.roleName || (user.role === 'analyst' ? 'Analyst' : 'Administrator'),
+        role: user.role === 'analyst' ? 'analyst' : 'administrator',
+        updatedAt: user.updatedAt || new Date().toISOString(),
+      }));
     }
     if (parsed?.username) {
       return [{
         id: 'default',
         username: parsed.username,
         password: parsed.password || 'admin',
+        roleName: 'Administrator',
+        role: 'administrator',
+        updatedAt: new Date().toISOString(),
+        isSystem: true,
       }];
     }
   } catch (e) {

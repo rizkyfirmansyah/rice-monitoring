@@ -1,22 +1,46 @@
-export type AdminUser = {
+export type UserRoleType = 'administrator' | 'analyst';
+
+export type PlatformUser = {
   id: string;
   username: string;
+  roleName: string;
+  role: UserRoleType;
   password: string;
-};
-
-export type Role = {
-  id: string;
-  name: string;
-  description: string;
-  isSystem: boolean;
-  assignedUserIds: string[];
   updatedAt: string;
+  isSystem?: boolean;
 };
 
-export type RoleFormValues = {
-  name: string;
-  description: string;
-  assignedUserIds: string[];
+export type UserFormValues = {
+  username: string;
+  roleName: string;
+  role: UserRoleType;
+  password: string;
+  passwordConfirmation: string;
 };
 
-export type RoleFilter = 'all' | 'administrator' | 'analyst';
+export type EditUserFormValues = {
+  username: string;
+  roleName: string;
+  role: UserRoleType;
+};
+
+export type ChangePasswordFormValues = {
+  password: string;
+  passwordConfirmation: string;
+};
+
+export type UserFilter = 'all' | 'administrator' | 'analyst';
+
+export const ROLE_OPTIONS = {
+  administrator: {
+    label: 'Administrator',
+    defaultRoleName: 'Administrator',
+    description: 'Full system access to all platform features and configuration.',
+  },
+  analyst: {
+    label: 'Analyst',
+    defaultRoleName: 'Analyst',
+    description:
+      'Access to Training Samples, sequential pipeline steps, and all configured variables in the scheduled pipeline.',
+  },
+} as const satisfies Record<UserRoleType, { label: string; defaultRoleName: string; description: string }>;

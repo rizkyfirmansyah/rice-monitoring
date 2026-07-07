@@ -13,49 +13,50 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { formatUpdatedAt, formatUserCount } from '@/utils/roles';
-import type { Role } from '@/types/roles';
-import { Copy, MoreVertical, Pencil, Trash2, Users } from 'lucide-react';
+import { formatUpdatedAt, getRoleLabel } from '@/utils/roles';
+import type { PlatformUser } from '@/types/roles';
+import { Copy, KeyRound, MoreVertical, Pencil, Trash2 } from 'lucide-react';
 
-type RoleTableProps = {
-  roles: Role[];
-  onEdit: (role: Role) => void;
-  onAssignUsers: (role: Role) => void;
-  onDuplicate: (role: Role) => void;
-  onDelete: (role: Role) => void;
+type UserTableProps = {
+  users: PlatformUser[];
+  onEdit: (user: PlatformUser) => void;
+  onDuplicate: (user: PlatformUser) => void;
+  onChangePassword: (user: PlatformUser) => void;
+  onDelete: (user: PlatformUser) => void;
 };
 
-export function RoleTable({ roles, onEdit, onAssignUsers, onDuplicate, onDelete }: RoleTableProps) {
-  const columns: ColumnDef<Role>[] = [
+export function UserTable({
+  users,
+  onEdit,
+  onDuplicate,
+  onChangePassword,
+  onDelete,
+}: UserTableProps) {
+  const columns: ColumnDef<PlatformUser>[] = [
     {
-      accessorKey: 'name',
-      header: 'Role Name',
+      accessorKey: 'username',
+      header: 'Username',
       cell: ({ row }) => (
         <div className="flex items-center gap-2">
-          <span className="font-medium text-foreground">{row.original.name}</span>
+          <span className="font-medium text-foreground">{row.original.username}</span>
           {row.original.isSystem ? <Badge variant="subtle">System</Badge> : null}
         </div>
       ),
     },
     {
-      accessorKey: 'description',
-      header: 'Description',
+      accessorKey: 'roleName',
+      header: 'Role Name',
       cell: ({ row }) => (
-        <span className="text-muted-foreground">{row.original.description}</span>
+        <span className="text-foreground">{row.original.roleName}</span>
       ),
     },
     {
-      id: 'users',
-      header: 'Assigned Users',
+      accessorKey: 'role',
+      header: 'Role',
       cell: ({ row }) => (
-        <button
-          type="button"
-          className="text-sm font-medium text-foreground transition-colors hover:text-primary"
-          title="View assigned users (coming soon)"
-          onClick={() => onAssignUsers(row.original)}
-        >
-          {formatUserCount(row.original.assignedUserIds.length)}
-        </button>
+        <Badge variant={row.original.role === 'administrator' ? 'default' : 'secondary'}>
+          {getRoleLabel(row.original.role)}
+        </Badge>
       ),
     },
     {
@@ -76,7 +77,7 @@ export function RoleTable({ roles, onEdit, onAssignUsers, onDuplicate, onDelete 
                 variant="ghost"
                 size="icon"
                 className="h-8 w-8"
-                aria-label={`Actions for ${row.original.name}`}
+                aria-label={`Actions for ${row.original.username}`}
               >
                 <MoreVertical className="h-4 w-4" />
               </Button>
@@ -84,28 +85,24 @@ export function RoleTable({ roles, onEdit, onAssignUsers, onDuplicate, onDelete 
             <DropdownMenuContent align="end">
               <DropdownMenuItem onClick={() => onEdit(row.original)}>
                 <Pencil className="h-4 w-4" />
-                Edit Role
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onAssignUsers(row.original)}>
-                <Users className="h-4 w-4" />
-                Assign Users
+                Edit User
               </DropdownMenuItem>
               <DropdownMenuItem onClick={() => onDuplicate(row.original)}>
                 <Copy className="h-4 w-4" />
-                Duplicate Role
+                Duplicate User
               </DropdownMenuItem>
-              {!row.original.isSystem ? (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    className="text-destructive focus:text-destructive"
-                    onClick={() => onDelete(row.original)}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                    Delete Role
-                  </DropdownMenuItem>
-                </>
-              ) : null}
+              <DropdownMenuItem onClick={() => onChangePassword(row.original)}>
+                <KeyRound className="h-4 w-4" />
+                Change Password
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                className="text-destructive focus:text-destructive"
+                onClick={() => onDelete(row.original)}
+              >
+                <Trash2 className="h-4 w-4" />
+                Delete User
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -114,7 +111,7 @@ export function RoleTable({ roles, onEdit, onAssignUsers, onDuplicate, onDelete 
   ];
 
   const table = useReactTable({
-    data: roles,
+    data: users,
     columns,
     getCoreRowModel: getCoreRowModel(),
   });
@@ -142,7 +139,7 @@ export function RoleTable({ roles, onEdit, onAssignUsers, onDuplicate, onDelete 
           {table.getRowModel().rows.length === 0 ? (
             <tr>
               <td colSpan={columns.length} className="h-24 text-center text-muted-foreground">
-                No roles match your search.
+                No users match your search.
               </td>
             </tr>
           ) : (

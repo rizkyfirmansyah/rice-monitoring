@@ -1,74 +1,56 @@
-import type { AdminUser, Role } from '@/types/roles';
+import type { PlatformUser, UserRoleType } from '@/types/roles';
+import { ROLE_OPTIONS } from '@/types/roles';
 import { loadAdministrators, saveAdministrators } from './auth';
-
-const ROLES_KEY = 'rice_monitoring_roles';
 
 const createId = () => {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
     return crypto.randomUUID();
   }
-  return `role-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  return `user-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 };
 
-const buildDefaultRoles = (users: AdminUser[]): Role[] => {
-  const now = new Date().toISOString();
-  return [
-    {
-      id: 'administrator',
-      name: 'Administrator',
-      description: 'Full system access',
-      isSystem: true,
-      assignedUserIds: users.map((user) => user.id),
-      updatedAt: now,
-    },
-    {
-      id: 'analyst',
-      name: 'Analyst',
-      description: 'Analysis access',
-      isSystem: true,
-      assignedUserIds: [],
-      updatedAt: now,
-    },
-  ];
+export const createUserId = () => createId();
+
+export const normalizeUser = (raw: Partial<PlatformUser> & { username: string; password: string }): PlatformUser => {
+  const role: UserRoleType = raw.role === 'analyst' ? 'analyst' : 'administrator';
+
+  return {
+    id: raw.id || createId(),
+    username: raw.username,
+    roleName: raw.roleName || ROLE_OPTIONS[role].defaultRoleName,
+    role,
+    password: raw.password,
+    updatedAt: raw.updatedAt || new Date().toISOString(),
+    isSystem: raw.isSystem ?? raw.id === 'default',
+  };
 };
 
-export const loadRoles = (): Role[] => {
-  const users = loadAdministrators();
-  const stored = localStorage.getItem(ROLES_KEY);
-
-  if (!stored) {
-    const defaults = buildDefaultRoles(users);
-    saveRoles(defaults);
-    return defaults;
-  }
-
-  try {
-    const parsed = JSON.parse(stored) as Role[];
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      const defaults = buildDefaultRoles(users);
-      saveRoles(defaults);
-      return defaults;
-    }
-    return parsed;
-  } catch (error) {
-    console.error('Failed to parse roles', error);
-    const defaults = buildDefaultRoles(users);
-    saveRoles(defaults);
-    return defaults;
-  }
+export const loadUsers = (): PlatformUser[] => {
+  return loadAdministrators().map((user) => normalizeUser(user));
 };
 
-export const saveRoles = (roles: Role[]) => {
-  localStorage.setItem(ROLES_KEY, JSON.stringify(roles));
-};
-
-export const loadUsers = (): AdminUser[] => loadAdministrators();
-
-export const saveUsers = (users: AdminUser[]) => {
+export const saveUsers = (users: PlatformUser[]) => {
   saveAdministrators(users);
 };
 
-export const createRoleId = () => createId();
+export const duplicateUser = (user: PlatformUser, existingUsernames: string[]): PlatformUser => {
+  const baseUsername = `${user.username}_copy`;
+  let username = baseUsername;
+  let counter = 2;
+
+  while (existingUsernames.includes(username)) {
+    username = `${baseUsername}${counter}`;
+    counter += 1;
+  }
+
+  return {
+    ...user,
+    id: createId(),
+    username,
+    isSystem: false,
+    updatedAt: new Date().toISOString(),
+  };
+};
 
 export const formatUpdatedAt = (isoDate: string): string => {
   const date = new Date(isoDate);
@@ -89,14 +71,6 @@ export const formatUpdatedAt = (isoDate: string): string => {
   });
 };
 
-export const formatUserCount = (count: number): string => {
-  return count === 1 ? '1 User' : `${count} Users`;
-};
+export const getRoleLabel = (role: UserRoleType): string => ROLE_OPTIONS[role].label;
 
-export const duplicateRole = (role: Role): Role => ({
-  ...role,
-  id: createId(),
-  name: `${role.name} (Copy)`,
-  isSystem: false,
-  updatedAt: new Date().toISOString(),
-});
+export const canAccessFullConfig = (role: UserRoleType): boolean => role === 'administrator';
