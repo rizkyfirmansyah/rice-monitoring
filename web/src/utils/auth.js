@@ -8,7 +8,16 @@ const AUTH_KEY = 'rice_monitoring_auth';
 const REMEMBER_DAYS = 30;
 
 export const isValidCredentials = (username, password) => {
-  // Demo: accept admin/admin. Replace with API call when backend auth exists.
+  // Demo: fallback to admin/admin if no custom credentials are set.
+  const storedCreds = localStorage.getItem('rice_monitoring_auth_creds');
+  if (storedCreds) {
+    try {
+      const creds = JSON.parse(storedCreds);
+      return username === (creds.username || 'admin') && password === (creds.password || 'admin');
+    } catch (e) {
+      console.error(e);
+    }
+  }
   return username === 'admin' && password === 'admin';
 };
 

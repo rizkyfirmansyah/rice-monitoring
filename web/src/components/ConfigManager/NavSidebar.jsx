@@ -35,6 +35,15 @@ export default function NavSidebar({
             <span className="nav-item-count">Map</span>
           </button>
         </li>
+        <li key="Role Management">
+          <button
+            className={`nav-item ${activeGroup === 'Role Management' ? 'active' : ''}`}
+            onClick={() => scrollToGroup('Role Management')}
+          >
+            <span className="nav-item-name">Role Management</span>
+            <span className="nav-item-count">Auth</span>
+          </button>
+        </li>
         {Object.keys(categorized).map((category) => {
           const keys = categorized[category];
           if (keys.length === 0) return null;
