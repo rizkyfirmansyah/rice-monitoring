@@ -26,6 +26,21 @@ const Navbar = () => {
           <Link to="/config">Configuration</Link>
         </li>
         <li>
+          <Link to="/config" onClick={() => {
+            setTimeout(() => {
+              const el = document.getElementById('group-role-management');
+              if (el) {
+                const headerOffset = 100;
+                const elementPosition = el.getBoundingClientRect().top;
+                const offsetPosition = elementPosition + window.pageYOffset - headerOffset;
+                window.scrollTo({ top: offsetPosition, behavior: 'smooth' });
+              }
+            }, 100);
+          }}>
+            Role Management
+          </Link>
+        </li>
+        <li>
           <a href={swaggerDocsUrl} target="_blank" rel="noopener noreferrer">
             API Docs (Swagger)
           </a>
