@@ -23,9 +23,6 @@ const Navbar = () => {
       </div>
       <ul className="navbar-links">
         <li>
-          <Link to="/config">Configuration</Link>
-        </li>
-        <li>
           <Link to="/config" onClick={() => {
             setTimeout(() => {
               const el = document.getElementById('group-role-management');
