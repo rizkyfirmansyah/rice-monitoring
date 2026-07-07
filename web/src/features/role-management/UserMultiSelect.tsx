@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { Label } from '@/components/ui/label';
 import type { AdminUser } from '@/types/roles';
 
@@ -29,7 +29,7 @@ export function UserMultiSelect({ users, selectedUserIds, onChange }: UserMultiS
   return (
     <div className="space-y-3">
       <Label>Assigned Users</Label>
-      <Input
+      <SearchInput
         placeholder="Search user"
         value={search}
         onChange={(event) => setSearch(event.target.value)}

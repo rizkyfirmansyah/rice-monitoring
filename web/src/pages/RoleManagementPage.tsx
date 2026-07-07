@@ -1,7 +1,7 @@
 import * as React from 'react';
-import { Plus, Search, Shield } from 'lucide-react';
+import { Plus, Shield } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Select,
@@ -225,19 +225,16 @@ export default function RoleManagementPage() {
         ) : (
           <>
             <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-              <div className="relative w-full md:max-w-sm">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={search}
-                  onChange={(event) => {
-                    setSearch(event.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="Search roles..."
-                  className="pl-9"
-                  aria-label="Search roles"
-                />
-              </div>
+              <SearchInput
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search roles..."
+                aria-label="Search roles"
+                containerClassName="w-full md:max-w-sm"
+              />
 
               <Select
                 value={filter}
