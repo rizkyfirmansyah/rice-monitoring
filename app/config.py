@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     S1_DOWNLOAD_WORKERS: int = 4
     # HLS via earthaccess: split date range into windows of this many days (0 = single window).
     HLS_DOWNLOAD_DATE_CHUNK_DAYS: int = 7
+    # Wall-clock timeouts for NASA CMR search / LP DAAC download (seconds).
+    HLS_SEARCH_TIMEOUT_SEC: int = 300
+    HLS_DOWNLOAD_TIMEOUT_SEC: int = 3600
+    HLS_WINDOW_MAX_RETRIES: int = 3
     
     # API Configuration
     API_HOST: str = "0.0.0.0"

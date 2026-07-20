@@ -24,7 +24,7 @@ import os
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
 
 from app.services import config_store
 
@@ -1746,6 +1746,39 @@ def _filter_granules_existing(
     return keep, skipped
 
 
+def _hls_search_timeout_sec() -> int:
+    return max(30, int(config_store.get_int("HLS_SEARCH_TIMEOUT_SEC", 300)))
+
+
+def _hls_download_timeout_sec() -> int:
+    return max(60, int(config_store.get_int("HLS_DOWNLOAD_TIMEOUT_SEC", 3600)))
+
+
+def _hls_window_max_retries() -> int:
+    return max(1, int(config_store.get_int("HLS_WINDOW_MAX_RETRIES", 3)))
+
+
+def _call_with_timeout(
+    func,
+    *,
+    timeout_sec: int,
+    label: str,
+    logger: Optional[Any] = None,
+):
+    """Run a blocking call with a hard wall-clock timeout (best-effort cancel on expiry)."""
+    if timeout_sec <= 0:
+        return func()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(func)
+        try:
+            return fut.result(timeout=float(timeout_sec))
+        except FuturesTimeoutError as e:
+            fut.cancel()
+            if logger:
+                logger.warning(f"{label} timed out after {timeout_sec}s")
+            raise TimeoutError(f"{label} timed out after {timeout_sec}s") from e
+
+
 def _format_hls_download_failure(exc: BaseException) -> str:
     """Turn earthaccess bare Exception / chained HTTPError into an actionable message."""
     try:
@@ -1847,37 +1880,80 @@ def download_hls(
     if logger and use_version:
         logger.info(f"HLS search uses collection version={hls_collection_version}")
 
+    search_timeout = _hls_search_timeout_sec()
+    download_timeout = _hls_download_timeout_sec()
+    max_retries = _hls_window_max_retries()
+
+    def _search_window(w_start: str, w_end: str):
+        earthaccess.login(strategy="netrc", persist=False)
+
+        def _do_search():
+            try:
+                if use_version:
+                    return earthaccess.search_data(
+                        short_name=collection,
+                        version=hls_collection_version,
+                        temporal=(w_start, w_end),
+                        bounding_box=bbox,
+                    )
+                return earthaccess.search_data(
+                    short_name=collection,
+                    temporal=(w_start, w_end),
+                    bounding_box=bbox,
+                )
+            except TypeError:
+                if logger and use_version:
+                    logger.warning(
+                        "earthaccess.search_data does not accept version=... in this runtime; "
+                        "retrying without explicit collection version filter."
+                    )
+                return earthaccess.search_data(
+                    short_name=collection,
+                    temporal=(w_start, w_end),
+                    bounding_box=bbox,
+                )
+
+        return _call_with_timeout(
+            _do_search,
+            timeout_sec=search_timeout,
+            label=f"HLS CMR search ({w_start} .. {w_end})",
+            logger=logger,
+        )
+
     for wi, (w_start, w_end) in enumerate(windows):
         if logger:
             logger.info(f"HLS window {wi + 1}/{len(windows)}: {w_start} .. {w_end}")
-        earthaccess.login(strategy="netrc", persist=False)
-        try:
-            if use_version:
-                granules = earthaccess.search_data(
-                    short_name=collection,
-                    version=hls_collection_version,
-                    temporal=(w_start, w_end),
-                    bounding_box=bbox,
-                )
-            else:
-                granules = earthaccess.search_data(
-                    short_name=collection,
-                    temporal=(w_start, w_end),
-                    bounding_box=bbox,
-                )
-        except TypeError:
-            # Backward compatibility if earthaccess build doesn't accept `version=`.
-            if logger and use_version:
-                logger.warning(
-                    "earthaccess.search_data does not accept version=... in this runtime; "
-                    "retrying without explicit collection version filter."
-                )
-            granules = earthaccess.search_data(
-                short_name=collection,
-                temporal=(w_start, w_end),
-                bounding_box=bbox,
-            )
-        granules_list = list(granules) if not isinstance(granules, list) else granules
+
+        granules_list: List[Any] = []
+        last_search_err: Optional[BaseException] = None
+        for attempt in range(1, max_retries + 1):
+            try:
+                if logger:
+                    logger.info(
+                        f"HLS searching NASA CMR for window {wi + 1}/{len(windows)} "
+                        f"(attempt {attempt}/{max_retries}, timeout={search_timeout}s)"
+                    )
+                granules = _search_window(w_start, w_end)
+                granules_list = list(granules) if not isinstance(granules, list) else granules
+                last_search_err = None
+                break
+            except (TimeoutError, OSError) as e:
+                last_search_err = e
+                if logger:
+                    logger.warning(
+                        f"HLS search failed for window {w_start} .. {w_end} "
+                        f"(attempt {attempt}/{max_retries}): {e}"
+                    )
+                if attempt < max_retries:
+                    time.sleep(min(30, 5 * attempt))
+        if last_search_err is not None:
+            raise RuntimeError(
+                f"HLS CMR search failed for window {w_start} .. {w_end} after {max_retries} attempts: "
+                f"{last_search_err!r}. "
+                "NASA Earthdata may be slow or unreachable; retry later or lower HLS_SEARCH_TIMEOUT_SEC / "
+                "HLS_DOWNLOAD_DATE_CHUNK_DAYS."
+            ) from last_search_err
+
         if logger:
             logger.info(f"HLS search returned {len(granules_list)} granules in this window")
 
@@ -1887,10 +1963,44 @@ def download_hls(
             continue
 
         granules_to_download += len(granules_list)
-        try:
-            batch = earthaccess.download(granules_list, str(out_path))
-        except Exception as e:
-            raise RuntimeError(_format_hls_download_failure(e)) from e
+        last_dl_err: Optional[BaseException] = None
+        batch = None
+        for attempt in range(1, max_retries + 1):
+            try:
+                if logger:
+                    logger.info(
+                        f"HLS downloading {len(granules_list)} granule(s) for window {wi + 1}/{len(windows)} "
+                        f"(attempt {attempt}/{max_retries}, timeout={download_timeout}s)"
+                    )
+
+                def _do_download():
+                    earthaccess.login(strategy="netrc", persist=False)
+                    return earthaccess.download(granules_list, str(out_path))
+
+                batch = _call_with_timeout(
+                    _do_download,
+                    timeout_sec=download_timeout,
+                    label=f"HLS download ({w_start} .. {w_end})",
+                    logger=logger,
+                )
+                last_dl_err = None
+                break
+            except (TimeoutError, OSError) as e:
+                last_dl_err = e
+                if logger:
+                    logger.warning(
+                        f"HLS download failed for window {w_start} .. {w_end} "
+                        f"(attempt {attempt}/{max_retries}): {e}"
+                    )
+                if attempt < max_retries:
+                    time.sleep(min(60, 10 * attempt))
+            except Exception as e:
+                raise RuntimeError(_format_hls_download_failure(e)) from e
+        if last_dl_err is not None:
+            raise RuntimeError(
+                f"HLS download failed for window {w_start} .. {w_end} after {max_retries} attempts: "
+                f"{last_dl_err!r}"
+            ) from last_dl_err
         if batch:
             downloaded_files.extend(str(p) for p in batch)
 
