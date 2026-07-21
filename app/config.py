@@ -33,6 +33,21 @@ class Settings(BaseSettings):
     HLS_SEARCH_TIMEOUT_SEC: int = 300
     HLS_DOWNLOAD_TIMEOUT_SEC: int = 3600
     HLS_WINDOW_MAX_RETRIES: int = 3
+
+    # Stale / hung job detector (API-side APScheduler)
+    STALE_JOB_DETECTOR_ENABLED: bool = True
+    STALE_JOB_DETECTOR_INTERVAL_MINUTES: int = 5
+    # Fail RUNNING jobs when no LogEntry activity for this many minutes.
+    STALE_JOB_NO_LOG_MINUTES: int = 45
+    STALE_JOB_NO_LOG_MINUTES_SENTINEL_DOWNLOAD: int = 30
+    STALE_JOB_NO_LOG_MINUTES_RS_PREPROCESSING: int = 90
+    STALE_JOB_NO_LOG_MINUTES_RICE_TRAINING: int = 120
+    STALE_JOB_NO_LOG_MINUTES_RICE_INFERENCE: int = 90
+    STALE_JOB_NO_LOG_MINUTES_GEOSERVER_PUBLISH: int = 45
+    # Do not evaluate staleness until this many minutes after job start.
+    STALE_JOB_START_GRACE_MINUTES: int = 10
+    # Fail PENDING jobs never picked up by a worker (0 = disabled).
+    STALE_JOB_PENDING_MINUTES: int = 0
     
     # API Configuration
     API_HOST: str = "0.0.0.0"

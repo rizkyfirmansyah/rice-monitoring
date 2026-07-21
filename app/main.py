@@ -384,6 +384,39 @@ _scheduler: Optional[BackgroundScheduler] = None
 _master_cron_armed: bool = False
 
 
+def _ensure_background_scheduler() -> Optional[BackgroundScheduler]:
+    """Create and start the shared APScheduler instance when needed."""
+    global _scheduler
+    if SessionLocal is None:
+        return None
+    if _scheduler is None:
+        _scheduler = BackgroundScheduler(timezone=settings.MASTER_PIPELINE_CRON_TIMEZONE)
+        _scheduler.start()
+    return _scheduler
+
+
+def _run_stale_job_detector():
+    """Periodic scan for hung RUNNING jobs (no recent log activity)."""
+    if SessionLocal is None:
+        return
+    db = SessionLocal()
+    try:
+        from app.stale_job_detector import scan_and_fail_stale_jobs
+
+        result = scan_and_fail_stale_jobs(db, dry_run=False)
+        if result.failed:
+            ids = [a.job_id for a in result.failed]
+            logger.warning(
+                "Stale job detector auto-failed %s job(s): %s",
+                len(result.failed),
+                ids,
+            )
+    except Exception as e:
+        logger.warning("Stale job detector scan failed: %s", e)
+    finally:
+        db.close()
+
+
 def _next_run_at(hour: int, minute: int) -> datetime:
     """
     Compute the next run time at HH:MM in the current container time.
@@ -825,17 +858,14 @@ def _cron_run_master_pipeline():
 
 @app.on_event("startup")
 def _start_master_cron():
-    global _scheduler
     if not settings.MASTER_PIPELINE_CRON_ENABLED:
         return
-    if _scheduler is not None:
-        return
-    if SessionLocal is None:
+    scheduler = _ensure_background_scheduler()
+    if scheduler is None:
         return
 
     start_date = _next_run_at(settings.MASTER_PIPELINE_CRON_HOUR, settings.MASTER_PIPELINE_CRON_MINUTE)
-    _scheduler = BackgroundScheduler(timezone=settings.MASTER_PIPELINE_CRON_TIMEZONE)
-    _scheduler.add_job(
+    scheduler.add_job(
         _cron_run_master_pipeline,
         trigger=IntervalTrigger(days=settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS, start_date=start_date),
         id="master_pipeline_cron",
@@ -844,7 +874,27 @@ def _start_master_cron():
         coalesce=True,
         misfire_grace_time=3600,
     )
-    _scheduler.start()
+
+
+@app.on_event("startup")
+def _start_stale_job_detector():
+    if not settings.STALE_JOB_DETECTOR_ENABLED:
+        return
+    scheduler = _ensure_background_scheduler()
+    if scheduler is None:
+        return
+
+    interval = max(1, int(settings.STALE_JOB_DETECTOR_INTERVAL_MINUTES))
+    scheduler.add_job(
+        _run_stale_job_detector,
+        trigger=IntervalTrigger(minutes=interval),
+        id="stale_job_detector",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=max(60, interval * 60),
+    )
+    logger.info("Stale job detector enabled (interval=%sm)", interval)
 
 
 @app.on_event("shutdown")
@@ -885,19 +935,16 @@ def _parse_hhmm(value: str) -> tuple[int, int]:
 
 def _ensure_master_scheduler_running():
     """Ensure scheduler exists and master job is registered."""
-    global _scheduler
     if not settings.MASTER_PIPELINE_CRON_ENABLED:
         raise HTTPException(status_code=400, detail="Master pipeline scheduler is disabled")
-    if SessionLocal is None:
+    scheduler = _ensure_background_scheduler()
+    if scheduler is None:
         raise HTTPException(status_code=500, detail="Database is not configured")
-    if _scheduler is None:
-        _scheduler = BackgroundScheduler(timezone=settings.MASTER_PIPELINE_CRON_TIMEZONE)
-        _scheduler.start()
 
-    job = _scheduler.get_job("master_pipeline_cron")
+    job = scheduler.get_job("master_pipeline_cron")
     if job is None:
         start_date = _next_run_at(settings.MASTER_PIPELINE_CRON_HOUR, settings.MASTER_PIPELINE_CRON_MINUTE)
-        _scheduler.add_job(
+        scheduler.add_job(
             _cron_run_master_pipeline,
             trigger=IntervalTrigger(days=settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS, start_date=start_date),
             id="master_pipeline_cron",
@@ -1074,9 +1121,57 @@ def config_page():
 
 
 @app.get("/health")
-def health_check():
-    """Health check endpoint"""
-    return {"status": "healthy", "timestamp": datetime.utcnow().isoformat()}
+def health_check(db: Session = Depends(get_db)):
+    """Health check endpoint with stale-job / worker queue summary."""
+    payload: Dict[str, Any] = {
+        "status": "healthy",
+        "timestamp": datetime.utcnow().isoformat(),
+    }
+    try:
+        from app.stale_job_detector import get_detector_status
+
+        detector = get_detector_status(db)
+        payload["stale_job_detector"] = detector
+        if detector.get("stale_candidates", 0) > 0:
+            payload["status"] = "degraded"
+        workers = detector.get("workers") or {}
+        if workers.get("ok") and not workers.get("workers"):
+            payload["status"] = "degraded"
+            payload["worker_warning"] = "No RQ workers registered in Redis"
+    except Exception as e:
+        payload["stale_job_detector_error"] = str(e)
+    return payload
+
+
+@app.post("/api/jobs/stale-check")
+def run_stale_job_check(dry_run: bool = False, db: Session = Depends(get_db)):
+    """
+    Run the stale-job detector immediately.
+    Set dry_run=true to report candidates without marking jobs failed.
+    """
+    from app.stale_job_detector import get_detector_status, scan_and_fail_stale_jobs
+
+    result = scan_and_fail_stale_jobs(db, dry_run=bool(dry_run))
+    return {
+        "ok": True,
+        "dry_run": bool(dry_run),
+        "scanned_running": result.scanned_running,
+        "scanned_pending": result.scanned_pending,
+        "skipped_grace": result.skipped_grace,
+        "failed": [
+            {
+                "job_id": a.job_id,
+                "job_type": a.job_type,
+                "previous_status": a.previous_status,
+                "idle_minutes": round(a.idle_minutes, 1),
+                "threshold_minutes": a.threshold_minutes,
+                "last_activity_at": a.last_activity_at,
+                "reason": a.reason,
+            }
+            for a in result.failed
+        ],
+        "detector": get_detector_status(db),
+    }
 
 
 @app.get("/api/sentinel/self-check")
