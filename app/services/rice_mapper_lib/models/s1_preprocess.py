@@ -46,6 +46,66 @@ def _all_tifs(root: Path):
     return sorted([*root.glob("*.tif"), *root.glob("*.TIF")])
 
 
+def _dir_has_s1_geotiffs(path: Path) -> bool:
+    return bool(_all_tifs(path))
+
+
+def resolve_s1_geotiff_input_dir(
+    base_s1_dir: Path,
+    preferred_year: Optional[int] = None,
+) -> tuple[Optional[Path], str]:
+    """
+    Locate Step-1 S1 raw GeoTIFF folder under .../sentinel_downloads/s1.
+
+    Prefer <base>/<year>/ when it contains *.tif; otherwise scan numeric year
+    subdirs (preferred year first, then newest). Returns (path, reason).
+    """
+    base = Path(base_s1_dir)
+    if not base.exists():
+        return None, "missing"
+
+    pref = int(preferred_year) if preferred_year is not None else None
+    if pref is not None:
+        year_dir = base / str(pref)
+        if _dir_has_s1_geotiffs(year_dir):
+            return year_dir, f"year={pref}"
+
+    year_subdirs = [p for p in base.iterdir() if p.is_dir() and p.name.isdigit()]
+    if pref is not None:
+        year_subdirs.sort(
+            key=lambda p: (p.name != str(pref), -int(p.name)),
+        )
+    else:
+        year_subdirs.sort(key=lambda p: int(p.name), reverse=True)
+    for cand in year_subdirs:
+        if _dir_has_s1_geotiffs(cand):
+            return cand, f"year_subdir={cand.name}"
+
+    if _dir_has_s1_geotiffs(base):
+        return base, "base_dir"
+    return None, "not_found"
+
+
+def _s1_zip_hint(base_s1_dir: Path, preferred_year: Optional[int] = None) -> str:
+    base = Path(base_s1_dir)
+    if not base.exists():
+        return ""
+    search_roots = [base]
+    if preferred_year is not None:
+        yd = base / str(int(preferred_year))
+        if yd.exists():
+            search_roots.insert(0, yd)
+    zips: list[Path] = []
+    for root in search_roots:
+        zips.extend(sorted(root.glob("*.zip")))
+    if not zips:
+        return ""
+    return (
+        f" Found {len(zips)} S1 .zip file(s) under {base} but no .tif — "
+        "Step 1 SNAP processing may have failed (check GPT_EXE / worker-sentinel logs)."
+    )
+
+
 def _resolve_resampling(name: str) -> Resampling:
     n = str(name or "bilinear").lower().strip()
     return {
@@ -136,9 +196,18 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
 
     inputs = _all_tifs(in_dir)
     if not inputs:
+        resolved, how = resolve_s1_geotiff_input_dir(in_dir, preferred_year=year if explicit_year else None)
+        if resolved is not None and resolved != in_dir:
+            log.info(
+                f"[rice_mapper_lib] s1_reproject: resolved S1 input {in_dir} -> {resolved} ({how})"
+            )
+            in_dir = resolved
+            inputs = _all_tifs(in_dir)
+
+    if not inputs:
         # If raw directory contains year subdirectories, prefer DATA_YEAR / cfg.data_year folder.
         year_dir = in_dir / str(year)
-        if year_dir.exists():
+        if year_dir.exists() and year_dir != in_dir:
             cand = _all_tifs(year_dir)
             if cand:
                 inputs = cand
@@ -157,10 +226,13 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
                 [p.name for p in in_dir.iterdir() if p.is_dir() and p.name.isdigit()],
                 key=lambda x: int(x),
             )
+            base_for_hint = in_dir.parent if in_dir.name.isdigit() else in_dir
             raise FileNotFoundError(
                 f"No S1 GeoTIFFs for data_year={year} under {in_dir}. "
-                f"Numeric year subdirs present: {digit_dirs}. "
-                "Align Step-1 TIME_BOUNDS/YEARS with downloaded data, or clear stray year folders."
+                f"Numeric year subdirs present: {digit_dirs}."
+                f"{_s1_zip_hint(base_for_hint, preferred_year=year)} "
+                "Align Step-1 TIME_BOUNDS/YEARS with downloaded data, re-run Step 1 for S1, "
+                "or clear stray empty year folders."
             )
     if not inputs:
         raise FileNotFoundError(f"No tif files found in S1 raw input directory: {in_dir}")

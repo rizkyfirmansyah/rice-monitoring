@@ -540,6 +540,183 @@ class PipelineOrchestrator:
             return max(ys)
         return None
 
+    @staticmethod
+    def _normalize_collections_uc(collection: Any) -> List[str]:
+        if isinstance(collection, (list, tuple, set)):
+            cols = [str(c).upper() for c in collection]
+        else:
+            cols = [str(collection).upper()]
+        out: List[str] = []
+        seen: set = set()
+        for c in cols:
+            if c in ("HLS", "HLS_ALL", "ALL", "HLSBOTH", "HLS_BOTH"):
+                for x in ("HLSS30", "HLSL30"):
+                    if x not in seen:
+                        out.append(x)
+                        seen.add(x)
+            elif c not in seen:
+                out.append(c)
+                seen.add(c)
+        return out
+
+    def _step1_years_from_config(self, cfg: Dict[str, Any]) -> List[int]:
+        ys = self._to_int_list(cfg.get("YEARS") or cfg.get("years"))
+        if ys:
+            return sorted(ys)
+        pinned = self._pinned_year_from_step1_config(cfg)
+        return [int(pinned)] if pinned is not None else []
+
+    def _assert_step1_s1_geotiffs(
+        self,
+        *,
+        collections: Any,
+        outdir_base: str,
+        step1_cfg: Dict[str, Any],
+        logger: Optional[Any] = None,
+    ) -> None:
+        """Fail fast when S1 was requested but Step 1 produced no raw GeoTIFFs."""
+        from app.services.rice_mapper_lib.models.s1_preprocess import (
+            _s1_zip_hint,
+            resolve_s1_geotiff_input_dir,
+        )
+
+        cols_uc = self._normalize_collections_uc(collections)
+        if "S1" not in cols_uc:
+            return
+        years = self._step1_years_from_config(step1_cfg)
+        pref_year = max(years) if years else self._pinned_year_from_step1_config(step1_cfg)
+        s1_base = Path(str(outdir_base)) / "s1"
+        resolved, how = resolve_s1_geotiff_input_dir(s1_base, preferred_year=pref_year)
+        if resolved is not None:
+            if logger:
+                logger.info(
+                    f"Step 1 S1 validation OK: {len(list(resolved.glob('*.tif')))} GeoTIFF(s) under "
+                    f"{resolved} ({how})"
+                )
+            return
+        hint = _s1_zip_hint(s1_base, preferred_year=pref_year)
+        raise RuntimeError(
+            f"Step 1 requested S1 but no S1 GeoTIFFs found under {s1_base} "
+            f"for year(s)={years or [pref_year]}.{hint} "
+            "Check worker-sentinel logs for S1 download/SNAP failures, then re-run Step 1."
+        )
+
+    def _step1_outputs_present_on_disk(
+        self,
+        *,
+        collections: Any,
+        outdir_base: str,
+        step1_cfg: Dict[str, Any],
+    ) -> bool:
+        """True when Step-1 collections have usable artifacts on disk (idempotent re-runs)."""
+        cols = self._normalize_collections_uc(collections)
+        if not cols:
+            return False
+        base = Path(str(outdir_base))
+        years = self._step1_years_from_config(step1_cfg)
+        if not years:
+            pinned = self._pinned_year_from_step1_config(step1_cfg)
+            years = [int(pinned)] if pinned is not None else []
+
+        subdir_by_col = {
+            "HLSS30": "hlss30",
+            "HLSL30": "hlsl30",
+            "ECO_L2T_STARS": "eco",
+        }
+        for col in cols:
+            if col == "S1":
+                from app.services.rice_mapper_lib.models.s1_preprocess import resolve_s1_geotiff_input_dir
+
+                pref = max(years) if years else None
+                resolved, _ = resolve_s1_geotiff_input_dir(base / "s1", preferred_year=pref)
+                if resolved is not None:
+                    return True
+            elif col in subdir_by_col:
+                sub = subdir_by_col[col]
+                scan_years = years or [int(config_store.get_int("DATA_YEAR", 2024))]
+                for y in scan_years:
+                    d = base / sub / str(y)
+                    if d.is_dir() and any(d.glob("*.tif")):
+                        return True
+            elif col == "S2":
+                scan_years = years or [int(config_store.get_int("DATA_YEAR", 2024))]
+                for y in scan_years:
+                    d = base / "s2" / str(y)
+                    if d.is_dir() and (any(d.glob("*.tif")) or any(d.glob("*.SAFE.zip")) or any(d.glob("*.zip"))):
+                        return True
+        return False
+
+    def _step1_job_from_pipeline_results(
+        self,
+        results: Dict[str, Any],
+        pipeline_id: int,
+    ) -> Optional[Job]:
+        step1_result = results.get("sentinel_download") or results.get("sentinel_process") or {}
+        jid = step1_result.get("job_id")
+        if jid is not None:
+            try:
+                job = self.db_session.query(Job).filter(Job.id == int(jid)).first()
+                if job is not None:
+                    return job
+            except Exception:
+                pass
+        try:
+            return (
+                self.db_session.query(Job)
+                .filter(
+                    Job.pipeline_id == int(pipeline_id),
+                    Job.job_type.in_(["sentinel_download", "sentinel_process"]),
+                    Job.status == JobStatus.COMPLETED,
+                )
+                .order_by(Job.completed_at.desc(), Job.id.desc())
+                .first()
+            )
+        except Exception:
+            return None
+
+    def _backfill_step_config_from_step1(
+        self,
+        step_config: Dict[str, Any],
+        step1_job: Job,
+        *,
+        step_type: str,
+    ) -> Dict[str, Any]:
+        """Align master-pipeline downstream steps with the Step-1 job that actually ran."""
+        out = dict(step_config or {})
+        step1_cfg = dict(step1_job.config or {}) if isinstance(step1_job.config, dict) else {}
+        step1_md = dict(step1_job.job_metadata or {}) if isinstance(step1_job.job_metadata, dict) else {}
+
+        pinned = self._pinned_year_from_step1_config(step1_cfg)
+        if pinned is not None:
+            if step_type == "rs_preprocessing":
+                out.setdefault("year", int(pinned))
+            elif step_type in ("rice_training", "rice_inference"):
+                out.setdefault("data_year", int(pinned))
+                out.setdefault("rs_year", int(pinned))
+                out.setdefault("year", int(pinned))
+            elif step_type == "geoserver_publish":
+                ys = self._to_int_list(step1_cfg.get("YEARS") or step1_cfg.get("years"))
+                if ys:
+                    out.setdefault("years", sorted(set(ys)))
+
+        ms = self._to_int_list(step1_cfg.get("MONTHS") or step1_cfg.get("months"))
+        if ms and step_type == "geoserver_publish":
+            out.setdefault("months", sorted(set(ms)))
+
+        cols = step1_cfg.get("COLLECTION") or step1_cfg.get("collection")
+        if cols:
+            if step_type == "geoserver_publish":
+                out.setdefault("collection", cols)
+            if step_type == "rs_preprocessing" and not out.get("collection") and not out.get("collections"):
+                out["collections"] = cols
+
+        out.setdefault("step1_job_id", int(step1_job.id))
+
+        if step1_md.get("outdir_base"):
+            out.setdefault("sentinel_downloads_base", step1_md.get("outdir_base"))
+
+        return out
+
     def _resolve_optical_feature_year(
         self,
         *,
@@ -1073,6 +1250,24 @@ class PipelineOrchestrator:
             if cached_from is not None:
                 prev_md = cached_from.job_metadata or {}
                 prev_files = prev_md.get("downloaded_files") or []
+                prev_cfg = dict(cached_from.config or {}) if isinstance(cached_from.config, dict) else dict(config or {})
+                out_base = str(prev_md.get("outdir_base") or dl_config.get("OUTDIR_BASE") or settings.SENTINEL_DOWNLOADS_DIR)
+                try:
+                    self._assert_step1_s1_geotiffs(
+                        collections=dl_config.get("COLLECTION") or collection,
+                        outdir_base=out_base,
+                        step1_cfg=prev_cfg,
+                        logger=std_logger,
+                    )
+                except RuntimeError as e:
+                    std_logger.warning(
+                        f"Step 1 cache hit rejected for job {cached_from.id}: {e}"
+                    )
+                    cached_from = None
+
+            if cached_from is not None:
+                prev_md = cached_from.job_metadata or {}
+                prev_files = prev_md.get("downloaded_files") or []
                 std_logger.info(
                     f"Step 1 cache hit: reusing job {cached_from.id} ({len(prev_files)} files). cache_key={cache_key}"
                 )
@@ -1110,6 +1305,31 @@ class PipelineOrchestrator:
                 db_session=self.db_session,
                 job_id=int(job.id),
                 parallel_collections=settings.STEP1_DOWNLOAD_WORKERS,
+            )
+
+            cols_uc = self._normalize_collections_uc(dl_config.get("COLLECTION") or collection)
+            step1_cfg_snapshot = dict(job.config or {})
+            if int(result.files_downloaded or 0) == 0 and cols_uc:
+                has_disk_outputs = self._step1_outputs_present_on_disk(
+                    collections=dl_config.get("COLLECTION") or collection,
+                    outdir_base=str(result.outdir_base),
+                    step1_cfg=step1_cfg_snapshot,
+                )
+                if not has_disk_outputs and not (result.downloaded_files or []):
+                    raise RuntimeError(
+                        f"Step 1 found no downloadable products for collection={cols_uc} "
+                        f"in {dl_config.get('TIME_BOUNDS')}. "
+                        "S1/S2: use CDSE OData catalog (S1_S2_USE_CDSE_CATALOG=true) and set "
+                        "CDSE_USERNAME/CDSE_PASSWORD for download.dataspace.copernicus.eu. "
+                        "Optional: COPERNICUS_USERNAME/COPERNICUS_PASSWORD for catalogue.copernicus.gov.au (SARA). "
+                        "HLS: verify NASA Earthdata ~/.netrc and LP DAAC access."
+                    )
+
+            self._assert_step1_s1_geotiffs(
+                collections=dl_config.get("COLLECTION") or collection,
+                outdir_base=str(result.outdir_base),
+                step1_cfg=dict(job.config or {}),
+                logger=std_logger,
             )
 
             std_logger.info(f"Completed unified download job {job.id}")
@@ -1710,14 +1930,25 @@ class PipelineOrchestrator:
                 s1_year: Optional[int] = int(s1_year_raw) if s1_year_raw is not None else pinned_year
 
                 if pinned_s1_input_dir:
+                    from app.services.rice_mapper_lib.models.s1_preprocess import (
+                        _s1_zip_hint,
+                        resolve_s1_geotiff_input_dir,
+                    )
+
                     p = Path(pinned_s1_input_dir)
                     if p.name.isdigit():
                         p = p.parent
-                        pinned_s1_input_dir = str(p)
-                    if s1_year is not None:
+                    resolved, how = resolve_s1_geotiff_input_dir(p, preferred_year=s1_year)
+                    if resolved is not None:
+                        pinned_s1_input_dir = str(resolved)
+                        if std_logger and how != f"year={s1_year}":
+                            std_logger.info(
+                                f"Step 3 S1 input resolved via {how}: {pinned_s1_input_dir}"
+                            )
+                    elif s1_year is not None:
+                        # Keep canonical path for error messages when folder exists but is empty.
                         py = p / str(int(s1_year))
-                        if py.exists():
-                            pinned_s1_input_dir = str(py)
+                        pinned_s1_input_dir = str(py if py.exists() else p)
 
                 if std_logger and pinned_s1_input_dir:
                     ysrc = "YEARS" if self._to_int_list(step1_cfg.get("YEARS") or step1_cfg.get("years")) else (
@@ -1831,6 +2062,48 @@ class PipelineOrchestrator:
 
             s1_year_raw2 = config.get("s1_data_year")
             s1_step_year: Optional[int] = int(s1_year_raw2) if s1_year_raw2 is not None else pinned_year
+
+            s1_step_types = {
+                "reproject_s1",
+                "reproject_s1_to_template",
+                "extract_vv_vh",
+                "extract_vv_vh_regrid",
+            }
+            needs_s1_raw = False
+            if isinstance(steps, list):
+                for step in steps:
+                    if not isinstance(step, dict):
+                        continue
+                    stype = str(step.get("type") or step.get("name") or "").strip()
+                    if stype in s1_step_types:
+                        needs_s1_raw = True
+                        break
+            if needs_s1_raw:
+                from app.services.rice_mapper_lib.models.s1_preprocess import (
+                    _s1_zip_hint,
+                    resolve_s1_geotiff_input_dir,
+                )
+
+                s1_base = Path(pinned_s1_input_dir) if pinned_s1_input_dir else (
+                    Path(settings.SENTINEL_DOWNLOADS_DIR) / "s1"
+                )
+                if s1_base.name.isdigit():
+                    s1_base = s1_base.parent
+                resolved_s1, how = resolve_s1_geotiff_input_dir(s1_base, preferred_year=s1_step_year)
+                if resolved_s1 is None:
+                    hint = _s1_zip_hint(s1_base, preferred_year=s1_step_year)
+                    raise ValueError(
+                        f"No S1 GeoTIFFs for Step 3 under {s1_base} "
+                        f"(requested year={s1_step_year}).{hint} "
+                        "Step 1 must download and SNAP-process S1 into "
+                        f"{s1_base}/<year>/*.tif before rice_inference."
+                    )
+                pinned_s1_input_dir = str(resolved_s1)
+                if std_logger:
+                    std_logger.info(
+                        f"Step 3 S1 preflight OK: {len(list(resolved_s1.glob('*.tif')))} GeoTIFF(s) "
+                        f"at {resolved_s1} ({how})"
+                    )
 
             optical_year_step_types = {
                 "merge_year",
@@ -3383,6 +3656,8 @@ class PipelineOrchestrator:
         if not pipeline:
             return None
 
+        self._refresh_env()
+
         try:
             pipeline.status = JobStatus.RUNNING
             pipeline.started_at = datetime.utcnow()
@@ -3496,6 +3771,18 @@ class PipelineOrchestrator:
                     if step3_jid and not step_config.get("step3_job_id"):
                         step_config["step3_job_id"] = step3_jid
                     self._normalize_rice_job_pin_aliases(step_config)
+
+                if step_type in ("rs_preprocessing", "rice_training", "rice_inference", "geoserver_publish"):
+                    step1_job = self._step1_job_from_pipeline_results(results, int(pipeline.id))
+                    if step1_job is not None:
+                        step_config = self._backfill_step_config_from_step1(
+                            step_config,
+                            step1_job,
+                            step_type=str(step_type),
+                        )
+                        if job is not None:
+                            job.config = dict(step_config)
+                            self.db_session.commit()
 
                 if step_type in ("sentinel_download", "sentinel_process", "rs_preprocessing", "rice_training", "rice_inference", "geoserver_publish"):
                     # Primary path: enqueue to dedicated RQ queue and wait for terminal status.

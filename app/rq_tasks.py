@@ -15,6 +15,18 @@ def run_job_task(job_id: int, job_type: str, config: Dict[str, Any]) -> None:
         return
     db = SessionLocal()
     try:
+        # Load DB-backed config into os.environ before job execution (worker has no FastAPI startup).
+        try:
+            from app.services import config_store
+
+            resolved = config_store.refresh(db_session=db)
+            if resolved:
+                import os
+
+                os.environ.update({k: str(v) for k, v in resolved.items()})
+        except Exception:
+            pass
+
         orch = PipelineOrchestrator(db)
         job_row = db.query(Job).filter(Job.id == int(job_id)).first()
         if not job_row:

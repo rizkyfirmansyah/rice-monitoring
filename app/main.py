@@ -1505,6 +1505,7 @@ def create_pipeline(
     def run_pipeline_background(pipeline_id: int, pipeline_config: Dict[str, Any]):
         if SessionLocal is None:
             return
+        _load_config_vars_from_db_into_environ()
         bg_db = SessionLocal()
         try:
             orch = PipelineOrchestrator(bg_db)
@@ -1551,6 +1552,7 @@ def start_master_pipeline(
     def run_pipeline_background(pipeline_id: int, pipeline_config: Dict[str, Any]):
         if SessionLocal is None:
             return
+        _load_config_vars_from_db_into_environ()
         bg_db = SessionLocal()
         try:
             orch = PipelineOrchestrator(bg_db)

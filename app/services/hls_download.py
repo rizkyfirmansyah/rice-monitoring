@@ -120,6 +120,16 @@ def _nonempty_file(path: Path) -> bool:
         return False
 
 
+def _catalog_df_empty(rc: Any) -> bool:
+    """True when a catalog GeoDataFrame is missing or has zero rows."""
+    if rc is None:
+        return True
+    try:
+        return int(len(rc)) == 0
+    except Exception:
+        return True
+
+
 class SentinelToolkitService:
     """
     Notes:
@@ -415,7 +425,7 @@ class SentinelToolkitService:
 
                 # Default behavior: skip Thredds for S1/S2 and use Copernicus catalog path first
                 # This avoids frequent 404/monthly catalog gaps from Thredds in cron runs
-                skip_thredds = bool(config_store.get_bool_env_first("S1_S2_SKIP_THREDDS", False))
+                skip_thredds = bool(config_store.get_bool_env_first("S1_S2_SKIP_THREDDS", True))
                 rc = None
                 catalog_source = "unknown"
                 if not (col in ("s1", "s2") and skip_thredds):
@@ -427,8 +437,10 @@ class SentinelToolkitService:
                             bbox=bounds,
                             search_method=self.search_method,
                         )
-                        if rc is not None and len(rc) > 0:
+                        if not _catalog_df_empty(rc):
                             catalog_source = "thredds"
+                        else:
+                            rc = None
                     except Exception as e:
                         if self.logger:
                             self.logger.info(
@@ -441,8 +453,29 @@ class SentinelToolkitService:
                         f"[sentinel_toolkit_lib] {col}: skipping Thredds for {year}-{month} "
                         "(S1_S2_SKIP_THREDDS=true); using Copernicus fallback."
                     )
-                # Fallback: SARA (catalogue.copernicus.gov.au) when Thredds returns None
-                if rc is None:
+
+                # CDSE OData (public, global) — preferred for S1/S2 outside AU Thredds mirror.
+                if _catalog_df_empty(rc) and bool(config_store.get_bool_env_first("S1_S2_USE_CDSE_CATALOG", True)):
+                    try:
+                        rc = get_cdse_collection(
+                            collection=col,
+                            yyyy=int(year),
+                            mm=int(month),
+                            bounds=bounds,
+                            search_method=self.search_method,
+                            logger=self.logger,
+                        )
+                        if not _catalog_df_empty(rc):
+                            catalog_source = "cdse"
+                    except Exception as e:
+                        if self.logger:
+                            self.logger.warning(
+                                f"[sentinel_toolkit_lib] {col}: CDSE catalog error for {year}-{month}: {e}"
+                            )
+                        rc = None
+
+                # SARA (catalogue.copernicus.gov.au) — AU Copernicus; may return empty outside AU coverage.
+                if _catalog_df_empty(rc):
                     try:
                         rc = get_SARA_collection(
                             collection=col,
@@ -453,41 +486,32 @@ class SentinelToolkitService:
                             outdir=str(year_dir),
                             fetch=False,
                         )
-                        if rc is not None and len(rc) > 0:
+                        if not _catalog_df_empty(rc):
                             catalog_source = "sara"
                             if self.logger:
                                 self.logger.info(
                                     f"[sentinel_toolkit_lib] {col}: using SARA catalog for {year}-{month} ({len(rc)} products)"
                                 )
+                        else:
+                            rc = None
+                            if self.logger:
+                                self.logger.info(
+                                    f"[sentinel_toolkit_lib] {col}: SARA catalog returned 0 products for {year}-{month}"
+                                )
                     except Exception as e:
                         if self.logger:
                             self.logger.warning(
-                                f"[sentinel_toolkit_lib] {col}: SARA catalog unavailable for {year}-{month}: {e}. "
-                                "Trying CDSE OData catalogue."
+                                f"[sentinel_toolkit_lib] {col}: SARA catalog unavailable for {year}-{month}: {e}"
                             )
                         rc = None
-                if rc is None:
-                    try:
-                        rc = get_cdse_collection(
-                            collection=col,
-                            yyyy=int(year),
-                            mm=int(month),
-                            bounds=bounds,
-                            search_method=self.search_method,
-                            logger=self.logger,
-                        )
-                        if rc is not None and len(rc) > 0:
-                            catalog_source = "cdse"
-                    except Exception as e:
-                        if self.logger:
-                            self.logger.debug(f"CDSE catalogue fallback skipped: {e}")
-                        rc = None
-                if rc is None:
+
+                if _catalog_df_empty(rc):
                     if self.logger:
                         self.logger.info(
                             f"[sentinel_toolkit_lib] {col}: no catalog for {year}-{month} "
-                            "(Thredds unavailable or skipped; SARA needs ~/.netrc for catalogue.copernicus.gov.au; "
-                            "CDSE OData returned no products or S1_S2_USE_CDSE_CATALOG=false.)"
+                            "(Thredds unavailable/skipped; CDSE OData and SARA returned no intersecting products). "
+                            "For downloads after catalog discovery, set CDSE_USERNAME/CDSE_PASSWORD "
+                            "(dataspace.copernicus.eu) and/or COPERNICUS_USERNAME/COPERNICUS_PASSWORD in .env."
                         )
                     continue
 
@@ -1486,7 +1510,7 @@ def get_cdse_collection(
     Returns a GeoDataFrame compatible with SARA/Thredds columns used by SentinelToolkitService,
     or None on failure / when disabled via S1_S2_USE_CDSE_CATALOG=false.
     """
-    if not bool(config_store.get_bool("S1_S2_USE_CDSE_CATALOG", True)):
+    if not bool(config_store.get_bool_env_first("S1_S2_USE_CDSE_CATALOG", True)):
         return None
 
     col = str(collection).lower().strip()
