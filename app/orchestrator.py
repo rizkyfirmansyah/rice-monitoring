@@ -1,5 +1,5 @@
 """Pipeline orchestration service"""
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime
 from calendar import monthrange
 from sqlalchemy.orm import Session
@@ -523,6 +523,49 @@ class PipelineOrchestrator:
             "path",
         )
         return {k: merged[k] for k in keys if k in merged and merged[k] is not None}
+
+    @staticmethod
+    def _year_from_step2_subset(rs_sub: Optional[Dict[str, Any]]) -> Optional[int]:
+        """Calendar year Step 2 used for S30/L30 mosaics (prefer explicit year, else YEARS max)."""
+        if not isinstance(rs_sub, dict):
+            return None
+        raw = rs_sub.get("year")
+        if raw is not None:
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                pass
+        ys = PipelineOrchestrator._to_int_list(rs_sub.get("YEARS") or rs_sub.get("years"))
+        if ys:
+            return max(ys)
+        return None
+
+    def _resolve_optical_feature_year(
+        self,
+        *,
+        config: Dict[str, Any],
+        pinned_year: Optional[int],
+        step2_year: Optional[int],
+    ) -> Tuple[int, str]:
+        """
+        Year for merge_year / NDVI|LSWI COGs / model feature suffixes.
+
+        Prefer explicit Step-3 config, then Step-2 mosaic year, then Step-1 pin,
+        and only then the global DATA_YEAR env/DB default (often stale vs pipeline years).
+        """
+        for key in ("data_year", "feature_data_year", "rs_year", "year"):
+            raw = config.get(key)
+            if raw is None or raw == "":
+                continue
+            try:
+                return int(raw), key
+            except (TypeError, ValueError):
+                continue
+        if step2_year is not None:
+            return int(step2_year), "step2_year"
+        if pinned_year is not None:
+            return int(pinned_year), "step1_pinned_year"
+        return int(config_store.get_int("DATA_YEAR", 2024)), "DATA_YEAR"
 
     def _resolve_pinned_model_for_inference(
         self,
@@ -1418,11 +1461,26 @@ class PipelineOrchestrator:
                 job_type="rs_preprocessing",
             )
             rs_sub = self._rs_preprocessing_config_subset(step2_job)
-            dy = config.get("data_year")
-            if dy is None:
-                data_year = int(config_store.get_int("DATA_YEAR", 2024))
-            else:
-                data_year = int(dy)
+            step2_year_train = self._year_from_step2_subset(rs_sub)
+            step1_ref_train = config.get("step1_job_id") or config.get("STEP1_JOB_ID")
+            step1_job_train = self._resolve_related_job(
+                current_job=job, explicit_job_id=step1_ref_train, job_type="sentinel_download"
+            )
+            step1_cfg_train = (
+                dict(step1_job_train.config or {})
+                if (step1_job_train and isinstance(step1_job_train.config, dict))
+                else {}
+            )
+            pinned_year_train = self._pinned_year_from_step1_config(step1_cfg_train) if step1_cfg_train else None
+            data_year, data_year_source = self._resolve_optical_feature_year(
+                config=config,
+                pinned_year=pinned_year_train,
+                step2_year=step2_year_train,
+            )
+            if std_logger:
+                std_logger.info(
+                    f"[rice_mapper] training data_year={data_year} (source={data_year_source})"
+                )
             label_col = str(config.get("label_col") or config_store.get_str("TRAIN_LABEL_COL", "label"))
             extra = config.get("training_signature_extra")
             if not isinstance(extra, dict):
@@ -1671,12 +1729,27 @@ class PipelineOrchestrator:
                         f"(year_source={ysrc})"
                     )
 
-            # NDVI/LSWI feature suffix year (must match joblib feature_cols). Do not force from Step-1 S1 pin.
-            _feat_y = config.get("data_year") or config.get("feature_data_year")
-            if _feat_y is not None:
-                feature_year = int(_feat_y)
-            else:
-                feature_year = int(config_store.get_int("DATA_YEAR", 2024))
+            step2_job_inf = self._resolve_related_job(
+                current_job=job,
+                explicit_job_id=config.get("step2_job_id")
+                or config.get("rs_preprocessing_job_id")
+                or config.get("STEP2_JOB_ID"),
+                job_type="rs_preprocessing",
+            )
+            rs_sub_inf = self._rs_preprocessing_config_subset(step2_job_inf)
+            step2_year = self._year_from_step2_subset(rs_sub_inf)
+
+            # NDVI/LSWI feature + mosaic year. Prefer pipeline/Step-2/Step-1 over global DATA_YEAR.
+            feature_year, feature_year_source = self._resolve_optical_feature_year(
+                config=config,
+                pinned_year=pinned_year,
+                step2_year=step2_year,
+            )
+            if std_logger:
+                std_logger.info(
+                    f"Step 3 optical/feature year={feature_year} "
+                    f"(source={feature_year_source}, step1_pinned_year={pinned_year}, step2_year={step2_year})"
+                )
             if bool(config.get("sync_step1_year_to_data_year_env", False)):
                 if pinned_year is not None and "DATA_YEAR" not in os.environ:
                     os.environ["DATA_YEAR"] = str(int(pinned_year))
@@ -1699,19 +1772,11 @@ class PipelineOrchestrator:
                         requires_inference_model = True
                         break
 
-            step2_job_inf = self._resolve_related_job(
-                current_job=job,
-                explicit_job_id=config.get("step2_job_id")
-                or config.get("rs_preprocessing_job_id")
-                or config.get("STEP2_JOB_ID"),
-                job_type="rs_preprocessing",
-            )
             use_keyed_model = bool(config.get("use_keyed_model", True))
             label_col_inf = str(config.get("label_col") or config_store.get_str("TRAIN_LABEL_COL", "label"))
             extra_inf = config.get("training_signature_extra")
             if not isinstance(extra_inf, dict):
                 extra_inf = {}
-            rs_sub_inf = self._rs_preprocessing_config_subset(step2_job_inf)
             sig_inf = None
             model_key_inf: Optional[str] = None
             keyed_path_str_inf = ""
@@ -1767,6 +1832,21 @@ class PipelineOrchestrator:
             s1_year_raw2 = config.get("s1_data_year")
             s1_step_year: Optional[int] = int(s1_year_raw2) if s1_year_raw2 is not None else pinned_year
 
+            optical_year_step_types = {
+                "merge_year",
+                "rs_merge",
+                "merge",
+                "count_valid",
+                "create_valid_values_cog",
+                "prep_inference",
+                "prep_ndvi",
+                "prep_lswi",
+                "run_inference_slice",
+                "inference",
+                "run_inference_array",
+                "phenology_classification",
+            }
+
             if isinstance(steps, list) and steps:
                 for step in steps:
                     if not isinstance(step, dict):
@@ -1787,17 +1867,21 @@ class PipelineOrchestrator:
                         if s1_step_year is not None and scfg.get("data_year") is None:
                             scfg["data_year"] = int(s1_step_year)
 
-                    if stype in ("run_inference_slice", "inference", "run_inference_array"):
+                    if stype in optical_year_step_types:
                         if scfg.get("data_year") is None:
                             scfg["data_year"] = int(feature_year)
-                        if pinned_model and not scfg.get("xgb_model_path"):
-                            scfg["xgb_model_path"] = pinned_model
+                        if pinned_model and stype in ("run_inference_slice", "inference", "run_inference_array"):
+                            if not scfg.get("xgb_model_path"):
+                                scfg["xgb_model_path"] = pinned_model
 
             svc = RiceInferenceService(logger=std_logger)
+            # Also pin process env so rice_mapper_lib fallbacks (DATA_YEAR) match mosaics.
+            merged_env = {k: str(v) for k, v in (env_vars or {}).items()}
+            merged_env.setdefault("DATA_YEAR", str(int(feature_year)))
             run_cfg = RiceMapperRunConfig(
                 bali_base_dir=str(Path(settings.BALI_BASE_DIR)),
                 aoi=primary_aoi,
-                extra_env={k: str(v) for k, v in (env_vars or {}).items()},
+                extra_env=merged_env,
                 pinned_xgb_model_path=pinned_model,
                 training_signature=sig_inf,
                 model_key=model_key_inf,
@@ -1815,6 +1899,8 @@ class PipelineOrchestrator:
                     "pinned_year": int(pinned_year) if pinned_year is not None else None,
                     "s1_data_year": int(s1_step_year) if s1_step_year is not None else None,
                     "feature_year": int(feature_year),
+                    "feature_year_source": feature_year_source,
+                    "step2_year": int(step2_year) if step2_year is not None else None,
                     "use_keyed_model": use_keyed_model,
                     "primary_aoi": primary_aoi,
                     "model_key": model_key_inf,

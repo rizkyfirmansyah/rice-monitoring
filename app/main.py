@@ -691,12 +691,30 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     ]
 
     if req.include_training:
-        steps.append({"name": "rice_training", "type": "rice_training", "config": {"aoi": aoi, "env": {}}})
+        steps.append(
+            {
+                "name": "rice_training",
+                "type": "rice_training",
+                "config": {
+                    "aoi": aoi,
+                    "env": {},
+                    "data_year": int(rs_year),
+                    "rs_year": int(rs_year),
+                    "year": int(rs_year),
+                },
+            }
+        )
 
     rice_inference_cfg: Dict[str, Any] = {
         "steps": inference_steps,
         "env": {},
         "use_keyed_model": False,
+        # Optical merge / COG / feature year must match Step 1–2 calendar year.
+        # Without this, rice_inference falls back to global DATA_YEAR (often stale).
+        "data_year": int(rs_year),
+        "rs_year": int(rs_year),
+        "year": int(rs_year),
+        "aoi": aoi,
     }
     if xgb_model_path_cfg:
         rice_inference_cfg["xgb_model_path"] = xgb_model_path_cfg
