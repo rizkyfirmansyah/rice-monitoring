@@ -766,6 +766,10 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                 "type": "rice_inference",
                 "config": {
                     "aoi": aoi,
+                    # Top-level year so execute_rice_inference pins the same calendar year as Step 1–3.
+                    "data_year": phenology_data_year,
+                    "rs_year": phenology_data_year,
+                    "year": phenology_data_year,
                     "steps": [
                         {
                             "name": "phenology_classification",
@@ -792,6 +796,13 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
         )
 
     # Optional publish: inference results to GeoServer.
+    # years/months/collection are also backfilled from Step 1 at runtime when missing.
+    geoserver_meta = {
+        "years": years,
+        "months": months,
+        "collection": collection_val,
+        "aoi": aoi,
+    }
     steps.append(
         {
             "name": "geoserver_publish",
@@ -805,6 +816,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                 "postgis_upsert": True,
                 "geoserver_postgis_publish": True,
                 "geoserver_store_name": "inference_store",
+                **geoserver_meta,
             },
         }
     )
@@ -826,6 +838,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                     "geoserver_store_name": "rice_phenology",
                     "geoserver_schema": "public",
                     "geoserver_style_profile": "phenology_stages",
+                    **geoserver_meta,
                 },
             }
         )
