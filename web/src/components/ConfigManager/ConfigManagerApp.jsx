@@ -13,8 +13,9 @@ import {
   slugifyAoiNames,
   formatMonths,
   formatLogEntry,
-  DEFAULT_DISPLAY_TIMEZONE,
-  normalizeDisplayTimezone,
+  resolveScheduleTimezone,
+  convertHhmmBetweenTimezones,
+  formatTimezoneLabel,
   MIN_FREQUENCY_DAYS,
   DEFAULT_FREQUENCY_DAYS,
   clampFrequencyDays,
@@ -114,8 +115,11 @@ const ConfigManagerApp = () => {
   const [trainingSamplesUploading, setTrainingSamplesUploading] = useState(false);
 
   // Master pipeline schedule
+  // scheduleTime is shown/edited in the user's locale timezone (browser or DISPLAY_TIMEZONE).
+  // Backend stores HH:MM in MASTER_PIPELINE_CRON_TIMEZONE (usually UTC); we convert on load/save.
   const [scheduleTime, setScheduleTime] = useState('01:00');
-  const [scheduleTimezone] = useState('UTC');
+  const [scheduleBackendTime, setScheduleBackendTime] = useState('01:00');
+  const [scheduleBackendTimezone, setScheduleBackendTimezone] = useState('UTC');
   const [scheduleNextRunTime, setScheduleNextRunTime] = useState(null);
   const [scheduleLocked, setScheduleLocked] = useState(true);
   const [scheduleSaving, setScheduleSaving] = useState(false);
@@ -141,7 +145,19 @@ const ConfigManagerApp = () => {
   const [selectedStep1JobId, setSelectedStep1JobId] = useState(null);
   const [selectedStep2JobId, setSelectedStep2JobId] = useState(null);
   const [selectedStep3JobId, setSelectedStep3JobId] = useState(null);
-  const displayTimezone = normalizeDisplayTimezone(variables.DISPLAY_TIMEZONE || DEFAULT_DISPLAY_TIMEZONE);
+  // Prefer explicit DISPLAY_TIMEZONE config; otherwise auto-detect from the browser
+  // (Asia/Jakarta ≈ UTC+7, Asia/Makassar ≈ UTC+8, etc.).
+  const displayTimezone = resolveScheduleTimezone(variables.DISPLAY_TIMEZONE);
+  const scheduleTimezone = displayTimezone;
+  const scheduleTimezoneLabel = formatTimezoneLabel(scheduleTimezone);
+
+  // Keep the schedule input aligned with locale TZ when DISPLAY_TIMEZONE arrives/changes.
+  useEffect(() => {
+    if (!scheduleLocked) return;
+    setScheduleTime(
+      convertHhmmBetweenTimezones(scheduleBackendTime, scheduleBackendTimezone, scheduleTimezone)
+    );
+  }, [scheduleLocked, scheduleBackendTime, scheduleBackendTimezone, scheduleTimezone]);
 
   useEffect(() => {
     loadConfig();
@@ -285,18 +301,45 @@ const ConfigManagerApp = () => {
     }
   };
 
-  const loadMasterSchedule = () => {
-    setScheduleTime('01:00');
-    setScheduleNextRunTime(null);
-    setScheduleLocked(true);
-    setFrequencyLocked(true);
-    setAutoRunEnabled(true);
+  const loadMasterSchedule = async () => {
+    try {
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.get(`${apiUrl}/api/pipelines/master/schedule`, { timeout: 10000 });
+      const data = resp.data || {};
+      const backendTz = data.timezone || 'UTC';
+      const localTz = resolveScheduleTimezone(variables.DISPLAY_TIMEZONE);
+      const backendTime = data.scheduled_time || '01:00';
+      // Convert backend wall-clock (usually UTC) → browser/locale timezone for the input.
+      setScheduleBackendTime(backendTime);
+      setScheduleBackendTimezone(backendTz);
+      setScheduleTime(convertHhmmBetweenTimezones(backendTime, backendTz, localTz));
+      if (data.interval_days != null) {
+        setPipelineRequest((prev) => ({
+          ...prev,
+          frequency: clampFrequencyDays(data.interval_days),
+        }));
+      }
+      setScheduleNextRunTime(data.next_run_time || null);
+      setAutoRunEnabled(data.enabled !== false);
+      setScheduleLocked(true);
+      setFrequencyLocked(true);
+    } catch (e) {
+      console.error('Failed to load master pipeline schedule:', e);
+      // Fallback: keep a sensible local default (01:00 in locale TZ).
+      setScheduleTime('01:00');
+      setScheduleBackendTime('01:00');
+      setScheduleNextRunTime(null);
+      setScheduleLocked(true);
+      setFrequencyLocked(true);
+      setAutoRunEnabled(true);
+    }
   };
 
-  const applyMasterSchedule = () => {
-    setScheduleSaving(true);
-    setScheduleLocked(true);
-    setFrequencyLocked(true);
+  const applyMasterSchedule = async () => {
+    if (!scheduleTime) {
+      setMessage({ type: 'error', text: 'Please set a schedule time (HH:MM) first.' });
+      return;
+    }
 
     // Clamp frequency to the supported minimum and reflect it back into local state
     // so subsequent step requests pick up the corrected value.
@@ -308,20 +351,65 @@ const ConfigManagerApp = () => {
       setPipelineRequest((prev) => ({ ...prev, frequency: clamped }));
     }
 
-    // Persist VALID_VALUES_FREQUENCY so the dashboard's Frequency is the source of truth
-    // for cron / scheduled runs and any backend code path that still reads the env var.
-    const persistedValue = String(clamped);
-    const currentValue = String(variables.VALID_VALUES_FREQUENCY ?? '').trim();
-    if (currentValue !== persistedValue) {
-      autoSaveConfigUpdates(
-        { VALID_VALUES_FREQUENCY: persistedValue },
-        `Master schedule applied (frequency=${clamped} days, time=${scheduleTime} ${scheduleTimezone})`
+    try {
+      setScheduleSaving(true);
+      setMessage({ type: '', text: '' });
+      const apiUrl = API_BASE_URL || '';
+      const backendTz = scheduleBackendTimezone || 'UTC';
+      // Convert locale wall-clock → backend timezone (usually UTC) before saving.
+      const backendTime = convertHhmmBetweenTimezones(scheduleTime, scheduleTimezone, backendTz);
+      const resp = await axios.post(
+        `${apiUrl}/api/pipelines/master/schedule`,
+        { scheduled_time: backendTime, interval_days: clamped },
+        { timeout: 15000, headers: { 'Content-Type': 'application/json' } }
       );
-    } else {
-      setMessage({ type: 'info', text: 'Schedule changes saved locally.' });
-      setTimeout(() => setMessage({ type: '', text: '' }), 2000);
+      const data = resp.data || {};
+      const savedBackendTz = data.timezone || backendTz;
+      const savedBackendTime = data.scheduled_time || backendTime;
+      setScheduleBackendTimezone(savedBackendTz);
+      setScheduleBackendTime(savedBackendTime);
+      setScheduleTime(
+        convertHhmmBetweenTimezones(savedBackendTime, savedBackendTz, scheduleTimezone)
+      );
+      if (data.interval_days != null) {
+        setPipelineRequest((prev) => ({
+          ...prev,
+          frequency: clampFrequencyDays(data.interval_days),
+        }));
+      }
+      setScheduleNextRunTime(data.next_run_time || null);
+      setScheduleLocked(true);
+      setFrequencyLocked(true);
+
+      // Persist VALID_VALUES_FREQUENCY so the dashboard Frequency stays the source of truth
+      // for other backend paths that still read the env/config var.
+      const persistedValue = String(clamped);
+      const currentValue = String(variables.VALID_VALUES_FREQUENCY ?? '').trim();
+      if (currentValue !== persistedValue) {
+        autoSaveConfigUpdates(
+          { VALID_VALUES_FREQUENCY: persistedValue },
+          `Schedule saved: ${scheduleTime} ${formatTimezoneLabel(scheduleTimezone)} every ${clamped} days`
+        );
+      } else {
+        setMessage({
+          type: 'success',
+          text:
+            data.message ||
+            `Schedule saved: ${scheduleTime} ${formatTimezoneLabel(scheduleTimezone)} every ${clamped} days`,
+        });
+        setTimeout(() => setMessage({ type: '', text: '' }), 3000);
+      }
+    } catch (e) {
+      const errorMsg = e.response
+        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        : e.code === 'ECONNABORTED'
+        ? 'Request timeout. Please try again.'
+        : `Network error: ${e.message}. Make sure the API server is running.`;
+      setMessage({ type: 'error', text: `Failed to save schedule: ${errorMsg}` });
+      console.error('applyMasterSchedule error:', e);
+    } finally {
+      setScheduleSaving(false);
     }
-    setTimeout(() => setScheduleSaving(false), 400);
   };
 
   const disableMasterSchedule = () => {
@@ -1521,6 +1609,7 @@ const ConfigManagerApp = () => {
             scheduleTime={scheduleTime}
             setScheduleTime={setScheduleTime}
             scheduleTimezone={scheduleTimezone}
+            scheduleTimezoneLabel={scheduleTimezoneLabel}
             displayTimezone={displayTimezone}
             scheduleNextRunTime={scheduleNextRunTime}
             scheduleLocked={scheduleLocked}

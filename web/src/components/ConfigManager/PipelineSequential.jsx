@@ -40,6 +40,7 @@ export default function PipelineSequential({
     scheduleTime,
     setScheduleTime,
     scheduleTimezone,
+    scheduleTimezoneLabel,
     displayTimezone,
     scheduleNextRunTime,
     scheduleLocked,
@@ -611,7 +612,7 @@ export default function PipelineSequential({
 
           <div className="pipeline-control-row">
             <label className="pipeline-label">Schedule time (24h)</label>
-            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', width: '100%' }}>
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', width: '100%', flexWrap: 'wrap' }}>
               <input
                 type="time"
                 className="pipeline-input"
@@ -622,8 +623,11 @@ export default function PipelineSequential({
                   if (!scheduleLocked) applyMasterSchedule();
                 }}
                 style={{ width: '140px' }}
-                title={`Master pipeline schedule time (${scheduleTimezone})`}
+                title={`Master pipeline schedule time (${scheduleTimezoneLabel || scheduleTimezone})`}
               />
+              <span style={{ fontSize: '0.85rem', color: '#666', whiteSpace: 'nowrap' }}>
+                {scheduleTimezoneLabel || scheduleTimezone}
+              </span>
               <span style={{ fontSize: '0.85rem', color: '#666' }}>
                 Uses <strong>Frequency (days)</strong> above (every {clampFrequencyDays(pipelineRequest.frequency)} days)
               </span>
@@ -822,7 +826,7 @@ export default function PipelineSequential({
               ) and arms cron runs.
             </div>
             <div>
-              <strong>Auto schedule:</strong> {scheduleTime} every {clampFrequencyDays(pipelineRequest.frequency)} days ({scheduleTimezone})
+              <strong>Auto schedule:</strong> {scheduleTime} every {clampFrequencyDays(pipelineRequest.frequency)} days ({scheduleTimezoneLabel || scheduleTimezone})
               {scheduleNextRunTime ? ` • next: ${formatDateTimeWithTZ(scheduleNextRunTime, displayTimezone)}` : ''}
               {scheduleLocked ? '' : ' • not applied yet'}
             </div>

@@ -419,10 +419,17 @@ def _run_stale_job_detector():
 
 def _next_run_at(hour: int, minute: int) -> datetime:
     """
-    Compute the next run time at HH:MM in the current container time.
-    (Most containers run in UTC unless configured otherwise.)
+    Compute the next run time at HH:MM in MASTER_PIPELINE_CRON_TIMEZONE.
+    Returns a timezone-aware datetime so APScheduler interprets it correctly.
     """
-    now = datetime.now()
+    try:
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo(settings.MASTER_PIPELINE_CRON_TIMEZONE or "UTC")
+    except Exception:
+        tz = None
+
+    now = datetime.now(tz) if tz is not None else datetime.now()
     candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if candidate <= now:
         candidate = candidate + timedelta(days=1)
@@ -2728,7 +2735,7 @@ def get_config_schema():
             "required": False
         },
         "MASTER_PIPELINE_CRON_TIMEZONE": {
-            "description": "Timezone used for scheduling (container default is usually UTC).",
+            "description": "Timezone used for scheduling HH:MM (IANA name, e.g. UTC, Asia/Jakarta). UI converts to/from browser locale automatically.",
             "type": "string",
             "default": current_values.get("MASTER_PIPELINE_CRON_TIMEZONE", "UTC"),
             "required": False

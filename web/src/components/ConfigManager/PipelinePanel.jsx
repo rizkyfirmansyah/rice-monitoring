@@ -40,6 +40,7 @@ export default function PipelinePanel({
   scheduleTime,
   setScheduleTime,
   scheduleTimezone,
+  scheduleTimezoneLabel,
   displayTimezone,
   scheduleNextRunTime,
   scheduleLocked,
@@ -1272,6 +1273,7 @@ export default function PipelinePanel({
         scheduleLocked={scheduleLocked}
         setScheduleLocked={setScheduleLocked}
         scheduleTimezone={scheduleTimezone}
+        scheduleTimezoneLabel={scheduleTimezoneLabel}
         displayTimezone={displayTimezone}
         scheduleNextRunTime={scheduleNextRunTime}
         autoRunEnabled={autoRunEnabled}

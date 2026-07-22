@@ -8,13 +8,135 @@ export const API_BASE_URL =
 export const DEFAULT_DISPLAY_TIMEZONE =
   import.meta.env.VITE_DISPLAY_TIMEZONE || 'Asia/Jakarta';
 
+/** Browser IANA timezone (e.g. Asia/Jakarta, Asia/Makassar). Falls back to DEFAULT_DISPLAY_TIMEZONE. */
+export const detectBrowserTimezone = () => {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return tz || DEFAULT_DISPLAY_TIMEZONE;
+  } catch (_) {
+    return DEFAULT_DISPLAY_TIMEZONE;
+  }
+};
+
 export const normalizeDisplayTimezone = (value) => {
   const raw = String(value || '').trim();
   if (!raw) return DEFAULT_DISPLAY_TIMEZONE;
   const upper = raw.toUpperCase();
   // Support common aliases users may enter in config vars.
   if (upper === 'UTC+7' || upper === 'GMT+7' || upper === 'WIB') return 'Asia/Jakarta';
+  if (upper === 'UTC+8' || upper === 'GMT+8' || upper === 'WITA') return 'Asia/Makassar';
+  if (upper === 'UTC+9' || upper === 'GMT+9' || upper === 'WIT') return 'Asia/Jayapura';
   return raw;
+};
+
+/**
+ * Resolve timezone for schedule input + Created timestamps.
+ * Priority: explicit config (DISPLAY_TIMEZONE) → browser locale → default (Asia/Jakarta).
+ */
+export const resolveScheduleTimezone = (configuredValue) => {
+  const configured = String(configuredValue || '').trim();
+  if (configured) return normalizeDisplayTimezone(configured);
+  return normalizeDisplayTimezone(detectBrowserTimezone());
+};
+
+const getZonedParts = (date, timeZone) => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const map = {};
+  parts.forEach((p) => {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  });
+  return map;
+};
+
+/** Convert a wall-clock Y-M-D HH:MM in `timeZone` to a UTC Date. */
+const zonedWallTimeToUtc = (year, month, day, hour, minute, timeZone) => {
+  const utcGuess = new Date(Date.UTC(year, month - 1, day, hour, minute, 0));
+  const parts = getZonedParts(utcGuess, timeZone);
+  let asHour = Number(parts.hour);
+  if (asHour === 24) asHour = 0;
+  const asUtc = Date.UTC(
+    Number(parts.year),
+    Number(parts.month) - 1,
+    Number(parts.day),
+    asHour,
+    Number(parts.minute),
+    Number(parts.second || 0)
+  );
+  return new Date(utcGuess.getTime() - (asUtc - utcGuess.getTime()));
+};
+
+/** e.g. Asia/Jakarta → "UTC+7" */
+export const getTimezoneOffsetLabel = (timeZone) => {
+  try {
+    const tz = timeZone || DEFAULT_DISPLAY_TIMEZONE;
+    const d = new Date();
+    // Prefer shortOffset ("GMT+7") when available; fall back to short ("GMT+7" / "WIB").
+    let name = '';
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        timeZoneName: 'shortOffset',
+      }).formatToParts(d);
+      name = parts.find((p) => p.type === 'timeZoneName')?.value || '';
+    } catch (_) {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        timeZoneName: 'short',
+      }).formatToParts(d);
+      name = parts.find((p) => p.type === 'timeZoneName')?.value || '';
+    }
+    if (!name) return '';
+    return name.replace(/^GMT/, 'UTC');
+  } catch (_) {
+    return '';
+  }
+};
+
+export const formatTimezoneLabel = (timeZone) => {
+  const tz = timeZone || DEFAULT_DISPLAY_TIMEZONE;
+  const offset = getTimezoneOffsetLabel(tz);
+  return offset ? `${tz} (${offset})` : tz;
+};
+
+/**
+ * Convert HH:MM wall-clock time from one IANA timezone to another.
+ * Uses today's calendar date in the source timezone as the reference.
+ */
+export const convertHhmmBetweenTimezones = (hhmm, fromTimeZone, toTimeZone) => {
+  const match = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return hhmm;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return hhmm;
+  const padded = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+  if (!fromTimeZone || !toTimeZone || fromTimeZone === toTimeZone) return padded;
+
+  try {
+    const nowParts = getZonedParts(new Date(), fromTimeZone);
+    const utcInstant = zonedWallTimeToUtc(
+      Number(nowParts.year),
+      Number(nowParts.month),
+      Number(nowParts.day),
+      hour,
+      minute,
+      fromTimeZone
+    );
+    const target = getZonedParts(utcInstant, toTimeZone);
+    let h = Number(target.hour);
+    if (h === 24) h = 0;
+    return `${String(h).padStart(2, '0')}:${String(target.minute).padStart(2, '0')}`;
+  } catch (_) {
+    return padded;
+  }
 };
 
 const parseDateAssumeUtc = (value) => {
