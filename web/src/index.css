@@ -3,10 +3,10 @@
 @theme {
   --color-border: hsl(214 32% 91%);
   --color-input: hsl(214 32% 91%);
-  --color-ring: hsl(142 71% 24%);
+  --color-ring: hsl(221 83% 53%);
   --color-background: hsl(210 40% 98%);
   --color-foreground: hsl(222 47% 11%);
-  --color-primary: hsl(142 71% 24%);
+  --color-primary: hsl(221 83% 53%);
   --color-primary-foreground: hsl(0 0% 100%);
   --color-secondary: hsl(210 40% 96%);
   --color-secondary-foreground: hsl(222 47% 11%);
@@ -14,14 +14,14 @@
   --color-destructive-foreground: hsl(0 0% 100%);
   --color-muted: hsl(210 40% 96%);
   --color-muted-foreground: hsl(215 16% 47%);
-  --color-accent: hsl(210 40% 96%);
-  --color-accent-foreground: hsl(222 47% 11%);
+  --color-accent: hsl(214 95% 93%);
+  --color-accent-foreground: hsl(221 83% 40%);
   --color-popover: hsl(0 0% 100%);
   --color-popover-foreground: hsl(222 47% 11%);
   --color-card: hsl(0 0% 100%);
   --color-card-foreground: hsl(222 47% 11%);
-  --color-brand: #166534;
-  --color-brand-hover: #15803d;
+  --color-brand: #2563eb;
+  --color-brand-hover: #1d4ed8;
   --radius-lg: 0.75rem;
   --radius-md: calc(0.75rem - 2px);
   --radius-sm: calc(0.75rem - 4px);

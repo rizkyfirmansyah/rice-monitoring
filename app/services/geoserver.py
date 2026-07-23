@@ -632,3 +632,128 @@ class GeoServerClient:
         except Exception as e:
             logger.error(f"Failed to create style: {e}")
             return False
+
+    def _extract_bbox(self, payload: Dict[str, Any]) -> Optional[list[float]]:
+        """Extract [minx, miny, maxx, maxy] from a GeoServer resource JSON payload."""
+        if not isinstance(payload, dict):
+            return None
+        # coverage / featureType wrappers
+        for wrapper in ("coverage", "featureType", "resource"):
+            if wrapper in payload and isinstance(payload[wrapper], dict):
+                payload = payload[wrapper]
+                break
+
+        box = payload.get("latLonBoundingBox") or payload.get("nativeBoundingBox")
+        if isinstance(box, dict):
+            try:
+                minx = float(box.get("minx"))
+                miny = float(box.get("miny"))
+                maxx = float(box.get("maxx"))
+                maxy = float(box.get("maxy"))
+                return [minx, miny, maxx, maxy]
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    def list_layers(self, workspace_name: Optional[str] = None) -> list[Dict[str, Any]]:
+        """
+        List published layers in a workspace (default: rice_monitoring).
+
+        Returns list of dicts:
+          name, title, qualified_name, enabled, store, type, bbox
+        """
+        workspace_name = workspace_name or self.workspace or "rice_monitoring"
+        try:
+            resp = self._request("GET", f"workspaces/{workspace_name}/layers.json")
+            payload = resp.json() or {}
+        except Exception as exc:
+            logger.error("Failed to list layers for workspace '%s': %s", workspace_name, exc)
+            return []
+
+        layers_block = (payload.get("layers") or {})
+        rows = layers_block.get("layer") or []
+        if isinstance(rows, dict):
+            rows = [rows]
+        if not isinstance(rows, list):
+            return []
+
+        out: list[Dict[str, Any]] = []
+        for row in rows:
+            if isinstance(row, str):
+                name = row.strip()
+            elif isinstance(row, dict):
+                name = str(row.get("name") or "").strip()
+            else:
+                name = ""
+            if not name:
+                continue
+
+            qualified = f"{workspace_name}:{name}"
+            title = name
+            enabled = True
+            store = None
+            layer_type = None
+            bbox = None
+
+            try:
+                detail = self._request("GET", f"layers/{qualified}.json").json() or {}
+                layer_obj = detail.get("layer") if isinstance(detail, dict) else None
+                if isinstance(layer_obj, dict):
+                    enabled = str(layer_obj.get("enabled", "true")).lower() not in ("false", "0", "no")
+                    layer_type = layer_obj.get("type")
+                    default_style = layer_obj.get("defaultStyle") or {}
+                    if isinstance(default_style, dict) and default_style.get("name"):
+                        pass
+                    resource = layer_obj.get("resource") or {}
+                    href = ""
+                    if isinstance(resource, dict):
+                        href = str(resource.get("href") or "")
+                        title = str(resource.get("name") or title)
+                    # Prefer resource detail for title + bbox
+                    if href:
+                        try:
+                            # href is absolute GeoServer REST URL; use requests with auth
+                            res = requests.get(href, auth=self.auth, timeout=20, headers={"Accept": "application/json"})
+                            res.raise_for_status()
+                            res_json = res.json() or {}
+                            bbox = self._extract_bbox(res_json)
+                            for wrapper in ("coverage", "featureType"):
+                                node = res_json.get(wrapper) if isinstance(res_json, dict) else None
+                                if isinstance(node, dict):
+                                    title = str(node.get("title") or node.get("name") or title)
+                                    store_obj = node.get("store") or {}
+                                    if isinstance(store_obj, dict):
+                                        store = store_obj.get("name")
+                                    break
+                        except Exception:
+                            pass
+            except Exception as exc:
+                logger.debug("Could not fetch layer detail for %s: %s", qualified, exc)
+
+            out.append(
+                {
+                    "name": name,
+                    "title": title or name,
+                    "qualified_name": qualified,
+                    "enabled": enabled,
+                    "store": store,
+                    "type": layer_type,
+                    "bbox": bbox,
+                }
+            )
+
+        out.sort(key=lambda item: str(item.get("title") or item.get("name") or "").lower())
+        return out
+
+    def public_wms_url(self, workspace_name: Optional[str] = None) -> str:
+        """Browser-facing WMS endpoint for a workspace."""
+        workspace_name = workspace_name or self.workspace or "rice_monitoring"
+        public_base = (
+            getattr(settings, "GEOSERVER_PUBLIC_URL", None)
+            or os.environ.get("GEOSERVER_PUBLIC_URL")
+            or ""
+        ).rstrip("/")
+        if public_base:
+            return f"{public_base}/{workspace_name}/wms"
+        # Same-origin relative path works behind nginx / Vite proxy
+        return f"/geoserver/{workspace_name}/wms"

@@ -18,7 +18,7 @@
 .config-header h2 {
   margin: 0;
   color: #333;
-  font-size: 1.5rem;
+  font-size: 1rem;
 }
 
 .config-actions {
@@ -68,10 +68,52 @@
   background: #92400e;
 }
 
-.btn-dark-yellow:disabled {
-  background: #ccc;
-  cursor: not-allowed;
+.btn-outline,
+.btn-outline-secondary,
+.btn-outline-primary {
+  background: white;
+  color: #334155;
+  border: 1px solid #e2e8f0;
 }
+
+.btn-outline:hover:not(:disabled),
+.btn-outline-secondary:hover:not(:disabled),
+.btn-outline-primary:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+
+.btn-danger {
+  background: #dc2626;
+  color: white;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.btn-warning {
+  background: #d97706;
+  color: white;
+}
+
+.btn-warning:hover:not(:disabled) {
+  background: #b45309;
+}
+
+.btn-link {
+  background: transparent;
+  color: #2563eb;
+  padding: 0;
+  border: none;
+  text-decoration: none;
+}
+
+.btn-link:hover:not(:disabled) {
+  text-decoration: underline;
+  color: #1d4ed8;
+}
+
 
 .btn-delete {
   background: #dc3545;
@@ -81,7 +123,7 @@
   width: 24px;
   height: 24px;
   cursor: pointer;
-  font-size: 1.2rem;
+  font-size: 0.8rem;
   line-height: 1;
   display: flex;
   align-items: center;
@@ -149,20 +191,20 @@
 .config-nav {
   min-width: 250px;
   max-width: 250px;
-  background: #f8f9fa;
-  border-right: 1px solid #e0e0e0;
-  padding: 1rem;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem;
+  padding: 0;
   position: -webkit-sticky;
   position: sticky;
-  top: 20px;
+  top: 5.5rem;
   align-self: flex-start;
   height: fit-content;
-  max-height: calc(100vh - 40px);
+  max-height: calc(100vh - 6rem);
   overflow-y: auto;
   overflow-x: hidden;
-  border-radius: 0 0 0 8px;
   z-index: 100;
-  box-shadow: 2px 0 4px rgba(0, 0, 0, 0.05);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   flex-shrink: 0;
 }
 
@@ -170,23 +212,25 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 1rem;
-  padding-bottom: 0.75rem;
-  border-bottom: 2px solid rgb(59 130 246);
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: 1px solid #f1f5f9;
 }
 
 .nav-header h3 {
   margin: 0;
-  font-size: 1rem;
-  color: #333;
-  font-weight: 600;
+  font-size: 0.75rem;
+  color: #64748b;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .nav-toggle {
   display: none;
   background: none;
   border: none;
-  font-size: 1.5rem;
+  font-size: 0.8rem;
   cursor: pointer;
   color: rgb(59 130 246);
   padding: 0.25rem 0.5rem;
@@ -211,7 +255,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 0.9rem;
+  font-size: 0.75rem;
   color: #333;
 }
 
@@ -250,7 +294,6 @@
 
 .config-content {
   flex: 1;
-  padding: 1.5rem;
   min-width: 0;
   position: relative;
 }
@@ -265,7 +308,7 @@
 }
 
 .group-title {
-  font-size: 1.2rem;
+  font-size: 1rem;
   color: rgb(59 130 246);
   margin-bottom: 1rem;
   padding-bottom: 0.5rem;
@@ -312,7 +355,7 @@
 .pipeline-label {
   font-weight: 600;
   color: #333;
-  font-size: 0.9rem;
+  font-size: 0.8rem;
 }
 
 .pipeline-input[multiple] {
@@ -320,7 +363,7 @@
   border: 1px solid #ddd;
   border-radius: 4px;
   background-color: white;
-  font-size: 0.9rem;
+  font-size: 0.75rem;
   line-height: 1.5;
 }
 
@@ -341,7 +384,7 @@
   border: 1px solid #ddd;
   border-radius: 6px;
   background: white;
-  font-size: 0.9rem;
+  font-size: 0.75rem;
 }
 
 /* React-Select styles to match pipeline-input design */
@@ -376,7 +419,7 @@
 }
 
 .select__single-value {
-  font-size: 0.9rem !important;
+  font-size: 0.7rem !important;
   color: #333 !important;
 }
 
@@ -387,7 +430,7 @@
 
 .select__multi-value__label {
   color: white !important;
-  font-size: 0.85rem !important;
+  font-size: 0.7rem !important;
   padding: 2px 6px !important;
 }
 
@@ -403,7 +446,7 @@
 
 .select__placeholder {
   color: #999 !important;
-  font-size: 0.9rem !important;
+  font-size: 0.7rem !important;
 }
 
 .select__menu {
@@ -419,7 +462,7 @@
 
 .select__option {
   padding: 0.5rem 0.75rem !important;
-  font-size: 0.9rem !important;
+  font-size: 0.7rem !important;
   cursor: pointer !important;
 }
 
@@ -462,7 +505,7 @@
 
 .btn-mini {
   padding: 0.3rem 0.6rem;
-  font-size: 0.8rem;
+  font-size: 0.7rem;
 }
 
 .pipeline-status {
@@ -501,7 +544,7 @@
   padding: 0.5rem;
   background: #f8f9fa;
   border-radius: 6px;
-  font-size: 0.9rem;
+  font-size: 0.85rem;
 }
 
 .pipeline-status-collapsible {
@@ -639,7 +682,7 @@
 
 .flow-connector-arrow {
   color: #28a745;
-  font-size: 1.2rem;
+  font-size: 1rem;
   font-weight: bold;
   margin-top: 0.25rem;
   transition: color 0.3s;
@@ -1058,7 +1101,7 @@
 .pipeline-hint {
   margin-top: 0.5rem;
   color: #666;
-  font-size: 0.9rem;
+  font-size: 0.75rem;
 }
 
 .pipeline-geoserver {
@@ -1080,7 +1123,7 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  font-size: 0.9rem;
+  font-size: 0.8rem;
   word-break: break-all;
 }
 
@@ -1104,7 +1147,7 @@
   background: #fff;
   border-radius: 4px;
   border: 1px solid #ddd;
-  font-size: 0.85em;
+  font-size: 0.75em;
   color: #666;
   word-break: break-all;
 }
@@ -1150,7 +1193,7 @@
   background: #4CAF50;
   color: white;
   border-radius: 50%;
-  font-size: 0.9rem;
+  font-size: 0.7rem;
   font-weight: bold;
 }
 
@@ -1160,7 +1203,7 @@
 }
 
 .step-status {
-  font-size: 0.85em;
+  font-size: 0.7em;
   padding: 0.25rem 0.5rem;
   border-radius: 4px;
   font-weight: normal;
@@ -1189,11 +1232,11 @@
 .btn-step {
   width: 100%;
   padding: 0.6rem 1rem;
-  font-size: 0.95rem;
+  font-size: 0.75rem;
 }
 
 .group-count {
-  font-size: 0.9rem;
+  font-size: 0.75rem;
   color: #666;
   font-weight: normal;
 }
@@ -1226,7 +1269,7 @@
 .variable-label {
   font-weight: 600;
   color: #333;
-  font-size: 0.95rem;
+  font-size: 0.75rem;
 }
 
 .required {
@@ -1235,7 +1278,7 @@
 }
 
 .variable-description {
-  font-size: 0.85rem;
+  font-size: 0.75rem;
   color: #666;
   margin-bottom: 0.5rem;
   font-style: italic;
@@ -1253,7 +1296,7 @@
   padding: 0.6rem;
   border: 1px solid #ddd;
   border-radius: 4px;
-  font-size: 0.9rem;
+  font-size: 0.75rem;
   transition: border-color 0.2s;
 }
 
@@ -1282,7 +1325,7 @@
   background: rgb(59 130 246);
   color: white;
   border: none;
-  font-size: 1.5rem;
+  font-size: 1rem;
   cursor: pointer;
   box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
   transition: all 0.3s;

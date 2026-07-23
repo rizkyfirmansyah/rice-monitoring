@@ -61,9 +61,21 @@ export const isValidCredentials = (username, password) => {
   );
 };
 
+const readAuthPayload = () => {
+  const fromStorage = localStorage.getItem(AUTH_KEY) || sessionStorage.getItem(AUTH_KEY);
+  if (!fromStorage) return null;
+  try {
+    return JSON.parse(fromStorage);
+  } catch {
+    return null;
+  }
+};
+
 export const setLoggedIn = (username, rememberMe = false) => {
+  const user = loadAdministrators().find((admin) => admin.username === username);
   const payload = {
     username,
+    role: user?.role === 'analyst' ? 'analyst' : 'administrator',
     loggedAt: Date.now(),
   };
   if (rememberMe) {
@@ -71,28 +83,48 @@ export const setLoggedIn = (username, rememberMe = false) => {
   } else {
     sessionStorage.setItem(AUTH_KEY, JSON.stringify(payload));
   }
+  // Clear legacy UI role-override key if present.
+  localStorage.removeItem('rice_monitoring_active_role');
 };
 
 export const isLoggedIn = () => {
-  const fromStorage = localStorage.getItem(AUTH_KEY) || sessionStorage.getItem(AUTH_KEY);
-  if (!fromStorage) return false;
+  const data = readAuthPayload();
+  if (!data) return false;
 
-  try {
-    const data = JSON.parse(fromStorage);
-    const ageMs = Date.now() - (data.loggedAt || 0);
-    const maxAgeMs = REMEMBER_DAYS * 24 * 60 * 60 * 1000;
+  const ageMs = Date.now() - (data.loggedAt || 0);
+  const maxAgeMs = REMEMBER_DAYS * 24 * 60 * 60 * 1000;
 
-    if (ageMs > maxAgeMs) {
-      logout();
-      return false;
-    }
-    return true;
-  } catch {
+  if (ageMs > maxAgeMs) {
+    logout();
     return false;
   }
+  return true;
+};
+
+export const getLoggedInUser = () => {
+  const data = readAuthPayload();
+  if (!data?.username) return null;
+
+  const ageMs = Date.now() - (data.loggedAt || 0);
+  const maxAgeMs = REMEMBER_DAYS * 24 * 60 * 60 * 1000;
+  if (ageMs > maxAgeMs) {
+    logout();
+    return null;
+  }
+
+  const stored = loadAdministrators().find((admin) => admin.username === data.username);
+  // Prefer the account record; fall back to the login session payload.
+  const role = (stored?.role ?? data.role) === 'analyst' ? 'analyst' : 'administrator';
+
+  return {
+    username: data.username,
+    role,
+    roleName: stored?.roleName || (role === 'analyst' ? 'Analyst' : 'Administrator'),
+  };
 };
 
 export const logout = () => {
   localStorage.removeItem(AUTH_KEY);
   sessionStorage.removeItem(AUTH_KEY);
+  localStorage.removeItem('rice_monitoring_active_role');
 };

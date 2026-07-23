@@ -1,13 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
-import { Button, Modal, Toast, ToastContainer } from 'react-bootstrap';
 
 import NavSidebar from './NavSidebar';
 import PipelinePanel from './PipelinePanel';
 import VariablesPanel from './VariablesPanel';
+import AppTabNav from '../AppTabNav';
+import { useRole } from '@/context/RoleContext';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { AppToast } from '@/components/ui/app-toast';
+import { AlertTriangle, Settings } from 'lucide-react';
 import {
   API_BASE_URL,
   filterHiddenVars,
+  isHiddenKey,
   groupedVariables,
   parseCsvInts,
   slugifyAoiNames,
@@ -60,6 +73,7 @@ const parseBoolConfig = (value, defaultValue = false) => {
 };
 
 const ConfigManagerApp = () => {
+  const { activeTab, isAdmin } = useRole();
   const [variables, setVariables] = useState({});
   const [schema, setSchema] = useState({});
   const [loading, setLoading] = useState(true);
@@ -536,15 +550,23 @@ const ConfigManagerApp = () => {
       setSaving(true);
       setMessage({ type: '', text: '' });
       const apiUrl = API_BASE_URL || '';
-      const response = await axios.post(`${apiUrl}/api/config`, editing, {
-        timeout: 10000,
+      // Mark keys removed in the editor as null so API deletes them from DB + .env
+      const payload = { ...editing };
+      Object.keys(variables || {}).forEach((key) => {
+        if (isHiddenKey(key)) return;
+        if (!Object.prototype.hasOwnProperty.call(editing, key)) {
+          payload[key] = null;
+        }
+      });
+      const response = await axios.post(`${apiUrl}/api/config`, payload, {
+        timeout: 15000,
         headers: { 'Content-Type': 'application/json' },
       });
       setVariables(response.data.variables || {});
       setEditing(filterHiddenVars(response.data.variables || {}));
       setMessage({
         type: 'success',
-        text: response.data.message || 'Configuration saved (stored in database)',
+        text: response.data.message || 'Configuration saved to database and .env',
       });
       setTimeout(() => setMessage({ type: '', text: '' }), 3000);
     } catch (error) {
@@ -1477,192 +1499,217 @@ const ConfigManagerApp = () => {
   }
 
   return (
-    <div className="config-manager">
-      <div className="config-header">
-        <h2>Environment Variables</h2>
-        <div className="config-actions">
-          <Button variant="secondary" onClick={() => setShowResetConfirm(true)}>
-            Reset
-          </Button>
-          <Button variant="primary" onClick={() => setShowSaveConfirm(true)} disabled={saving}>
-            {saving ? 'Saving...' : 'Save to Database'}
-          </Button>
-        </div>
-      </div>
+    <div className="config-manager bg-slate-50 min-h-screen">
+      <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+        <AppTabNav />
 
-      <Modal show={showResetConfirm} onHide={() => setShowResetConfirm(false)} centered>
-        <Modal.Header closeButton>
-          <Modal.Title>Reset unsaved changes?</Modal.Title>
-        </Modal.Header>
-        <Modal.Body>
-          This will discard all unsaved edits in the Environment Variables panel and restore the latest loaded values.
-        </Modal.Body>
-        <Modal.Footer>
-          <Button variant="secondary" onClick={() => setShowResetConfirm(false)}>
-            Cancel
-          </Button>
-          <Button
-            variant="warning"
-            onClick={() => {
-              handleReset();
-              setShowResetConfirm(false);
-            }}
-          >
-            Confirm Reset
-          </Button>
-        </Modal.Footer>
-      </Modal>
+        {activeTab === 'admin' && isAdmin ? (
+          <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-800 shadow-sm">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden />
+            <span>
+              <strong>Admin Access Enabled:</strong> Changes made here update runtime environment
+              overrides in real-time. Handle sensitive credentials carefully.
+            </span>
+          </div>
+        ) : null}
 
-      <Modal show={showSaveConfirm} onHide={() => (saving ? null : setShowSaveConfirm(false))} centered>
-        <Modal.Header closeButton={!saving}>
-          <Modal.Title>Save configuration to database?</Modal.Title>
-        </Modal.Header>
-        <Modal.Body>
-          This will persist current environment variable edits to <code>config_vars</code> and apply them to new runs.
-        </Modal.Body>
-        <Modal.Footer>
-          <Button variant="secondary" onClick={() => setShowSaveConfirm(false)} disabled={saving}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            onClick={async () => {
-              await handleSave();
-              setShowSaveConfirm(false);
-            }}
-            disabled={saving}
-          >
-            {saving ? 'Saving...' : 'Confirm Save'}
-          </Button>
-        </Modal.Footer>
-      </Modal>
+        {activeTab === 'admin' && isAdmin ? (
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                  <Settings className="h-3.5 w-3.5 text-amber-600" aria-hidden />
+                  System &amp; API Config (.env)
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Edits update <code className="rounded bg-slate-100 px-1 font-mono">config_vars</code> and
+                  the project <code className="rounded bg-slate-100 px-1 font-mono">.env</code> file.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" size="sm" onClick={() => setShowResetConfirm(true)}>
+                  Reset
+                </Button>
+                <Button size="sm" onClick={() => setShowSaveConfirm(true)} disabled={saving}>
+                  {saving ? 'Saving...' : 'Save to Database'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
-      <ToastContainer
-        position="top-end"
-        className="p-3"
-        style={{ position: 'fixed', top: '0.75rem', right: '0.75rem', zIndex: 2000 }}
+      <Dialog open={showResetConfirm} onOpenChange={setShowResetConfirm}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Reset unsaved changes?</DialogTitle>
+            <DialogDescription>
+              This will discard all unsaved edits in the Environment Variables panel and restore the latest loaded values.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="outline" onClick={() => setShowResetConfirm(false)}>
+              Cancel
+            </Button>
+            <Button
+              className="bg-amber-600 text-white hover:bg-amber-500"
+              onClick={() => {
+                handleReset();
+                setShowResetConfirm(false);
+              }}
+            >
+              Confirm Reset
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={showSaveConfirm}
+        onOpenChange={(open) => {
+          if (!open && saving) return;
+          setShowSaveConfirm(open);
+        }}
       >
-        <Toast
-          bg={message.type === 'success' ? 'success' : message.type === 'error' ? 'danger' : 'secondary'}
-          show={showToast && !!message.text}
-          onClose={() => {
-            setShowToast(false);
-            setMessage({ type: '', text: '' });
-          }}
-          delay={message.type === 'error' ? 9000 : 3000}
-          autohide={message.type !== 'error'}
-        >
-          <Toast.Header closeButton>
-            <strong className="me-auto">
-              {message.type === 'success'
-                ? 'Success'
-                : message.type === 'error'
-                ? 'Error'
-                : message.type === 'info'
-                ? 'Info'
-                : 'Message'}
-            </strong>
-          </Toast.Header>
-          <Toast.Body className="text-white">{message.text}</Toast.Body>
-        </Toast>
-      </ToastContainer>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Save configuration to database?</DialogTitle>
+            <DialogDescription>
+            This will persist current environment variable edits to <code>config_vars</code> and the
+            project <code>.env</code> file, then apply them to new runs.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="outline" onClick={() => setShowSaveConfirm(false)} disabled={saving}>
+              Cancel
+            </Button>
+            <Button
+              onClick={async () => {
+                await handleSave();
+                setShowSaveConfirm(false);
+              }}
+              disabled={saving}
+            >
+              {saving ? 'Saving...' : 'Confirm Save'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AppToast
+        open={showToast && !!message.text}
+        type={message.type}
+        message={message.text}
+        delayMs={message.type === 'error' ? 9000 : 3000}
+        autohide={message.type !== 'error'}
+        onClose={() => {
+          setShowToast(false);
+          setMessage({ type: '', text: '' });
+        }}
+      />
 
       <div className="config-wrapper">
-        <NavSidebar
-          categorized={categorized}
-          activeGroup={activeGroup}
-          showMobileNav={showMobileNav}
-          setShowMobileNav={setShowMobileNav}
-          scrollToGroup={scrollToGroup}
-          getGroupId={getGroupId}
-        />
+        {activeTab === 'admin' && isAdmin ? (
+          <NavSidebar
+            categorized={categorized}
+            activeGroup={activeGroup}
+            showMobileNav={showMobileNav}
+            setShowMobileNav={setShowMobileNav}
+            scrollToGroup={scrollToGroup}
+            envOnly
+          />
+        ) : null}
 
         <div className="config-content">
-          <PipelinePanel
-            getGroupId={getGroupId}
-            pipelineId={pipelineId}
-            pipelineSummary={pipelineSummary}
-            pipeline={pipeline}
-            pipelineLoading={pipelineLoading}
-            recentPipelines={recentPipelines}
-            step1Pipeline={step1Pipeline}
-            step2Pipeline={step2Pipeline}
-            step3Pipeline={step3Pipeline}
-            step4Pipeline={step4Pipeline}
-            step1Loading={step1Loading}
-            step2Loading={step2Loading}
-            step3Loading={step3Loading}
-            step4Loading={step4Loading}
-            geoserverPublishing={geoserverPublishing}
-            geoserverEnabled={geoserverEnabled}
-            hasPublishableInferenceTifs={hasPublishableInferenceTifs}
-            inferenceOutputs={inferenceOutputs}
-            deletingOutputs={deletingOutputs}
-            onDeleteInferenceOutputs={deleteInferenceOutputs}
-            onRefreshOutputs={() => loadInferenceOutputs({ showToast: true })}
-            pipelineRequest={pipelineRequest}
-            setPipelineRequest={setPipelineRequest}
-            districts={districts}
-            districtsLoading={districtsLoading}
-            autoSaveConfigUpdates={autoSaveConfigUpdates}
-            slugifyAoiNames={slugifyAoiNames}
-            scheduleTime={scheduleTime}
-            setScheduleTime={setScheduleTime}
-            scheduleTimezone={scheduleTimezone}
-            scheduleTimezoneLabel={scheduleTimezoneLabel}
-            displayTimezone={displayTimezone}
-            scheduleNextRunTime={scheduleNextRunTime}
-            scheduleLocked={scheduleLocked}
-            setScheduleLocked={setScheduleLocked}
-            scheduleSaving={scheduleSaving}
-            applyMasterSchedule={applyMasterSchedule}
-            frequencyLocked={frequencyLocked}
-            setFrequencyLocked={setFrequencyLocked}
-            autoRunEnabled={autoRunEnabled}
-            setAutoRunEnabled={setAutoRunEnabled}
-            disableMasterSchedule={disableMasterSchedule}
-            startMasterPipeline={startMasterPipeline}
-            runStep1={runStep1}
-            runStep2={runStep2}
-            runStep3={runStep3}
-            runStep4={runStep4}
-            publishToGeoServer={publishToGeoServer}
-            hasPublishablePhenologyTifs={hasPublishablePhenologyTifs}
-            availableStep1JobIds={availableStep1JobIds}
-            availableStep2JobIds={availableStep2JobIds}
-            availableStep3JobIds={availableStep3JobIds}
-            selectedStep1JobId={selectedStep1JobId}
-            setSelectedStep1JobId={setSelectedStep1JobId}
-            selectedStep2JobId={selectedStep2JobId}
-            setSelectedStep2JobId={setSelectedStep2JobId}
-            selectedStep3JobId={selectedStep3JobId}
-            setSelectedStep3JobId={setSelectedStep3JobId}
-            step2Enabled={step2Enabled}
-            step3Enabled={step3Enabled}
-            step4Enabled={step4Enabled}
-            step4Completed={step4Completed}
-            pipelineLogs={pipelineLogs}
-            fetchJobLogs={fetchJobLogs}
-            cancelingPipelineId={cancelingPipelineId}
-            onCancelPipeline={cancelPipeline}
-            trainingSamplesMeta={trainingSamplesMeta}
-            trainingSamplesLoading={trainingSamplesLoading}
-            onRefreshTrainingSamplesMeta={loadTrainingSamplesMeta}
-            onUploadTrainingSamplesZip={uploadTrainingSamplesZip}
-            onSelectTrainingSamplesDataset={selectTrainingSamplesDataset}
-            trainingSamplesUploading={trainingSamplesUploading}
-            setTrainingSamplesUploadFile={setTrainingSamplesUploadFile}
-          />
+          {(activeTab === 'ops' || activeTab === 'models') && (
+            <PipelinePanel
+              viewMode={activeTab === 'models' ? 'models' : 'ops'}
+              getGroupId={getGroupId}
+              pipelineId={pipelineId}
+              pipelineSummary={pipelineSummary}
+              pipeline={pipeline}
+              pipelineLoading={pipelineLoading}
+              recentPipelines={recentPipelines}
+              step1Pipeline={step1Pipeline}
+              step2Pipeline={step2Pipeline}
+              step3Pipeline={step3Pipeline}
+              step4Pipeline={step4Pipeline}
+              step1Loading={step1Loading}
+              step2Loading={step2Loading}
+              step3Loading={step3Loading}
+              step4Loading={step4Loading}
+              geoserverPublishing={geoserverPublishing}
+              geoserverEnabled={geoserverEnabled}
+              hasPublishableInferenceTifs={hasPublishableInferenceTifs}
+              inferenceOutputs={inferenceOutputs}
+              deletingOutputs={deletingOutputs}
+              onDeleteInferenceOutputs={deleteInferenceOutputs}
+              onRefreshOutputs={() => loadInferenceOutputs({ showToast: true })}
+              pipelineRequest={pipelineRequest}
+              setPipelineRequest={setPipelineRequest}
+              districts={districts}
+              districtsLoading={districtsLoading}
+              autoSaveConfigUpdates={autoSaveConfigUpdates}
+              slugifyAoiNames={slugifyAoiNames}
+              scheduleTime={scheduleTime}
+              setScheduleTime={setScheduleTime}
+              scheduleTimezone={scheduleTimezone}
+              scheduleTimezoneLabel={scheduleTimezoneLabel}
+              displayTimezone={displayTimezone}
+              scheduleNextRunTime={scheduleNextRunTime}
+              scheduleLocked={scheduleLocked}
+              setScheduleLocked={setScheduleLocked}
+              scheduleSaving={scheduleSaving}
+              applyMasterSchedule={applyMasterSchedule}
+              frequencyLocked={frequencyLocked}
+              setFrequencyLocked={setFrequencyLocked}
+              autoRunEnabled={autoRunEnabled}
+              setAutoRunEnabled={setAutoRunEnabled}
+              disableMasterSchedule={disableMasterSchedule}
+              startMasterPipeline={startMasterPipeline}
+              runStep1={runStep1}
+              runStep2={runStep2}
+              runStep3={runStep3}
+              runStep4={runStep4}
+              publishToGeoServer={publishToGeoServer}
+              hasPublishablePhenologyTifs={hasPublishablePhenologyTifs}
+              availableStep1JobIds={availableStep1JobIds}
+              availableStep2JobIds={availableStep2JobIds}
+              availableStep3JobIds={availableStep3JobIds}
+              selectedStep1JobId={selectedStep1JobId}
+              setSelectedStep1JobId={setSelectedStep1JobId}
+              selectedStep2JobId={selectedStep2JobId}
+              setSelectedStep2JobId={setSelectedStep2JobId}
+              selectedStep3JobId={selectedStep3JobId}
+              setSelectedStep3JobId={setSelectedStep3JobId}
+              step2Enabled={step2Enabled}
+              step3Enabled={step3Enabled}
+              step4Enabled={step4Enabled}
+              step4Completed={step4Completed}
+              pipelineLogs={pipelineLogs}
+              fetchJobLogs={fetchJobLogs}
+              cancelingPipelineId={cancelingPipelineId}
+              onCancelPipeline={cancelPipeline}
+              trainingSamplesMeta={trainingSamplesMeta}
+              trainingSamplesLoading={trainingSamplesLoading}
+              onRefreshTrainingSamplesMeta={loadTrainingSamplesMeta}
+              onUploadTrainingSamplesZip={uploadTrainingSamplesZip}
+              onSelectTrainingSamplesDataset={selectTrainingSamplesDataset}
+              trainingSamplesUploading={trainingSamplesUploading}
+              setTrainingSamplesUploadFile={setTrainingSamplesUploadFile}
+            />
+          )}
 
-          <VariablesPanel
-            categorized={categorized}
-            getGroupId={getGroupId}
-            editing={editing}
-            schema={schema}
-            getVariableInfo={getVariableInfo}
-            handleChange={handleChange}
-            handleDelete={handleDelete}
-          />
+          {activeTab === 'admin' && isAdmin ? (
+            <VariablesPanel
+              categorized={categorized}
+              getGroupId={getGroupId}
+              editing={editing}
+              schema={schema}
+              getVariableInfo={getVariableInfo}
+              handleChange={handleChange}
+              handleDelete={handleDelete}
+            />
+          ) : null}
 
         </div>
       </div>
@@ -1672,9 +1719,14 @@ const ConfigManagerApp = () => {
       </button>
 
       <div className="config-footer">
-        <p className="help-text">
-          Changes are stored in the database (<code>config_vars</code>) and applied to new pipeline runs immediately. Running jobs are not affected.
-        </p>
+        {activeTab === 'admin' && isAdmin ? (
+          <p className="help-text">
+            Changes are written to the database (<code>config_vars</code>) and the project{' '}
+            <code>.env</code> file, then applied to new pipeline runs immediately. Running jobs are not
+            affected.
+          </p>
+        ) : null}
+      </div>
       </div>
     </div>
   );

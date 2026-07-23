@@ -1,14 +1,25 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { Alert, Badge, Button, Card, Col, Form, Modal, Row } from 'react-bootstrap';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle } from '@/components/ui/dialog';
+import { cn } from '@/lib/utils';
 
-import { API_BASE_URL, monthOptions, monthsSelectOptions, allMonthsValue, formatDateTimeWithTZ } from './utils';
+import { API_BASE_URL, monthOptions, monthsSelectOptions, allMonthsValue } from './utils';
 import PipelineSequential from './PipelineSequential';
 import PipelineModal, { ModalSection, ModalSubtext } from './PipelineModal';
+import ExecutionAuditTable from '../ExecutionAuditTable';
+import DeckGLMapViewer from '../DeckGLMapViewer';
+import DeckGLGeoJsonMap from '../DeckGLGeoJsonMap';
+import FileExplorer, { mapDataApiItem } from '../FileExplorer';
+import AutomatedScheduleCard from '../AutomatedScheduleCard';
+import PipelineActiveStepper from '../PipelineActiveStepper';
 
 export default function PipelinePanel({
   getGroupId,
   pipelineId,
+  pipeline,
   pipelineSummary,
   recentPipelines,
   step1Pipeline,
@@ -77,12 +88,11 @@ export default function PipelinePanel({
   onSelectTrainingSamplesDataset,
   trainingSamplesUploading,
   setTrainingSamplesUploadFile,
+  viewMode = 'ops',
 }) {
   const [expandedOutputItems, setExpandedOutputItems] = useState(new Set());
   const [isOutputsExpanded, setIsOutputsExpanded] = useState(false);
   const [isImageriesExpanded, setisImageriesExpanded] = useState(false);
-  const [isPipelinesExpanded, setIsPipelinesExpanded] = useState(false);
-  const [expandedPipelineItems, setExpandedPipelineItems] = useState(new Set());
   const [showStep2Confirm, setShowStep2Confirm] = useState(false);
   const [showCleanupConfirm, setShowCleanupConfirm] = useState(false);
   const [cleanupToCancel, setCleanupToCancel] = useState(null);
@@ -101,6 +111,48 @@ export default function PipelinePanel({
   const [trainingSamplesDatasetsLoading, setTrainingSamplesDatasetsLoading] = useState(false);
   const [selectingTrainingSamples, setSelectingTrainingSamples] = useState(false);
   const [selectedTrainingSamplesPath, setSelectedTrainingSamplesPath] = useState('');
+  const [previewLayer, setPreviewLayer] = useState('');
+  const [previewBbox, setPreviewBbox] = useState(null);
+  const [dataTreeNodes, setDataTreeNodes] = useState([]);
+  const [dataTreeBaseDir, setDataTreeBaseDir] = useState('/app/data');
+  const [dataTreeLoading, setDataTreeLoading] = useState(false);
+  const [dataTreeError, setDataTreeError] = useState('');
+
+  const loadDataTreeRoot = async () => {
+    try {
+      setDataTreeLoading(true);
+      setDataTreeError('');
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.get(`${apiUrl}/api/data`, { timeout: 20000, params: { path: '' } });
+      const baseDir = resp?.data?.base_dir || '/app/data';
+      const items = Array.isArray(resp?.data?.items) ? resp.data.items : [];
+      setDataTreeBaseDir(baseDir);
+      setDataTreeNodes(items.map(mapDataApiItem));
+    } catch (e) {
+      const errorMsg = e.response
+        ? `Server error: ${e.response.status} - ${e.response.data?.detail || e.message}`
+        : e.message;
+      setDataTreeError(errorMsg);
+      setDataTreeNodes([]);
+    } finally {
+      setDataTreeLoading(false);
+    }
+  };
+
+  const loadDataTreeChildren = async (relPath) => {
+    const apiUrl = API_BASE_URL || '';
+    const resp = await axios.get(`${apiUrl}/api/data`, {
+      timeout: 20000,
+      params: { path: relPath || '' },
+    });
+    if (resp?.data?.base_dir) setDataTreeBaseDir(resp.data.base_dir);
+    const items = Array.isArray(resp?.data?.items) ? resp.data.items : [];
+    return items.map(mapDataApiItem);
+  };
+
+  useEffect(() => {
+    loadDataTreeRoot();
+  }, []);
 
   const loadTrainingSamplesGeojson = async () => {
     try {
@@ -116,117 +168,15 @@ export default function PipelinePanel({
     }
   };
 
-  const buildTrainingSamplesMapSrcDoc = (geojson) => {
-    const payload = JSON.stringify(geojson || { type: 'FeatureCollection', features: [] }).replace(/<\/script>/gi, '<\\/script>');
-    return `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <style>
-    html, body, #map { height: 100%; margin: 0; }
-    .legend { background: white; padding: 6px 8px; border-radius: 4px; box-shadow: 0 1px 4px rgba(0,0,0,0.25); font: 12px/1.3 sans-serif; }
-    .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 6px; }
-    .feature-popup { font: 12px/1.4 sans-serif; min-width: 220px; }
-    .feature-popup-title { font-weight: 700; margin-bottom: 6px; }
-    .feature-popup-table { width: 100%; border-collapse: collapse; }
-    .feature-popup-table th, .feature-popup-table td { border-bottom: 1px solid #e5e7eb; padding: 4px 6px; text-align: left; vertical-align: top; }
-    .feature-popup-table th { color: #334155; width: 42%; font-weight: 600; background: #f8fafc; }
-    .feature-popup-table td { color: #0f172a; word-break: break-word; }
-  </style>
-</head>
-<body>
-  <div id="map"></div>
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script>
-    const data = ${payload};
-    const map = L.map('map');
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; OpenStreetMap contributors'
-    }).addTo(map);
-    function labelVal(props) {
-      if (!props) return null;
-      const v = props.value;
-      if (v === 0 || v === 1) return v;
-      const cls = String(props.class || '').toLowerCase().replace(/\\s|-/g, '');
-      if (cls === 'rice' || cls === 'ricearea') return 1;
-      if (cls === 'nonrice') return 0;
-      return null;
+  const handlePreviewLayer = (layerName, bboxStr) => {
+    let qualified = String(layerName || '');
+    if (qualified && !qualified.includes(':')) {
+      qualified = `rice_monitoring:${qualified}`;
     }
-    function styleFn(feature) {
-      const lv = labelVal(feature.properties);
-      const color = lv === 1 ? '#16a34a' : lv === 0 ? '#dc2626' : '#2563eb';
-      return { color, weight: 1.2, fillColor: color, fillOpacity: 0.28 };
-    }
-    function esc(v) {
-      return String(v)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-    }
-    function niceLabel(key) {
-      const custom = {
-        GRID_ID: 'Grid ID',
-        area_ha: 'Area (ha)',
-        class: 'Class',
-        value: 'Label',
-      };
-      if (custom[key]) return custom[key];
-      return key.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
-    }
-    function displayVal(key, rawVal) {
-      if (rawVal === null || rawVal === undefined || rawVal === '') return '-';
-      if (key === 'value') {
-        const num = Number(rawVal);
-        if (num === 1) return 'Rice (1)';
-        if (num === 0) return 'Non-rice (0)';
-      }
-      if (typeof rawVal === 'number') {
-        return Number.isInteger(rawVal) ? String(rawVal) : rawVal.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
-      }
-      return String(rawVal);
-    }
-    function popupHtml(feature) {
-      const props = feature && feature.properties ? feature.properties : {};
-      const hidden = new Set(['Shape_Leng', 'Shape_Area']);
-      const preferred = ['GRID_ID', 'class', 'value', 'area_ha'];
-      const ordered = [];
-      for (const k of preferred) {
-        if (Object.prototype.hasOwnProperty.call(props, k) && !hidden.has(k)) ordered.push(k);
-      }
-      for (const k of Object.keys(props)) {
-        if (!ordered.includes(k) && !hidden.has(k)) ordered.push(k);
-      }
-      if (ordered.length === 0) {
-        return '<div class="feature-popup"><div class="feature-popup-title">Sample details</div><div>No properties available.</div></div>';
-      }
-      const rows = ordered
-        .map((k) => '<tr><th>' + esc(niceLabel(k)) + '</th><td>' + esc(displayVal(k, props[k])) + '</td></tr>')
-        .join('');
-      return '<div class="feature-popup"><div class="feature-popup-title">Sample details</div><table class="feature-popup-table"><tbody>' + rows + '</tbody></table></div>';
-    }
-    const layer = L.geoJSON(data, {
-      style: styleFn,
-      onEachFeature: (f, l) => l.bindPopup(popupHtml(f), { maxWidth: 360 })
-    }).addTo(map);
-    if (layer.getBounds && layer.getBounds().isValid()) map.fitBounds(layer.getBounds(), { padding: [12, 12] });
-    else map.setView([-8.4, 115.1], 9);
-    const legend = L.control({ position: 'bottomright' });
-    legend.onAdd = function() {
-      const div = L.DomUtil.create('div', 'legend');
-      div.innerHTML =
-        '<div><span class="dot" style="background:#16a34a"></span>Rice (1)</div>' +
-        '<div><span class="dot" style="background:#dc2626"></span>Non-rice (0)</div>';
-      return div;
-    };
-    legend.addTo(map);
-  </script>
-</body>
-</html>`;
+    setPreviewLayer(qualified);
+    setPreviewBbox(bboxStr || null);
+    const el = document.getElementById('mapPreviewCard');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
   const toggleTrainingSamplesMap = async () => {
@@ -338,167 +288,29 @@ export default function PipelinePanel({
     };
   }, [pipelineRequest]);
 
-  const sortedRecentPipelines = useMemo(() => {
-    const arr = Array.isArray(recentPipelines) ? recentPipelines.slice() : [];
-    arr.sort((a, b) => new Date(b?.created_at || 0) - new Date(a?.created_at || 0));
-    return arr;
+  const wmsLayerOptions = useMemo(() => {
+    const opts = [];
+    const workspace = 'rice_monitoring';
+    for (const p of Array.isArray(recentPipelines) ? recentPipelines : []) {
+      const results = p?.results && typeof p.results === 'object' ? p.results : {};
+      let layer = null;
+      for (const value of Object.values(results)) {
+        if (value?.published_layer || value?.layer_name) {
+          layer = value.published_layer || value.layer_name;
+          break;
+        }
+      }
+      if (!layer) continue;
+      let qualified = String(layer);
+      if (!qualified.includes(':')) qualified = `${workspace}:${qualified}`;
+      opts.push({
+        value: qualified,
+        label: `Run #${p.id}: ${p.pipeline_name || 'pipeline'} (${p.status || 'unknown'})`,
+        bbox: p?.config?.bounds || p?.config?.bbox || undefined,
+      });
+    }
+    return opts;
   }, [recentPipelines]);
-
-  const runningPipelines = useMemo(
-    () => sortedRecentPipelines.filter((p) => String(p?.status || '').toLowerCase() === 'running'),
-    [sortedRecentPipelines]
-  );
-  const completedPipelines = useMemo(
-    () => sortedRecentPipelines.filter((p) => String(p?.status || '').toLowerCase() === 'completed'),
-    [sortedRecentPipelines]
-  );
-  const failedPipelines = useMemo(
-    () => sortedRecentPipelines.filter((p) => String(p?.status || '').toLowerCase() === 'failed'),
-    [sortedRecentPipelines]
-  );
-  const otherPipelines = useMemo(
-    () => sortedRecentPipelines.filter((p) => !['running', 'completed', 'failed'].includes(String(p?.status || '').toLowerCase())),
-    [sortedRecentPipelines]
-  );
-
-  const togglePipelineExpanded = (pipelineKey) => {
-    setExpandedPipelineItems((prev) => {
-      const next = new Set(prev);
-      if (next.has(pipelineKey)) next.delete(pipelineKey);
-      else next.add(pipelineKey);
-      return next;
-    });
-  };
-
-  const renderPipelineRow = (p) => {
-    const pid = p?.id;
-    const key = `pipeline_${pid}`;
-    const isExpanded = expandedPipelineItems.has(key);
-    const statusLower = String(p?.status || 'pending').toLowerCase();
-    const createdAt = p?.created_at ? formatDateTimeWithTZ(p.created_at, displayTimezone) : '-';
-    const completedAt = p?.completed_at ? formatDateTimeWithTZ(p.completed_at, displayTimezone) : null;
-    const steps = Array.isArray(p?.steps) ? p.steps : [];
-    const results = p?.results && typeof p.results === 'object' ? p.results : {};
-
-    return (
-      <div key={key} className="pipeline-status-item pipeline-status-collapsible">
-        <div className="pipeline-status-collapsible-header"
-            onClick={() => togglePipelineExpanded(key)}
-            role="button"
-            aria-label="Toggle pipeline details"
-            style={{ cursor: 'pointer' }}
-        >
-          <div className="pipeline-header-left">
-            <span style={{ marginRight: '0.5rem', fontSize: '0.9rem' }}>{isExpanded ? '▼' : '▶'}</span>
-            <strong>{p?.pipeline_name || 'pipeline'}</strong>
-            <span style={{ color: '#666' }}>ID {pid}</span>
-            <span className={`status-badge status-${statusLower}`}>{p?.status || 'pending'}</span>
-          </div>
-          {['running', 'pending'].includes(statusLower) && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                setPipelineToCancel(p);
-                setShowCancelPipelineConfirm(true);
-              }}
-              className="btn btn-warning pipeline-output-cancel-btn"
-              disabled={cancelingPipelineId === pid}
-              title="Cancel this pipeline execution"
-            >
-              {cancelingPipelineId === pid ? 'Cancelling...' : 'Cancel'}
-            </button>
-          )}
-        </div>
-
-        {isExpanded && (
-          <div className="pipeline-status-collapsible-body">
-            <div className="pipeline-status-meta">
-              <div>
-                <strong>Created:</strong> {createdAt}
-              </div>
-              {completedAt && (
-                <div>
-                  <strong>Completed:</strong> {completedAt}
-                </div>
-              )}
-              {typeof p?.current_step === 'number' && steps.length > 0 && (
-                <div>
-                  <strong>Current step:</strong> {p.current_step + 1} / {steps.length}{' '}
-                  {steps[p.current_step]?.name ? `(${steps[p.current_step].name})` : ''}
-                </div>
-              )}
-              {p?.error_message && (
-                <div className="pipeline-error" style={{ marginTop: '0.5rem' }}>
-                  <strong>Error:</strong> {p.error_message}
-                </div>
-              )}
-            </div>
-
-            {steps.length > 0 && (
-              <div style={{ marginTop: '0.5rem' }}>
-                <div className="pipeline-hint" style={{ margin: 0 }}>
-                  <strong>Steps & Jobs</strong>
-                </div>
-                <ul className="pipeline-steps-list" style={{ marginTop: '0.5rem' }}>
-                  {steps.map((s, idx) => {
-                    const r = results?.[s.name] || {};
-                    const jid = r?.job_id;
-                    const st = r?.status || (idx === p?.current_step ? 'running' : 'pending');
-                    return (
-                      <li key={`${key}_${s.name}`} className="pipeline-step">
-                        <div className="pipeline-step-main">
-                          <span className="pipeline-step-name">
-                            {idx + 1}. {s.name}
-                          </span>
-                          <span className={`pipeline-step-status status-${String(st).toLowerCase()}`}>{st}</span>
-                        </div>
-                        {jid && (
-                          <div className="pipeline-step-meta">
-                            Job ID: {jid}{' '}
-                            <button className="btn btn-secondary btn-mini" onClick={() => fetchJobLogs(jid)}>
-                              Load logs
-                            </button>
-                          </div>
-                        )}
-                        {jid && pipelineLogs[jid] && (
-                          <div className="pipeline-logs-container">
-                            <div className="pipeline-logs-header">
-                              <span>Logs for Job {jid}</span>
-                              <span className="pipeline-logs-count">
-                                {Array.isArray(pipelineLogs[jid]) ? pipelineLogs[jid].length : 0} entries
-                              </span>
-                            </div>
-                            <div className="pipeline-logs-content">
-                              {Array.isArray(pipelineLogs[jid]) ? (
-                                pipelineLogs[jid].map((log, logIdx) => {
-                                  const levelLower = String(log?.level || 'INFO').toLowerCase();
-                                  return (
-                                    <div key={logIdx} className={`pipeline-log-entry log-level-${levelLower}`}>
-                                      <span className="log-timestamp">{log.timestamp}</span>
-                                      <span className={`log-level-badge log-level-${levelLower}`}>{log.level || 'INFO'}</span>
-                                      {log.module && <span className="log-module">{log.module}</span>}
-                                      <span className="log-message">{log.message}</span>
-                                      {log.exception && <div className="log-exception">{log.exception}</div>}
-                                    </div>
-                                  );
-                                })
-                              ) : (
-                                <pre className="pipeline-logs">{String(pipelineLogs[jid])}</pre>
-                              )}
-                            </div>
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  };
 
   const fetchSentinelChildren = async (relPath = '') => {
     const key = relPath || '';
@@ -624,163 +436,180 @@ export default function PipelinePanel({
 
   return (
     <div id={getGroupId('Master Pipeline')} className="config-group pipeline-group">
-      <Modal show={showStep2Confirm} onHide={() => setShowStep2Confirm(false)} centered size="xl">
-        <Modal.Header closeButton>
-          <Modal.Title>Confirm Step 2: RS Preprocessing</Modal.Title>
-        </Modal.Header>
-        <Modal.Body>
-          <div className="mb-3">
-            <div className="fw-semibold mb-2">Selected collections</div>
-            <div className="d-flex flex-wrap gap-2">
-              {step2Selection.normalized.map((c) => (
-                <Badge key={c} bg="secondary" pill>
-                  {c}
-                </Badge>
-              ))}
-            </div>
-          </div>
-
-          <div className="mb-2 fw-semibold">Step 2 execution plan</div>
-          <div className="text-muted small mb-3">
-            HLS / ECOSTRESS and Sentinel-2 L2A BOA NDVI run as two independent execution paths.
-          </div>
-
-          <Row className="g-3">
-            <Col md={6}>
-              <Card border={step2Selection.hlsPrepEnabled ? 'success' : 'secondary'} className="h-100">
-                <Card.Header className="d-flex justify-content-between align-items-center">
-                  <span className="fw-semibold">Execution A: HLS S30/L30/ECOSTRESS</span>
-                  <Badge bg={step2Selection.hlsPrepEnabled ? 'success' : 'secondary'}>
-                    {step2Selection.hlsPrepEnabled ? 'Enabled' : 'Disabled'}
-                  </Badge>
-                </Card.Header>
-                <Card.Body>
-                  <div className="small text-muted mb-2">
-                    RS-mapper path: mosaic → indices → merge → valid-values stack.
-                  </div>
-                  <div className="d-flex flex-wrap gap-2 mb-2">
-                    {step2Selection.hlsInCollection.length > 0 ? (
-                      step2Selection.hlsInCollection.map((c) => (
-                        <Badge key={c} bg="success-subtle" text="success" pill>
-                          {c}
-                        </Badge>
-                      ))
-                    ) : (
-                      <Badge bg="light" text="dark" pill>
-                        None in Step 1 collection
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="small">
-                    {step2Selection.hlsPrepEnabled ? (
-                      <>
-                        Preprocessing is <strong>on</strong>.
-                        {step2Selection.hlsInCollection.length === 0
-                          ? ' Add HLSS30, HLSL30, or ECOSTRESS to Collection and rerun Step 1 to feed this path.'
-                          : ' Runs when Step 1 has delivered HLS tiles for the selected year.'}
-                      </>
-                    ) : (
-                      <>
-                        Preprocessing is <strong>off</strong> — mosaic / indices / merge for HLS will not run.
-                      </>
-                    )}
-                  </div>
-                </Card.Body>
-              </Card>
-            </Col>
-
-            <Col md={6}>
-              <Card border={step2Selection.s2L2aNdvi ? 'primary' : 'secondary'} className="h-100">
-                <Card.Header className="d-flex justify-content-between align-items-center">
-                  <span className="fw-semibold">Execution B: Sentinel-2 L2A BOA NDVI</span>
-                  <Badge bg={step2Selection.s2L2aNdvi ? 'primary' : 'secondary'}>
-                    {step2Selection.s2L2aNdvi ? 'Enabled' : 'Disabled'}
-                  </Badge>
-                </Card.Header>
-                <Card.Body>
-                  <div className="small text-muted mb-2">
-                    Separate pipeline: cloud-masked BOA NDVI per scene + monthly min / median / max composites.
-                  </div>
-                  <div className="d-flex flex-wrap gap-2 mb-2">
-                    {step2Selection.hasS2InCollection ? (
-                      <Badge bg="primary-subtle" text="primary" pill>
-                        S2 in Step 1 collection
-                      </Badge>
-                    ) : (
-                      <Badge bg="light" text="dark" pill>
-                        S2 not in Step 1 collection
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="small">
-                    {step2Selection.s2L2aNdvi ? (
-                      <>
-                        BOA NDVI path is <strong>on</strong>. Outputs go to <code>s2_l2a_ndvi/</code> and require
-                        L2A granules under <code>s2/&lt;year&gt;/</code>.
-                      </>
-                    ) : (
-                      <>
-                        BOA NDVI path is <strong>off</strong>. Enable it in the sequential panel when you want
-                        Sentinel-2 BOA temporal composites.
-                      </>
-                    )}
-                  </div>
-                  {!step2Selection.s2L2aNdvi && step2Selection.hasS2InCollection && (
-                    <Alert variant="warning" className="mt-3 mb-0 py-2 small">
-                      S2 is selected, but BOA NDVI is off. Legacy Sentinel Toolkit COG parity may still run for S2.
-                    </Alert>
-                  )}
-                </Card.Body>
-              </Card>
-            </Col>
-          </Row>
-
-          {step2Selection.hasS1InCollection && (
-            <Alert variant="info" className="mt-3 mb-2 py-2">
-              <strong>Sentinel-1 (Step 2):</strong> COG normalization and downstream S1 pixel / feature steps run
-              independently of the two optical executions above.
-            </Alert>
-          )}
-
-          <div className="mt-3">
-            <div className="fw-semibold mb-2">Will skip (not yet supported)</div>
-            <div className="d-flex flex-wrap gap-2">
-              {step2Selection.willSkip.length > 0 ? (
-                step2Selection.willSkip.map((c) => (
-                  <Badge key={c} bg="danger" pill>
+      <Dialog open={showStep2Confirm} onOpenChange={(open) => !open && setShowStep2Confirm(false)}>
+        <DialogContent className="max-w-4xl">
+          <DialogHeader>
+            <DialogTitle>Confirm Step 2: RS Preprocessing</DialogTitle>
+          </DialogHeader>
+          <div className="max-h-[70vh] overflow-y-auto pr-1">
+            <div className="mb-3">
+              <div className="mb-2 font-semibold">Selected collections</div>
+              <div className="flex flex-wrap gap-2">
+                {step2Selection.normalized.map((c) => (
+                  <Badge key={c} variant="secondary">
                     {c}
                   </Badge>
-                ))
-              ) : (
-                <Badge bg="light" text="dark" pill>
-                  None
-                </Badge>
-              )}
+                ))}
+              </div>
             </div>
-          </div>
 
-          {selectedStep1JobId && (
-            <div className="mt-3">
-              <div className="fw-semibold mb-1">Step 1 job</div>
-              <code>{selectedStep1JobId}</code>
+            <div className="mb-2 font-semibold">Step 2 execution plan</div>
+            <div className="mb-3 text-sm text-slate-500">
+              HLS / ECOSTRESS and Sentinel-2 L2A BOA NDVI run as two independent execution paths.
             </div>
-          )}
-        </Modal.Body>
-        <Modal.Footer>
-          <Button variant="secondary" onClick={() => setShowStep2Confirm(false)}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            onClick={() => {
-              setShowStep2Confirm(false);
-              runStep2();
-            }}
-          >
-            Confirm & Run Step 2
-          </Button>
-        </Modal.Footer>
-      </Modal>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div
+                className={cn(
+                  'flex h-full flex-col rounded-lg border bg-white p-3',
+                  step2Selection.hlsPrepEnabled ? 'border-emerald-300' : 'border-slate-200'
+                )}
+              >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="font-semibold">Execution A: HLS S30/L30/ECOSTRESS</span>
+                  <Badge
+                    variant="outline"
+                    className={
+                      step2Selection.hlsPrepEnabled
+                        ? 'border-emerald-200 bg-emerald-100 text-emerald-800'
+                        : 'border-slate-200 bg-slate-100 text-slate-600'
+                    }
+                  >
+                    {step2Selection.hlsPrepEnabled ? 'Enabled' : 'Disabled'}
+                  </Badge>
+                </div>
+                <div className="mb-2 text-sm text-slate-500">
+                  RS-mapper path: mosaic → indices → merge → valid-values stack.
+                </div>
+                <div className="mb-2 flex flex-wrap gap-2">
+                  {step2Selection.hlsInCollection.length > 0 ? (
+                    step2Selection.hlsInCollection.map((c) => (
+                      <Badge key={c} variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700">
+                        {c}
+                      </Badge>
+                    ))
+                  ) : (
+                    <Badge variant="outline" className="border-slate-200 bg-slate-50 text-slate-600">
+                      None in Step 1 collection
+                    </Badge>
+                  )}
+                </div>
+                <div className="text-sm">
+                  {step2Selection.hlsPrepEnabled ? (
+                    <>
+                      Preprocessing is <strong>on</strong>.
+                      {step2Selection.hlsInCollection.length === 0
+                        ? ' Add HLSS30, HLSL30, or ECOSTRESS to Collection and rerun Step 1 to feed this path.'
+                        : ' Runs when Step 1 has delivered HLS tiles for the selected year.'}
+                    </>
+                  ) : (
+                    <>
+                      Preprocessing is <strong>off</strong> — mosaic / indices / merge for HLS will not run.
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div
+                className={cn(
+                  'flex h-full flex-col rounded-lg border bg-white p-3',
+                  step2Selection.s2L2aNdvi ? 'border-primary/60' : 'border-slate-200'
+                )}
+              >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="font-semibold">Execution B: Sentinel-2 L2A BOA NDVI</span>
+                  <Badge
+                    variant="outline"
+                    className={
+                      step2Selection.s2L2aNdvi
+                        ? 'border-primary/30 bg-primary/10 text-primary'
+                        : 'border-slate-200 bg-slate-100 text-slate-600'
+                    }
+                  >
+                    {step2Selection.s2L2aNdvi ? 'Enabled' : 'Disabled'}
+                  </Badge>
+                </div>
+                <div className="mb-2 text-sm text-slate-500">
+                  Separate pipeline: cloud-masked BOA NDVI per scene + monthly min / median / max composites.
+                </div>
+                <div className="mb-2 flex flex-wrap gap-2">
+                  {step2Selection.hasS2InCollection ? (
+                    <Badge variant="outline" className="border-primary/30 bg-primary/10 text-primary">
+                      S2 in Step 1 collection
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline" className="border-slate-200 bg-slate-50 text-slate-600">
+                      S2 not in Step 1 collection
+                    </Badge>
+                  )}
+                </div>
+                <div className="text-sm">
+                  {step2Selection.s2L2aNdvi ? (
+                    <>
+                      BOA NDVI path is <strong>on</strong>. Outputs go to <code>s2_l2a_ndvi/</code> and require
+                      L2A granules under <code>s2/&lt;year&gt;/</code>.
+                    </>
+                  ) : (
+                    <>
+                      BOA NDVI path is <strong>off</strong>. Enable it in the sequential panel when you want
+                      Sentinel-2 BOA temporal composites.
+                    </>
+                  )}
+                </div>
+                {!step2Selection.s2L2aNdvi && step2Selection.hasS2InCollection && (
+                  <Alert variant="warning" className="mb-0 mt-3 py-2 text-sm">
+                    S2 is selected, but BOA NDVI is off. Legacy Sentinel Toolkit COG parity may still run for S2.
+                  </Alert>
+                )}
+              </div>
+            </div>
+
+            {step2Selection.hasS1InCollection && (
+              <Alert variant="info" className="mb-2 mt-3 py-2">
+                <strong>Sentinel-1 (Step 2):</strong> COG normalization and downstream S1 pixel / feature steps run
+                independently of the two optical executions above.
+              </Alert>
+            )}
+
+            <div className="mt-3">
+              <div className="mb-2 font-semibold">Will skip (not yet supported)</div>
+              <div className="flex flex-wrap gap-2">
+                {step2Selection.willSkip.length > 0 ? (
+                  step2Selection.willSkip.map((c) => (
+                    <Badge key={c} variant="outline" className="border-rose-200 bg-rose-50 text-rose-700">
+                      {c}
+                    </Badge>
+                  ))
+                ) : (
+                  <Badge variant="outline" className="border-slate-200 bg-slate-50 text-slate-600">
+                    None
+                  </Badge>
+                )}
+              </div>
+            </div>
+
+            {selectedStep1JobId && (
+              <div className="mt-3">
+                <div className="mb-1 font-semibold">Step 1 job</div>
+                <code>{selectedStep1JobId}</code>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setShowStep2Confirm(false)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                setShowStep2Confirm(false);
+                runStep2();
+              }}
+            >
+              Confirm & Run Step 2
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Include all this modal here */}
       {showCleanupConfirm && cleanupToCancel && (
@@ -818,560 +647,452 @@ export default function PipelinePanel({
       )}
 
       {showCancelPipelineConfirm && pipelineToCancel && (
-        <Modal
-          show
-          centered
-          backdrop={cancelingPipelineId !== null ? 'static' : true}
-          keyboard={cancelingPipelineId === null}
-          onHide={() => {
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (open) return;
             if (cancelingPipelineId !== null) return;
             setShowCancelPipelineConfirm(false);
             setPipelineToCancel(null);
           }}
         >
-          <Modal.Header closeButton={cancelingPipelineId === null}>
-            <Modal.Title>{`Cancel pipeline ${pipelineToCancel.id}`}</Modal.Title>
-          </Modal.Header>
-          <Modal.Body>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{`Cancel pipeline ${pipelineToCancel.id}`}</DialogTitle>
+            </DialogHeader>
             <div>
-              Are you sure you want to cancel pipeline{' '}
-              <strong>{pipelineToCancel.pipeline_name || pipelineToCancel.id}</strong>?
+              <div>
+                Are you sure you want to cancel pipeline{' '}
+                <strong>{pipelineToCancel.pipeline_name || pipelineToCancel.id}</strong>?
+              </div>
+              <div className="mt-2 text-sm text-slate-500">Only pending/running executions can be cancelled.</div>
             </div>
-            <div className="text-muted small mt-2">Only pending/running executions can be cancelled.</div>
-          </Modal.Body>
-          <Modal.Footer>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setShowCancelPipelineConfirm(false);
-                setPipelineToCancel(null);
-              }}
-              disabled={cancelingPipelineId !== null}
-            >
-              Close
-            </Button>
-            <Button variant="primary" onClick={handleConfirmCancel} disabled={cancelingPipelineId !== null}>
-              {cancelingPipelineId ? 'Cancelling...' : 'Confirm cancel'}
-            </Button>
-          </Modal.Footer>
-        </Modal>
+            <DialogFooter>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setShowCancelPipelineConfirm(false);
+                  setPipelineToCancel(null);
+                }}
+                disabled={cancelingPipelineId !== null}
+              >
+                Close
+              </Button>
+              <Button onClick={handleConfirmCancel} disabled={cancelingPipelineId !== null}>
+                {cancelingPipelineId ? 'Cancelling...' : 'Confirm cancel'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
 
       {showTrainingSamplesUploadModal && (
-        <Modal
-          show
-          centered
-          size="lg"
-          backdrop={trainingSamplesUploading || selectingTrainingSamples ? 'static' : true}
-          keyboard={!(trainingSamplesUploading || selectingTrainingSamples)}
-          onHide={() => {
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (open) return;
             if (trainingSamplesUploading || selectingTrainingSamples) return;
             setShowTrainingSamplesUploadModal(false);
           }}
-          onShow={loadTrainingSamplesDatasets}
         >
-          <Modal.Header closeButton={!(trainingSamplesUploading || selectingTrainingSamples)}>
-            <Modal.Title>Change Training Samples Shapefile</Modal.Title>
-          </Modal.Header>
-          <Modal.Body>
-            <Row className="g-3">
-              <Col md={7}>
-                <Card>
-                  <Card.Header className="d-flex justify-content-between align-items-center">
-                    <span className="fw-semibold">Use Existing Dataset</span>
-                    <Button
-                      variant="outline-secondary"
-                      size="sm"
-                      onClick={loadTrainingSamplesDatasets}
-                      disabled={trainingSamplesDatasetsLoading || trainingSamplesUploading || selectingTrainingSamples}
-                    >
-                      Refresh
-                    </Button>
-                  </Card.Header>
-                  <Card.Body>
-                    {trainingSamplesDatasetsLoading ? (
-                      <div className="text-muted small">Loading available shapefiles...</div>
-                    ) : trainingSamplesDatasets.length === 0 ? (
-                      <Alert variant="warning" className="mb-0 py-2">
-                        No existing training sample shapefiles found.
-                      </Alert>
-                    ) : (
-                      <div style={{ maxHeight: 260, overflowY: 'auto' }}>
-                        {trainingSamplesDatasets.map((ds) => (
-                          <Form.Check
-                            key={String(ds.path)}
-                            type="radio"
-                            id={`training-samples-ds-${String(ds.path).replace(/[^a-zA-Z0-9_-]/g, '_')}`}
-                            name="training-samples-dataset"
-                            className="mb-2"
-                            disabled={trainingSamplesUploading || selectingTrainingSamples}
-                            checked={String(selectedTrainingSamplesPath) === String(ds.path)}
-                            onChange={() => setSelectedTrainingSamplesPath(String(ds.path))}
-                            label={
-                              <span>
-                                <span className="fw-semibold">{String(ds.name || ds.path)}</span>
-                                {ds.is_current && (
-                                  <Badge bg="success" className="ms-2">
-                                    Current
-                                  </Badge>
-                                )}
-                                <div className="text-muted small" style={{ wordBreak: 'break-all' }}>
-                                  {String(ds.path)}
-                                </div>
-                              </span>
-                            }
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </Card.Body>
-                </Card>
-              </Col>
-              <Col md={5}>
-                <Card>
-                  <Card.Header className="fw-semibold">Upload New Dataset</Card.Header>
-                  <Card.Body>
-                    <div className="small text-muted">
-                      Choose a zipped shapefile (.zip) containing at least <code>.shp</code>, <code>.shx</code>,{' '}
-                      <code>.prj</code>, and <code>.dbf</code>.
-                    </div>
-                    <div className="mt-2">
-                      <input
-                        type="file"
-                        accept=".zip,application/zip"
-                        onChange={(e) => setTrainingSamplesUploadFile(e.target.files?.[0] || null)}
-                        disabled={trainingSamplesUploading || selectingTrainingSamples}
-                      />
-                    </div>
-                  </Card.Body>
-                </Card>
-              </Col>
-            </Row>
-            <div className="text-muted small mt-3">
+          <DialogContent className="max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>Change Training Samples Shapefile</DialogTitle>
+            </DialogHeader>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+              <div className="rounded-lg border border-slate-200 bg-white p-3 md:col-span-7">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="font-semibold">Use Existing Dataset</span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={loadTrainingSamplesDatasets}
+                    disabled={trainingSamplesDatasetsLoading || trainingSamplesUploading || selectingTrainingSamples}
+                  >
+                    Refresh
+                  </Button>
+                </div>
+                {trainingSamplesDatasetsLoading ? (
+                  <div className="text-sm text-slate-500">Loading available shapefiles...</div>
+                ) : trainingSamplesDatasets.length === 0 ? (
+                  <Alert variant="warning" className="mb-0 py-2">
+                    No existing training sample shapefiles found.
+                  </Alert>
+                ) : (
+                  <div style={{ maxHeight: 260, overflowY: 'auto' }}>
+                    {trainingSamplesDatasets.map((ds) => (
+                      <label
+                        key={String(ds.path)}
+                        className="mb-2 flex cursor-pointer items-start gap-2 text-sm text-slate-700"
+                      >
+                        <input
+                          type="radio"
+                          id={`training-samples-ds-${String(ds.path).replace(/[^a-zA-Z0-9_-]/g, '_')}`}
+                          name="training-samples-dataset"
+                          className="mt-0.5 h-4 w-4 shrink-0"
+                          disabled={trainingSamplesUploading || selectingTrainingSamples}
+                          checked={String(selectedTrainingSamplesPath) === String(ds.path)}
+                          onChange={() => setSelectedTrainingSamplesPath(String(ds.path))}
+                        />
+                        <span>
+                          <span className="font-semibold">{String(ds.name || ds.path)}</span>
+                          {ds.is_current && (
+                            <Badge variant="outline" className="ml-2 border-emerald-200 bg-emerald-100 text-emerald-800">
+                              Current
+                            </Badge>
+                          )}
+                          <div className="text-sm text-slate-500" style={{ wordBreak: 'break-all' }}>
+                            {String(ds.path)}
+                          </div>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-white p-3 md:col-span-5">
+                <div className="mb-2 font-semibold">Upload New Dataset</div>
+                <div className="text-sm text-slate-500">
+                  Choose a zipped shapefile (.zip) containing at least <code>.shp</code>, <code>.shx</code>,{' '}
+                  <code>.prj</code>, and <code>.dbf</code>.
+                </div>
+                <div className="mt-2">
+                  <input
+                    type="file"
+                    accept=".zip,application/zip"
+                    onChange={(e) => setTrainingSamplesUploadFile(e.target.files?.[0] || null)}
+                    disabled={trainingSamplesUploading || selectingTrainingSamples}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="mt-3 text-sm text-slate-500">
               Tip: select an existing uploaded dataset first; upload only when none of the existing files are suitable.
             </div>
-          </Modal.Body>
-          <Modal.Footer>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setShowTrainingSamplesUploadModal(false);
-                setTrainingSamplesUploadFile(null);
-                setSelectedTrainingSamplesPath('');
-              }}
-              disabled={trainingSamplesUploading || selectingTrainingSamples}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="outline-primary"
-              onClick={handleSelectTrainingSamplesDataset}
-              disabled={
-                trainingSamplesUploading ||
-                selectingTrainingSamples ||
-                trainingSamplesDatasetsLoading ||
-                !selectedTrainingSamplesPath
-              }
-            >
-              {selectingTrainingSamples ? 'Applying...' : 'Use Selected Dataset'}
-            </Button>
-            <Button
-              variant="primary"
-              onClick={handleUploadTrainingSamplesZip}
-              disabled={trainingSamplesUploading || selectingTrainingSamples}
-            >
-              {trainingSamplesUploading ? 'Uploading...' : 'Upload & Use for Training'}
-            </Button>
-          </Modal.Footer>
-        </Modal>
+            <DialogFooter>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setShowTrainingSamplesUploadModal(false);
+                  setTrainingSamplesUploadFile(null);
+                  setSelectedTrainingSamplesPath('');
+                }}
+                disabled={trainingSamplesUploading || selectingTrainingSamples}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="outline"
+                onClick={handleSelectTrainingSamplesDataset}
+                disabled={
+                  trainingSamplesUploading ||
+                  selectingTrainingSamples ||
+                  trainingSamplesDatasetsLoading ||
+                  !selectedTrainingSamplesPath
+                }
+              >
+                {selectingTrainingSamples ? 'Applying...' : 'Use Selected Dataset'}
+              </Button>
+              <Button
+                onClick={handleUploadTrainingSamplesZip}
+                disabled={trainingSamplesUploading || selectingTrainingSamples}
+              >
+                {trainingSamplesUploading ? 'Uploading...' : 'Upload & Use for Training'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
 
       {sentinelDeleteTarget && (
-        <Modal
-          show
-          centered
-          backdrop={sentinelDeleteBusy ? 'static' : true}
-          keyboard={!sentinelDeleteBusy}
-          onHide={() => {
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (open) return;
             if (sentinelDeleteBusy) return;
             setSentinelDeleteTarget(null);
           }}
         >
-          <Modal.Header closeButton={!sentinelDeleteBusy}>
-            <Modal.Title>Confirm Delete (Imageries downloads)</Modal.Title>
-          </Modal.Header>
-          <Modal.Body>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Confirm Delete (Imageries downloads)</DialogTitle>
+            </DialogHeader>
             <div>
-              This will permanently delete{' '}
-              <strong>{sentinelDeleteTarget?.is_dir ? 'the folder' : 'the file'}</strong>:
+              <div>
+                This will permanently delete{' '}
+                <strong>{sentinelDeleteTarget?.is_dir ? 'the folder' : 'the file'}</strong>:
+              </div>
+              <div className="mt-1 text-sm text-slate-500">{sentinelDeleteTarget?.path}</div>
+              <div className="mt-3">This action cannot be undone.</div>
             </div>
-            <div className="text-muted small mt-1">{sentinelDeleteTarget?.path}</div>
-            <div className="mt-3">This action cannot be undone.</div>
-          </Modal.Body>
-          <Modal.Footer>
-            <Button variant="secondary" onClick={() => setSentinelDeleteTarget(null)} disabled={sentinelDeleteBusy}>
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              className="pipeline-output-delete-btn"
-              onClick={() => deleteSentinelItem(sentinelDeleteTarget?.path)}
-              disabled={sentinelDeleteBusy}
-            >
-              {sentinelDeleteBusy ? 'Deleting...' : 'Delete'}
-            </Button>
-          </Modal.Footer>
-        </Modal>
+            <DialogFooter>
+              <Button variant="secondary" onClick={() => setSentinelDeleteTarget(null)} disabled={sentinelDeleteBusy}>
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                className="pipeline-output-delete-btn"
+                onClick={() => deleteSentinelItem(sentinelDeleteTarget?.path)}
+                disabled={sentinelDeleteBusy}
+              >
+                {sentinelDeleteBusy ? 'Deleting...' : 'Delete'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
-      <div className="d-flex align-items-center justify-content-between gap-2 flex-wrap">
-        <h3 className="group-title mb-0">Configuration Manager</h3>
-        <Button
-          variant="outline-secondary"
-          size="sm"
-          onClick={onRefreshOutputs}
-          title="Refresh inference outputs, pipeline statuses, and available Step 1/2 job IDs"
-        >
-          Refresh Outputs & Status
-        </Button>
-      </div>
 
-      <div className="pipeline-status">
-        <div className="pipeline-status-row">
-          <div className="pipeline-status-section">
-            <div className="pipeline-status-title">Pipelines</div>
-
-            {pipelineId && (
-              <div className="pipeline-status-item">
-                <strong>Selected master pipeline</strong>: ID {pipelineId} -{' '}
-                <span className={`status-badge status-${(pipelineSummary?.status || 'pending').toLowerCase()}`}>
-                  {pipelineSummary?.status || 'pending'}
-                </span>
-              </div>
-            )}
-
-            <div
-              className="pipeline-output-path"
-              onClick={() => setIsPipelinesExpanded(!isPipelinesExpanded)}
-              style={{ cursor: 'pointer', userSelect: 'none', marginTop: '0.5rem' }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', flex: 1 }}>
-                <span style={{ fontSize: '0.9rem' }}>{isPipelinesExpanded ? '▼' : '▶'}</span>
-                <strong>Recent pipelines</strong>
-                <span style={{ fontSize: '0.85rem', color: '#666' }}>({sortedRecentPipelines.length})</span>
-                <span style={{ fontSize: '0.85rem', color: '#666', marginLeft: '0.25rem' }}>
-                  Running: {runningPipelines.length} • Completed: {completedPipelines.length} • Failed: {failedPipelines.length} • Other: {otherPipelines.length}
-                </span>
-              </div>
-            </div>
-
-            {isPipelinesExpanded && (
-              <div style={{ maxHeight: 360, overflow: 'auto', marginTop: '0.75rem' }}>
-                {sortedRecentPipelines.length === 0 ? (
-                  <div className="pipeline-status-item pipeline-hint">No pipelines found yet.</div>
-                ) : (
-                  <>
-                    {runningPipelines.length > 0 && (
-                      <div className="pipeline-hint" style={{ margin: '0.25rem 0 0.5rem 0' }}>
-                        <strong>Running</strong> ({runningPipelines.length})
-                      </div>
-                    )}
-                    {runningPipelines.map(renderPipelineRow)}
-
-                    {completedPipelines.length > 0 && (
-                      <div className="pipeline-hint" style={{ margin: '0.75rem 0 0.5rem 0' }}>
-                        <strong>Completed</strong> ({completedPipelines.length})
-                      </div>
-                    )}
-                    {completedPipelines.map(renderPipelineRow)}
-
-                    {failedPipelines.length > 0 && (
-                      <div className="pipeline-hint" style={{ margin: '0.75rem 0 0.5rem 0' }}>
-                        <strong>Failed</strong> ({failedPipelines.length})
-                      </div>
-                    )}
-                    {failedPipelines.map(renderPipelineRow)}
-
-                    {otherPipelines.length > 0 && (
-                      <div className="pipeline-hint" style={{ margin: '0.75rem 0 0.5rem 0' }}>
-                        <strong>Other</strong> ({otherPipelines.length})
-                      </div>
-                    )}
-                    {otherPipelines.map(renderPipelineRow)}
-                  </>
-                )}
-              </div>
-            )}
+      {(viewMode === 'ops' || viewMode === 'all') && (
+        <>
+          <div className="mb-4">
+            <AutomatedScheduleCard
+              districts={districts}
+              districtsLoading={districtsLoading}
+              pipelineRequest={pipelineRequest}
+              setPipelineRequest={setPipelineRequest}
+              scheduleTime={scheduleTime}
+              scheduleTimezoneLabel={scheduleTimezoneLabel}
+              scheduleLocked={scheduleLocked}
+              setScheduleLocked={setScheduleLocked}
+              scheduleSaving={scheduleSaving}
+              applyMasterSchedule={applyMasterSchedule}
+              autoRunEnabled={autoRunEnabled}
+              setAutoRunEnabled={setAutoRunEnabled}
+              disableMasterSchedule={disableMasterSchedule}
+              startMasterPipeline={startMasterPipeline}
+              pipelineLoading={pipelineLoading}
+              autoSaveConfigUpdates={autoSaveConfigUpdates}
+              slugifyAoiNames={slugifyAoiNames}
+            />
           </div>
-        </div>
-      </div>
 
-      {!pipelineSummary?.steps?.length && <div className="pipeline-hint">Start a pipeline to see step status and logs here.</div>}
-
-      <div className="pipeline-outputs">
-        <div className="pipeline-subtitle">Inference outputs</div>
-        <div
-          className="pipeline-output-path"
-          onClick={() => setIsOutputsExpanded(!isOutputsExpanded)}
-          style={{
-            cursor: 'pointer',
-            userSelect: 'none',
-            position: 'relative',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '0.75rem',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', flex: 1 }}>
-            <span style={{ fontSize: '0.9rem' }}>{isOutputsExpanded ? '▼' : '▶'}</span>
-            <strong>Path:</strong> {inferenceOutputs?.base_dir || '-'}
-            {inferenceOutputs?.exists && (
-              <span style={{ fontSize: '0.85rem', color: '#666' }}>({inferenceOutputs.items?.length || 0} items)</span>
-            )}
+          <div className="mb-4">
+            <PipelineActiveStepper
+              pipeline={pipeline || pipelineSummary}
+              recentPipelines={recentPipelines}
+              targetLabel={
+                Array.isArray(pipelineRequest?.aoi) && pipelineRequest.aoi.length
+                  ? pipelineRequest.aoi.join(', ')
+                  : undefined
+              }
+              canTriggerSteps={Boolean(
+                Array.isArray(pipelineRequest?.aoi) &&
+                  pipelineRequest.aoi.length > 0 &&
+                  String(pipelineRequest?.years || '').trim() &&
+                  Array.isArray(pipelineRequest?.months) &&
+                  pipelineRequest.months.length > 0,
+              )}
+              step1Enabled={!step1Loading}
+              step2Enabled={step2Enabled && !step2Loading}
+              step3Enabled={step3Enabled && !step3Loading}
+              step4Enabled={
+                !!pipelineRequest?.phenology_processing_enabled && step4Enabled && !step4Loading
+              }
+              step5Enabled={geoserverEnabled && !geoserverPublishing}
+              step1Loading={step1Loading}
+              step2Loading={step2Loading}
+              step3Loading={step3Loading}
+              step4Loading={step4Loading}
+              step5Loading={geoserverPublishing}
+              onRunStep1={runStep1}
+              onRunStep2={() => setShowStep2Confirm(true)}
+              onRunStep3={runStep3}
+              onRunStep4={runStep4}
+              onRunStep5={publishToGeoServer}
+              onCancelPipeline={() => {
+                const active =
+                  pipeline ||
+                  (Array.isArray(recentPipelines)
+                    ? recentPipelines.find((p) =>
+                        ['running', 'pending'].includes(String(p?.status || '').toLowerCase()),
+                      )
+                    : null);
+                if (!active?.id) return;
+                setPipelineToCancel(active);
+                setShowCancelPipelineConfirm(true);
+              }}
+              onRefresh={onRefreshOutputs}
+            />
           </div>
-          {isOutputsExpanded && inferenceOutputs?.exists && (
-            <ul className="pipeline-outputs-list" style={{ marginTop: '0.75rem' }}>
-              {(inferenceOutputs.items || []).slice(0, 200).map((it) => {
-                const isExpanded = expandedOutputItems.has(it.path);
-                return (
-                  <li key={it.path} className="pipeline-output-item">
-                    <div
-                      className="pipeline-output-header"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const newExpanded = new Set(expandedOutputItems);
-                        if (isExpanded) newExpanded.delete(it.path);
-                        else newExpanded.add(it.path);
-                        setExpandedOutputItems(newExpanded);
-                      }}
-                      style={{
-                        cursor: 'pointer',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: '0.75rem',
+
+          <div className="mb-4">
+            <DeckGLMapViewer
+              layers={wmsLayerOptions}
+              selectedLayer={previewLayer || undefined}
+              onLayerChange={(layer) => setPreviewLayer(layer)}
+              bbox={previewBbox}
+              workspace="rice_monitoring"
+              apiBaseUrl={API_BASE_URL || ''}
+              syncFromGeoserver
+            />
+          </div>
+
+          <div className="mb-4">
+            <ExecutionAuditTable
+              pipelines={recentPipelines || []}
+              pipelineLogs={pipelineLogs}
+              displayTimezone={displayTimezone}
+              cancelingPipelineId={cancelingPipelineId}
+              onCancelPipeline={(p) => {
+                setPipelineToCancel(p);
+                setShowCancelPipelineConfirm(true);
+              }}
+              onFetchJobLogs={fetchJobLogs}
+              onPreviewLayer={handlePreviewLayer}
+              onRefresh={onRefreshOutputs}
+            />
+          </div>
+        </>
+      )}
+
+      {(viewMode === 'models' || viewMode === 'all') && (
+        <>
+          <div id={getGroupId('Training Samples')} className="config-group mb-4">
+            <h4 className="group-title">Training Samples</h4>
+            <div className="pipeline-output-path" style={{ display: 'block' }}>
+              {trainingSamplesLoading ? (
+                <div className="pipeline-hint">Loading training samples metadata...</div>
+              ) : (
+                <>
+                  <div style={{ marginBottom: '0.5rem' }}>
+                    <strong>Current shapefile:</strong>{' '}
+                    <code>{trainingSamplesMeta?.path || '-'}</code>
+                  </div>
+                  <div className="pipeline-hint" style={{ marginTop: 0 }}>
+                    Samples: <strong>{trainingSamplesMeta?.count ?? '-'}</strong>
+                    {trainingSamplesMeta?.label_counts &&
+                      ` | label 1: ${trainingSamplesMeta.label_counts['1'] || 0}, label 0: ${
+                        trainingSamplesMeta.label_counts['0'] || 0
+                      }`}
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
+                    <a className="btn btn-secondary" href={`${API_BASE_URL || ''}/api/training-samples/download`} target="_blank" rel="noreferrer">
+                      Download Current Shapefile
+                    </a>
+                    <button className="btn btn-secondary" onClick={onRefreshTrainingSamplesMeta}>
+                      Refresh Preview
+                    </button>
+                    <button className="btn btn-secondary" onClick={toggleTrainingSamplesMap}>
+                      {showTrainingSamplesMap ? 'Hide Map Preview' : 'Show Map Preview'}
+                    </button>
+                    <button
+                      className="btn btn-dark-yellow"
+                      onClick={() => {
+                        setShowTrainingSamplesUploadModal(true);
+                        loadTrainingSamplesDatasets();
                       }}
                     >
-                      <span className="pipeline-output-name">
-                        <span style={{ marginRight: '0.5rem', fontSize: '0.8rem' }}>{isExpanded ? '▼' : '▶'}</span>
-                        {it.is_dir ? 'DIR' : 'FILE'}: {it.path}
-                      </span>
-                      {!it.is_dir && <span className="pipeline-output-size">{Math.round((it.size_bytes || 0) / (1024 * 1024)).toLocaleString()} MB</span>}
+                      Change Current Shapefile
+                    </button>
+                  </div>
+
+                  {showTrainingSamplesMap && (
+                    <div style={{ marginTop: '0.75rem' }} className="overflow-hidden rounded-lg border border-slate-200">
+                      {trainingSamplesMapLoading ? (
+                        <div className="pipeline-hint p-3">Loading vector layer...</div>
+                      ) : (trainingSamplesMeta?.geojson || trainingSamplesGeojson) ? (
+                        <DeckGLGeoJsonMap
+                          geojson={trainingSamplesMeta?.geojson || trainingSamplesGeojson}
+                          height={420}
+                        />
+                      ) : (
+                        <div className="pipeline-hint p-3">No vector data available for preview.</div>
+                      )}
                     </div>
-                    {isExpanded && (
-                      <div
-                        className="pipeline-output-details"
-                        style={{ marginTop: '0.5rem', paddingLeft: '1.5rem', fontSize: '0.85rem', color: '#666' }}
-                      >
-                        {it.is_dir ? 'Directory contents' : `File size: ${Math.round((it.size_bytes || 0) / (1024 * 1024)).toLocaleString()} MB`}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-          {isOutputsExpanded && !inferenceOutputs?.exists && (
-            <div className="pipeline-hint" style={{ marginTop: '0.75rem' }}>
-              No inference outputs found yet.
+                  )}
+                </>
+              )}
             </div>
-          )}
-        </div>
-      </div>
-
-      <div className="pipeline-outputs">
-        <div className="pipeline-subtitle" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-          <span>Imageries downloads</span>
-          {(imageriesStats.files > 0 || imageriesStats.bytes > 0) && (
-            <span style={{ fontSize: '0.85rem', color: '#666', fontWeight: 500 }}>
-              {imageriesStats.files} files — {imageriesStats.sizeStr}
-            </span>
-          )}
-        </div>
-        <div
-          className="pipeline-output-path"
-          onClick={() => setisImageriesExpanded(!isImageriesExpanded)}
-          style={{
-            cursor: 'pointer',
-            userSelect: 'none',
-            position: 'relative',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '0.75rem',
-          }}
-          title="Click to expand/collapse imageries downloads"
-        >
-          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', flex: 1 }}>
-            <span style={{ fontSize: '0.9rem' }}>{isImageriesExpanded ? '▼' : '▶'}</span>
-            <strong>Path:</strong> {imageriesBaseDir || '/app/data/sentinel_downloads'}
-            {imageriesTree.get('')?.items && (
-              <span style={{ fontSize: '0.85rem', color: '#666' }}>({imageriesTree.get('')?.items?.length || 0} items)</span>
-            )}
           </div>
-          <Button
-            onClick={(e) => {
-              e.stopPropagation();
-              refreshSentinelRoot();
-            }}
-            variant="secondary"
-            size="sm"
-            className="btn-mini"
-            title="Refresh imageries downloads listing"
-          >
-            Refresh
-          </Button>
-        </div>
 
-        {isImageriesExpanded && (
-          <div style={{ marginTop: '-0.5rem', marginBottom: '0.5rem' }}>
-            {imageriesTree.get('')?.loading && <div className="pipeline-hint">Loading imageries downloads…</div>}
-            {imageriesTree.get('')?.error && <div className="pipeline-hint">Error: {imageriesTree.get('')?.error}</div>}
-
-            {Array.isArray(imageriesTree.get('')?.items) && imageriesTree.get('')?.items?.length === 0 && (
-              <div className="pipeline-hint" style={{ marginTop: '0.5rem' }}>
-                No imageries downloads found yet.
-              </div>
-            )}
-
-            {Array.isArray(imageriesTree.get('')?.items) && imageriesTree.get('')?.items?.length > 0 && (
-              <ul className="pipeline-outputs-list" style={{ marginTop: '0.75rem' }}>
-                {(imageriesTree.get('')?.items || []).map((it) => (
-                  <ImageriesTreeNode
-                    key={it.path}
-                    item={it}
-                    level={0}
-                    expandedItems={sentinelExpandedItems}
-                    tree={imageriesTree}
-                    onToggle={toggleSentinelExpanded}
-                    onDelete={(target) => setSentinelDeleteTarget(target)}
-                  />
-                ))}
-              </ul>
-            )}
+          <div className="mb-4">
+            <h4 className="group-title">Phenology Rule Calibration</h4>
+            <PipelineSequential
+              viewMode="models"
+              districtsLoading={districtsLoading}
+              districts={districts}
+              pipelineRequest={pipelineRequest}
+              setPipelineRequest={setPipelineRequest}
+              slugifyAoiNames={slugifyAoiNames}
+              autoSaveConfigUpdates={autoSaveConfigUpdates}
+              monthOptions={monthOptions}
+              monthsSelectOptions={monthsSelectOptions}
+              allMonthsValue={allMonthsValue}
+              frequencyLocked={frequencyLocked}
+              setFrequencyLocked={setFrequencyLocked}
+              scheduleSaving={scheduleSaving}
+              applyMasterSchedule={applyMasterSchedule}
+              scheduleTime={scheduleTime}
+              setScheduleTime={setScheduleTime}
+              scheduleLocked={scheduleLocked}
+              setScheduleLocked={setScheduleLocked}
+              scheduleTimezone={scheduleTimezone}
+              scheduleTimezoneLabel={scheduleTimezoneLabel}
+              displayTimezone={displayTimezone}
+              scheduleNextRunTime={scheduleNextRunTime}
+              autoRunEnabled={autoRunEnabled}
+              setAutoRunEnabled={setAutoRunEnabled}
+              disableMasterSchedule={disableMasterSchedule}
+              startMasterPipeline={startMasterPipeline}
+              pipelineLoading={pipelineLoading}
+              onRefreshOutputs={onRefreshOutputs}
+              pipeline={pipeline}
+              pipelineSummary={pipelineSummary}
+              pipelineLogs={pipelineLogs}
+              fetchJobLogs={fetchJobLogs}
+              step1Pipeline={step1Pipeline}
+              step1Loading={step1Loading}
+              step1Completed={step1Completed}
+              runStep1={runStep1}
+              step2Pipeline={step2Pipeline}
+              step2Loading={step2Loading}
+              step2Enabled={step2Enabled}
+              step2Completed={step2Completed}
+              setShowStep2Confirm={setShowStep2Confirm}
+              availableStep1JobIds={availableStep1JobIds}
+              selectedStep1JobId={selectedStep1JobId}
+              setSelectedStep1JobId={setSelectedStep1JobId}
+              step3Pipeline={step3Pipeline}
+              step3Loading={step3Loading}
+              step3Enabled={step3Enabled}
+              step3Completed={step3Completed}
+              runStep3={runStep3}
+              step4Pipeline={step4Pipeline}
+              step4Loading={step4Loading}
+              step4Enabled={step4Enabled}
+              step4Completed={step4Completed}
+              runStep4={runStep4}
+              availableStep2JobIds={availableStep2JobIds}
+              selectedStep2JobId={selectedStep2JobId}
+              setSelectedStep2JobId={setSelectedStep2JobId}
+              geoserverPublishing={geoserverPublishing}
+              geoserverEnabled={geoserverEnabled}
+              hasPublishableInferenceTifs={hasPublishableInferenceTifs}
+              hasPublishablePhenologyTifs={hasPublishablePhenologyTifs}
+              publishToGeoServer={publishToGeoServer}
+              availableStep3JobIds={availableStep3JobIds}
+              selectedStep3JobId={selectedStep3JobId}
+              setSelectedStep3JobId={setSelectedStep3JobId}
+              setShowCleanupConfirm={setShowCleanupConfirm}
+              setCleanupToCancel={setCleanupToCancel}
+            />
           </div>
-        )}
-      </div>
 
-      <h4 class="group-title">Master Pipeline (All Steps)<span class="group-count">(download → preprocess → ML → publish)</span></h4>
-      <PipelineSequential
-        districtsLoading={districtsLoading}
-        districts={districts}
-        pipelineRequest={pipelineRequest}
-        setPipelineRequest={setPipelineRequest}
-        slugifyAoiNames={slugifyAoiNames}
-        autoSaveConfigUpdates={autoSaveConfigUpdates}
-        monthOptions={monthOptions}
-        monthsSelectOptions={monthsSelectOptions}
-        allMonthsValue={allMonthsValue}
-        frequencyLocked={frequencyLocked}
-        setFrequencyLocked={setFrequencyLocked}
-        scheduleSaving={scheduleSaving}
-        applyMasterSchedule={applyMasterSchedule}
-        scheduleTime={scheduleTime}
-        setScheduleTime={setScheduleTime}
-        scheduleLocked={scheduleLocked}
-        setScheduleLocked={setScheduleLocked}
-        scheduleTimezone={scheduleTimezone}
-        scheduleTimezoneLabel={scheduleTimezoneLabel}
-        displayTimezone={displayTimezone}
-        scheduleNextRunTime={scheduleNextRunTime}
-        autoRunEnabled={autoRunEnabled}
-        setAutoRunEnabled={setAutoRunEnabled}
-        disableMasterSchedule={disableMasterSchedule}
-        startMasterPipeline={startMasterPipeline}
-        pipelineLoading={pipelineLoading}
-        onRefreshOutputs={onRefreshOutputs}
-        step1Pipeline={step1Pipeline}
-        step1Loading={step1Loading}
-        step1Completed={step1Completed}
-        runStep1={runStep1}
-        step2Pipeline={step2Pipeline}
-        step2Loading={step2Loading}
-        step2Enabled={step2Enabled}
-        step2Completed={step2Completed}
-        setShowStep2Confirm={setShowStep2Confirm}
-        availableStep1JobIds={availableStep1JobIds}
-        selectedStep1JobId={selectedStep1JobId}
-        setSelectedStep1JobId={setSelectedStep1JobId}
-        step3Pipeline={step3Pipeline}
-        step3Loading={step3Loading}
-        step3Enabled={step3Enabled}
-        step3Completed={step3Completed}
-        runStep3={runStep3}
-        step4Pipeline={step4Pipeline}
-        step4Loading={step4Loading}
-        step4Enabled={step4Enabled}
-        step4Completed={step4Completed}
-        runStep4={runStep4}
-        availableStep2JobIds={availableStep2JobIds}
-        selectedStep2JobId={selectedStep2JobId}
-        setSelectedStep2JobId={setSelectedStep2JobId}
-        geoserverPublishing={geoserverPublishing}
-        geoserverEnabled={geoserverEnabled}
-        hasPublishableInferenceTifs={hasPublishableInferenceTifs}
-        hasPublishablePhenologyTifs={hasPublishablePhenologyTifs}
-        publishToGeoServer={publishToGeoServer}
-        availableStep3JobIds={availableStep3JobIds}
-        selectedStep3JobId={selectedStep3JobId}
-        setSelectedStep3JobId={setSelectedStep3JobId}
-        setShowCleanupConfirm={setShowCleanupConfirm}
-        setCleanupToCancel={setCleanupToCancel}
-      />
-
-      <div id={getGroupId('Training Samples')} className="config-group" style={{ marginBottom: 0 }}>
-      <h4 className="group-title">Training Samples</h4>
-      <div className="pipeline-output-path" style={{ display: 'block' }}>
-        {trainingSamplesLoading ? (
-          <div className="pipeline-hint">Loading training samples metadata...</div>
-        ) : (
-          <>
-            <div style={{ marginBottom: '0.5rem' }}>
-              <strong>Current shapefile:</strong>{' '}
-              <code>{trainingSamplesMeta?.path || '-'}</code>
-            </div>
-            <div className="pipeline-hint" style={{ marginTop: 0 }}>
-              Samples: <strong>{trainingSamplesMeta?.count ?? '-'}</strong>
-              {trainingSamplesMeta?.label_counts &&
-                ` | label 1: ${trainingSamplesMeta.label_counts['1'] || 0}, label 0: ${
-                  trainingSamplesMeta.label_counts['0'] || 0
-                }`}
-            </div>
-            <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
-              <a className="btn btn-secondary" href={`${API_BASE_URL || ''}/api/training-samples/download`} target="_blank" rel="noreferrer">
-                Download Current Shapefile
-              </a>
-              <button className="btn btn-secondary" onClick={onRefreshTrainingSamplesMeta}>
-                Refresh Preview
-              </button>
-              <button className="btn btn-secondary" onClick={toggleTrainingSamplesMap}>
-                {showTrainingSamplesMap ? 'Hide Map Preview' : 'Show Map Preview'}
-              </button>
-              <button className="btn btn-dark-yellow" onClick={() => setShowTrainingSamplesUploadModal(true)}>
-                Change Current Shapefile
-              </button>
-            </div>
-
-            {showTrainingSamplesMap && (
-              <div style={{ marginTop: '0.75rem' }}>
-                {trainingSamplesMapLoading ? (
-                  <div className="pipeline-hint">Loading vector layer...</div>
-                ) : (trainingSamplesMeta?.geojson || trainingSamplesGeojson) ? (
-                  <iframe
-                    title="training-samples-vector-map"
-                    srcDoc={buildTrainingSamplesMapSrcDoc(trainingSamplesMeta?.geojson || trainingSamplesGeojson)}
-                    className="samples-map-iframe"
-                  />
-                ) : (
-                  <div className="pipeline-hint">No vector data available for preview.</div>
-                )}
-              </div>
-            )}
-          </>
-        )}
-      </div>
-
-      </div>
+          <div className="mb-4">
+            <FileExplorer
+              rootLabel={`${dataTreeBaseDir.replace(/\/$/, '')}/`}
+              rootPath={dataTreeBaseDir}
+              nodes={dataTreeNodes}
+              loading={dataTreeLoading}
+              errorMessage={dataTreeError}
+              emptyMessage="No folders found under the data volume yet."
+              description="Live browse of the API data volume (Docker /app/data)"
+              onLoadChildren={loadDataTreeChildren}
+              onRefresh={loadDataTreeRoot}
+            />
+          </div>
+        </>
+      )}
     </div>
   );
 }

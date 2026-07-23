@@ -62,6 +62,71 @@ def _env_file_path() -> Path:
     return _project_root_dir() / ".env"
 
 
+def _format_env_value(value: str) -> str:
+    """Quote .env values when needed so spaces/special chars round-trip safely."""
+    s = "" if value is None else str(value)
+    if s == "":
+        return '""'
+    needs_quotes = any(ch in s for ch in (' ', '#', '"', "'", '\n', '\r', '\t', '=', '$'))
+    if not needs_quotes and s.strip() == s:
+        return s
+    escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
+    return f'"{escaped}"'
+
+
+def _upsert_env_file(updates: Dict[str, Any]) -> Path:
+    """
+    Merge key/value updates into the project `.env` file.
+
+    - Preserves comments and blank lines
+    - Updates existing keys in place
+    - Appends new keys at the end
+    - Removes keys when value is None
+    """
+    env_path = _env_file_path()
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+
+    upserts: Dict[str, Optional[str]] = {}
+    for raw_key, raw_val in (updates or {}).items():
+        key = str(raw_key or "").strip()
+        if not key or key.startswith("__"):
+            continue
+        upserts[key] = None if raw_val is None else str(raw_val)
+
+    existing_lines: List[str] = []
+    if env_path.exists():
+        existing_lines = env_path.read_text(encoding="utf-8").splitlines()
+
+    seen: set[str] = set()
+    out_lines: List[str] = []
+    for line in existing_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in line:
+            out_lines.append(line)
+            continue
+        key, _sep, _rest = line.partition("=")
+        key = key.strip()
+        if key not in upserts:
+            out_lines.append(line)
+            continue
+        seen.add(key)
+        new_val = upserts[key]
+        if new_val is None:
+            continue
+        out_lines.append(f"{key}={_format_env_value(new_val)}")
+
+    for key, new_val in upserts.items():
+        if key in seen or new_val is None:
+            continue
+        out_lines.append(f"{key}={_format_env_value(new_val)}")
+
+    content = "\n".join(out_lines)
+    if content and not content.endswith("\n"):
+        content += "\n"
+    env_path.write_text(content, encoding="utf-8")
+    return env_path
+
+
 def _frontend_build_dir() -> Path:
     """
     Resolve the React build directory robustly.
@@ -444,7 +509,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
     import os
 
     # Refresh runtime config from Postgres (so UI changes apply immediately).
-    # `.env` is treated as static baseline and is not reloaded at runtime.
+    # The UI also syncs values into `.env`; DB remains the runtime source of truth.
     _load_config_vars_from_db_into_environ()
     
     default_bounds = [[114.431628, -8.061622], [115.712436, -8.849259]]
@@ -1223,6 +1288,34 @@ def sentinel_self_check():
     return self_check_step1()
 
 
+def _data_base_dir() -> Path:
+    """
+    Resolve the shared data volume root (Docker: /app/data).
+
+    Preference order:
+    DATA_BASE_DIR → BALI_BASE_DIR → settings → /app/data.
+    Relative paths are resolved against the project root.
+    Fallback: project_root/data (standard local layout).
+    """
+    import os
+
+    root = _project_root_dir()
+    raw = (
+        os.environ.get("DATA_BASE_DIR")
+        or os.environ.get("BALI_BASE_DIR")
+        or getattr(settings, "DATA_BASE_DIR", None)
+        or getattr(settings, "BALI_BASE_DIR", None)
+        or "/app/data"
+    )
+    p = Path(str(raw))
+    if not p.is_absolute():
+        p = root / p
+    p = p.resolve()
+    if not p.exists() and (root / "data").exists():
+        return (root / "data").resolve()
+    return p
+
+
 def _sentinel_downloads_base() -> Path:
     """
     Base directory for sentinel downloads.
@@ -1245,6 +1338,118 @@ def _sentinel_downloads_base() -> Path:
     if not p.exists() and (root / "data" / "sentinel_downloads").exists():
         return (root / "data" / "sentinel_downloads").resolve()
     return p
+
+
+_DATA_DIR_DESCRIPTIONS = {
+    "sentinel_downloads": "Satellite downloads",
+    "ndvi": "NDVI indices",
+    "lswi": "LSWI indices",
+    "results": "Inference / phenology outputs",
+    "training": "Training samples & models",
+    "boundaries": "AOI / admin boundaries",
+    "mosaic_imageries": "Mosaic imagery",
+    "merged_L30_S30": "Merged L30/S30 stacks",
+    "S1A": "Sentinel-1A products",
+    "S30": "HLS S30 optical",
+    "L30": "HLS L30 optical",
+    "logs": "Processing logs",
+}
+
+
+@app.get("/api/data")
+def list_data_dir(path: str = ""):
+    """
+    List contents of the shared data directory (default /app/data inside the API container).
+
+    path: relative path under the base (e.g. \"results/inference\").
+    Returns { base_dir, exists, path, items: [{ name, type, is_dir, path, size_bytes?, description? }] }.
+    """
+    base = _data_base_dir()
+    if not base.exists():
+        return {"base_dir": str(base), "exists": False, "path": path or "", "items": []}
+
+    base_resolved = base.resolve()
+    rel = (path or "").strip().lstrip("./")
+    full = (base / rel).resolve() if rel else base_resolved
+    try:
+        full.relative_to(base_resolved)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Path escapes base directory")
+
+    if not full.exists():
+        return {"base_dir": str(base), "exists": False, "path": rel, "items": []}
+    if not full.is_dir():
+        raise HTTPException(status_code=400, detail="Path is not a directory")
+
+    items = []
+    for p in sorted(full.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+        if p.name.startswith("."):
+            continue
+        item_rel = str(p.relative_to(base_resolved))
+        is_dir = p.is_dir()
+        entry: Dict[str, Any] = {
+            "name": p.name,
+            "type": "dir" if is_dir else "file",
+            "is_dir": is_dir,
+            "path": item_rel,
+        }
+        desc = _DATA_DIR_DESCRIPTIONS.get(p.name)
+        if desc:
+            entry["description"] = desc
+        if not is_dir and p.is_file():
+            try:
+                entry["size_bytes"] = p.stat().st_size
+            except OSError:
+                entry["size_bytes"] = 0
+        items.append(entry)
+    return {"base_dir": str(base), "exists": True, "path": rel, "items": items}
+
+
+@app.get("/api/geoserver/test")
+def geoserver_test():
+    """Test GeoServer connectivity and workspace presence."""
+    from app.services.geoserver import GeoServerClient
+
+    client = GeoServerClient()
+    workspace = client.workspace or "rice_monitoring"
+    try:
+        ok = client.workspace_exists(workspace)
+        return {
+            "ok": bool(ok),
+            "workspace": workspace,
+            "base_url": client.base_url,
+            "wms_url": client.public_wms_url(workspace),
+            "message": "GeoServer reachable" if ok else f"Workspace '{workspace}' not found",
+        }
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"GeoServer unreachable: {e}")
+
+
+@app.get("/api/geoserver/layers")
+def geoserver_list_layers(workspace: Optional[str] = None):
+    """
+    List layers published in a GeoServer workspace (default: rice_monitoring).
+
+    Used by the WMS Layer Viewer to populate the Selected Layer dropdown and
+    auto-render overlays on the deck.gl map.
+    """
+    from app.services.geoserver import GeoServerClient
+
+    client = GeoServerClient()
+    ws = (workspace or client.workspace or "rice_monitoring").strip() or "rice_monitoring"
+    try:
+        layers = client.list_layers(ws)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Failed to list GeoServer layers: {e}")
+
+    enabled = [ly for ly in layers if ly.get("enabled", True)]
+    return {
+        "workspace": ws,
+        "wms_url": client.public_wms_url(ws),
+        "wms_path": f"/geoserver/{ws}/wms",
+        "count": len(enabled),
+        "layers": enabled,
+    }
 
 
 @app.get("/api/sentinel_downloads")
@@ -2077,46 +2282,66 @@ def get_config():
 
 @app.post("/api/config", response_model=EnvVarsResponse)
 def update_config(updates: dict):
-    """Update environment variables (writes to Postgres config_vars; also updates os.environ)."""
+    """
+    Update environment variables.
+
+    Persists to:
+    1) Postgres `config_vars`
+    2) project `.env` file (so Docker / host baseline stays in sync)
+    3) in-process `os.environ` (immediate effect for new runs)
+
+    Pass `null` for a key to delete it from DB, `.env`, and `os.environ`.
+    """
     import os
 
     if SessionLocal is None:
         raise HTTPException(status_code=500, detail="Database not configured; cannot persist config vars.")
 
-    # Persist to DB
+    normalized: Dict[str, Any] = {}
+    for raw_key, raw_val in (updates or {}).items():
+        key = str(raw_key or "").strip()
+        if not key or key.startswith("__"):
+            continue
+        normalized[key] = None if raw_val is None else str(raw_val)
+
     db = SessionLocal()
     try:
-        for key, value in (updates or {}).items():
-            if not key:
-                continue
-            key = str(key).strip()
-            if not key:
-                continue
-            val_str = "" if value is None else str(value)
+        for key, value in normalized.items():
             row = db.query(ConfigVar).filter(ConfigVar.key == key).first()
+            if value is None:
+                if row is not None:
+                    db.delete(row)
+                continue
             if row is None:
-                row = ConfigVar(key=key, value=val_str)
-                db.add(row)
+                db.add(ConfigVar(key=key, value=value))
             else:
-                row.value = val_str
+                row.value = value
         db.commit()
 
-        # Also update in-process environment so changes take effect without restart
-        for key, value in (updates or {}).items():
-            if not key:
-                continue
-            key = str(key).strip()
-            if not key:
-                continue
+        # Sync `.env` on disk (mounted at /app/.env in Docker)
+        try:
+            env_path = _upsert_env_file(normalized)
+            env_note = f" and {env_path.name}"
+        except Exception as env_err:
+            logging.warning("Failed to write .env file: %s", env_err)
+            env_note = " (database only; .env write failed)"
+
+        # Update in-process environment so changes take effect without restart
+        for key, value in normalized.items():
             if value is None:
                 os.environ.pop(key, None)
             else:
-                os.environ[key] = str(value)
+                os.environ[key] = value
 
-        # Return the full set
         rows = db.query(ConfigVar).all()
         merged = {r.key: ("" if r.value is None else str(r.value)) for r in rows}
-        return {"variables": merged, "success": True, "message": "Configuration updated successfully (stored in Postgres)"}
+        return {
+            "variables": merged,
+            "success": True,
+            "message": f"Configuration updated successfully (stored in database{env_note})",
+        }
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Failed to update configuration: {str(e)}")

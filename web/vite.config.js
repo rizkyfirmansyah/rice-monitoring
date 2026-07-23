@@ -12,7 +12,7 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: true,
-    target: "es2018",
+    target: "es2020",
     chunkSizeWarningLimit: 1000,
   },
   server: {
@@ -20,6 +20,11 @@ export default defineConfig({
     proxy: {
       "/api": {
         target: "http://localhost:8000",
+        changeOrigin: true,
+        secure: false,
+      },
+      "/geoserver": {
+        target: "http://localhost:80",
         changeOrigin: true,
         secure: false,
       },

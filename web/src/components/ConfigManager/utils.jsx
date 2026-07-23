@@ -217,7 +217,7 @@ export const groupedVariables = {
 // `<frequency>day` subdirectories (see service.py `_create_valid_values_cog_step`)
 // and prep_ndvi/prep_lswi build temporal windows on the same cadence, so
 // values below ~5 days produce empty / degenerate composites.
-export const MIN_FREQUENCY_DAYS = 5;
+export const MIN_FREQUENCY_DAYS = 15;
 export const DEFAULT_FREQUENCY_DAYS = 30;
 
 export const clampFrequencyDays = (value, fallback = DEFAULT_FREQUENCY_DAYS) => {

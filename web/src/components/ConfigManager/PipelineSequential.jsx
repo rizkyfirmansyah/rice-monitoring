@@ -1,6 +1,10 @@
 import React, { useState } from "react";
 import Select from "react-select";
-import { Button, Card, Form, Modal } from "react-bootstrap";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle } from "@/components/ui/dialog";
+import { CheckboxField, SwitchField } from "@/components/ui/checkbox-field";
+import { Input } from "@/components/ui/input";
+import { Alert } from "@/components/ui/alert";
 import {
     API_BASE_URL,
     monthOptions,
@@ -76,6 +80,7 @@ export default function PipelineSequential({
     setShowCleanupConfirm,
     setCleanupToCancel,
     setShowStep2Confirm,
+    viewMode = 'ops',
 }) {
     const [showStep3Confirm, setShowStep3Confirm] = useState(false);
     const [showStep4Confirm, setShowStep4Confirm] = useState(false);
@@ -198,18 +203,18 @@ export default function PipelineSequential({
       }));
     };
     const renderPhenologyThresholdCard = () => (
-      <Card className="pipeline-phenology-threshold-card border-primary shadow-sm mb-3">
-        <Card.Header className="bg-primary bg-opacity-10 border-primary py-2 px-3">
-          <Card.Title as="h6" className="mb-0 text-primary fw-semibold">
+      <div className="pipeline-phenology-threshold-card mb-3 rounded-lg border border-primary shadow-sm">
+        <div className="rounded-t-lg border-b border-primary bg-primary/10 px-3 py-2">
+          <div className="mb-0 text-sm font-semibold text-primary">
             Phenology Threshold Defaults
-          </Card.Title>
-          <Card.Subtitle className="text-muted small mt-1 mb-0">
+          </div>
+          <div className="mb-0 mt-1 text-sm text-slate-500">
             Editable thresholds shared by Master Pipeline and Sequential Step 4 runs.
-          </Card.Subtitle>
-        </Card.Header>
-        <Card.Body className="py-3 px-3">
+          </div>
+        </div>
+        <div className="px-3 py-3">
           {!phenologyProcessingEnabled ? (
-            <div className="text-muted small">
+            <div className="text-sm text-slate-500">
               Enable rice phenology processing to configure thresholds.
             </div>
           ) : null}
@@ -220,8 +225,8 @@ export default function PipelineSequential({
                 <button
                   type="button"
                   onClick={() => toggleThresholdGroup(group.title)}
-                  className="btn btn-link p-0 text-decoration-none"
-                  style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155', marginBottom: '0.5rem' }}
+                  className="bg-transparent p-0 no-underline"
+                  style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155', marginBottom: '0.5rem', border: 'none' }}
                 >
                   {expandedThresholdGroups[group.title] ? '▾' : '▸'} {group.title}
                 </button>
@@ -234,7 +239,7 @@ export default function PipelineSequential({
                       {group.fields.map(([key, label]) => (
                         <div key={key}>
                           <label style={{ fontSize: '0.75rem', color: '#555', marginBottom: '0.15rem', display: 'block' }}>{label}</label>
-                          <Form.Control
+                          <Input
                             type="number"
                             step="0.01"
                             value={phenologyThresholds[key]}
@@ -249,8 +254,8 @@ export default function PipelineSequential({
             ))}
           </div>
           ) : null}
-        </Card.Body>
-      </Card>
+        </div>
+      </div>
     );
 
     const openStep4ExtentPicker = async () => {
@@ -366,6 +371,30 @@ export default function PipelineSequential({
       await loadStep5DatasetCandidates(preferredSource);
     };
 
+    if (viewMode === 'models') {
+      return (
+        <div className="pipeline-panel">
+          <div className="pipeline-controls">
+            <div className="mb-3 rounded-lg border border-primary px-3 py-2 shadow-sm">
+              <CheckboxField
+                id="enable-phenology-processing-models"
+                className="mb-0"
+                label="Enable rice phenology processing"
+                checked={phenologyProcessingEnabled}
+                onChange={(checked) =>
+                  setPipelineRequest((prev) => ({
+                    ...prev,
+                    phenology_processing_enabled: checked,
+                  }))
+                }
+              />
+            </div>
+            {renderPhenologyThresholdCard()}
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="pipeline-panel">
         <div className="pipeline-controls">
@@ -428,7 +457,7 @@ export default function PipelineSequential({
           </div>
 
           <div className="pipeline-control-row">
-            <div className="pipeline-hint w-100" style={{ marginBottom: '0.35rem' }}>
+            <div className="pipeline-hint w-full" style={{ marginBottom: '0.35rem' }}>
               <strong>Sentinel-2 L2A</strong> is not selected by default — add <strong>S2</strong> here only when you want L2A granules for the BOA NDVI path for rice classification.
             </div>
             <label className="pipeline-label">Collection</label>
@@ -682,86 +711,80 @@ export default function PipelineSequential({
           </div>
 
           <div className="pipeline-control mt-2">
-            <Card className="border-primary shadow-sm mb-3">
-              <Card.Body className="py-2 px-3">
-                <Form.Check
-                  type="checkbox"
-                  id="enable-phenology-processing"
-                  className="mb-0"
-                  label="Enable rice phenology processing"
-                  checked={phenologyProcessingEnabled}
-                  onChange={(e) =>
-                    setPipelineRequest((prev) => ({
-                      ...prev,
-                      phenology_processing_enabled: e.target.checked,
-                    }))
-                  }
-                />
-              </Card.Body>
-            </Card>
-            {renderPhenologyThresholdCard()}
+            <div className="mb-3 rounded-lg border border-primary px-3 py-2 shadow-sm">
+              <CheckboxField
+                id="enable-phenology-processing"
+                className="mb-0"
+                label="Enable rice phenology processing"
+                checked={phenologyProcessingEnabled}
+                onChange={(checked) =>
+                  setPipelineRequest((prev) => ({
+                    ...prev,
+                    phenology_processing_enabled: checked,
+                  }))
+                }
+              />
+            </div>
+            <div className="pipeline-hint mb-3">
+              Phenology threshold calibration lives under <strong>Datasets &amp; Models</strong>.
+            </div>
 
-            <Card className="pipeline-s2-l2a-card border-primary shadow-sm mb-3">
-              <Card.Header className="bg-primary bg-opacity-10 border-primary py-2 px-3">
-                <Card.Title as="h6" className="mb-0 text-primary fw-semibold">
+            <div className="pipeline-s2-l2a-card mb-3 rounded-lg border border-primary shadow-sm">
+              <div className="rounded-t-lg border-b border-primary bg-primary/10 px-3 py-2">
+                <div className="mb-0 text-sm font-semibold text-primary">
                   Sentinel-2 L2A — BOA NDVI &amp; LSWI
-                </Card.Title>
-                <Card.Subtitle className="text-muted small mt-1 mb-0">
+                </div>
+                <div className="mb-0 mt-1 text-sm text-slate-500">
                   Per-scene cloud-masked NDVI + LSWI (B08/B11), temporal stacks for Steps 3–5 under{' '}
-                  <code className="small">s2_l2a_ndvi/</code>
-                </Card.Subtitle>
-              </Card.Header>
-              <Card.Body className="py-3 px-3">
+                  <code className="text-sm">s2_l2a_ndvi/</code>
+                </div>
+              </div>
+              <div className="px-3 py-3">
                 <div className="pipeline-checkbox mb-0">
-                  <label title="Sentinel-2 L2A BOA: per-scene NDVI + LSWI, valid_values stacks, Step-3 parquets, and phenology time-series under data/s2_l2a_ndvi/.">
-                    <input
-                      className="me-2"
-                      type="checkbox"
-                      checked={!!pipelineRequest.s2_l2a_ndvi_enabled}
-                      onChange={(e) =>
-                        setPipelineRequest((prev) => ({ ...prev, s2_l2a_ndvi_enabled: e.target.checked }))
-                      }
-                    />
-                    Enable processing — masked NDVI/LSWI scenes + temporal stacks (Steps 2→5)
-                  </label>
+                  <CheckboxField
+                    title="Sentinel-2 L2A BOA: per-scene NDVI + LSWI, valid_values stacks, Step-3 parquets, and phenology time-series under data/s2_l2a_ndvi/."
+                    checked={!!pipelineRequest.s2_l2a_ndvi_enabled}
+                    onChange={(checked) =>
+                      setPipelineRequest((prev) => ({ ...prev, s2_l2a_ndvi_enabled: checked }))
+                    }
+                    label="Enable processing — masked NDVI/LSWI scenes + temporal stacks (Steps 2→5)"
+                  />
                 </div>
                 {pipelineRequest.s2_l2a_ndvi_enabled &&
                   !(Array.isArray(pipelineRequest.collection) ? pipelineRequest.collection : []).some(
                     (c) => String(c).toLowerCase() === 's2'
                   ) && (
-                    <div className="alert alert-warning py-2 px-3 mb-0 mt-3 small" role="alert">
+                    <Alert variant="warning" className="mb-0 mt-3 py-2 text-sm">
                       Add <strong>S2</strong> to Collection and run Step 1 so L2A granules exist under{' '}
                       <code>sentinel_downloads/s2/</code>.
-                    </div>
+                    </Alert>
                   )}
-              </Card.Body>
-            </Card>
+              </div>
+            </div>
           </div>
 
           <div className="pipeline-control-row pipeline-checkbox">
-            <Form.Check
-              type="switch"
+            <SwitchField
               id="pipeline-hls-preprocessing-switch"
               className="mb-0"
               title="HLS S30/L30/ECO: mosaic, indices, merge, and count_valid (existing RS-mapper path)."
               label="HLS (S30 / L30 / ECOSTRESS) → mosaic, indices, merge, temporal valid-values stack"
               checked={pipelineRequest.hls_preprocessing_enabled !== false}
-              onChange={(e) =>
-                setPipelineRequest((prev) => ({ ...prev, hls_preprocessing_enabled: e.target.checked }))
+              onChange={(checked) =>
+                setPipelineRequest((prev) => ({ ...prev, hls_preprocessing_enabled: checked }))
               }
             />
           </div>
 
           <div className="pipeline-control-row pipeline-checkbox">
-            <Form.Check
-              type="switch"
+            <SwitchField
               id="pipeline-auto-run-switch"
               className="mb-0"
               title="When enabled, the master pipeline can repeat on a schedule (time + frequency above). Run Automatically (all steps) also requires this to be on."
               label="Run master pipeline on a schedule (cron / auto-run)"
               checked={!!autoRunEnabled}
-              onChange={(e) => {
-                const enabled = !!e.target.checked;
+              onChange={(checked) => {
+                const enabled = !!checked;
                 setAutoRunEnabled(enabled);
                 if (enabled) {
                   applyMasterSchedule();
@@ -770,33 +793,31 @@ export default function PipelineSequential({
                 }
               }}
             />
-            <div className="pipeline-hint ms-5 mt-0">
+            <div className="pipeline-hint ml-5 mt-0">
               Uses <strong>Frequency (days)</strong> and <strong>Schedule time</strong> above. Disabling this turns off
               scheduled repeats; individual Step 1–3 buttons still work.
             </div>
           </div>
 
           <div className="pipeline-control-row pipeline-checkbox">
-            <Form.Check
-              type="switch"
+            <SwitchField
               id="pipeline-include-training-switch"
               className="mb-0"
               label="Include training step (optional; use for scheduled model refresh)"
               checked={pipelineRequest.include_training !== false}
-              onChange={(e) => setPipelineRequest((prev) => ({ ...prev, include_training: e.target.checked }))}
+              onChange={(checked) => setPipelineRequest((prev) => ({ ...prev, include_training: checked }))}
             />
           </div>
 
           <div className="pipeline-control-row pipeline-checkbox">
-            <Form.Check
-              type="switch"
+            <SwitchField
               id="pipeline-cleanup-raw-switch"
               title="When enabled, the server will delete raw/intermediate data and downloaded imagery after a successful run (typically after publish)."
               className="mb-0"
               label="Sanity cleanup (delete raw/intermediate + downloaded imagery after successful publish)"
               checked={pipelineRequest.cleanup_raw !== false}
-              onChange={(e) => {
-                if (e.target.checked) {
+              onChange={(checked) => {
+                if (checked) {
                   setCleanupToCancel(true);
                   setShowCleanupConfirm(true);
                   return;
@@ -809,7 +830,6 @@ export default function PipelineSequential({
           <div className="pipeline-actions">
             <Button
               onClick={startMasterPipeline}
-              variant="primary"
               disabled={pipelineLoading || !autoRunEnabled}
               title={!autoRunEnabled ? 'Enable “Run master pipeline on a schedule (cron / auto-run)” first' : ''}
             >
@@ -1014,10 +1034,9 @@ export default function PipelineSequential({
                     </div>
                   )
                 )}
-                <Button
+                <button
                   onClick={() => setShowStep3Confirm(true)}
-                  variant="primary"
-                  className="btn-step"
+                  className="btn btn-primary btn-step"
                   disabled={step3Loading || !step3Enabled || (availableStep2JobIds.length > 0 && !selectedStep2JobId)}
                   title={
                     !step3Enabled
@@ -1035,7 +1054,7 @@ export default function PipelineSequential({
                   }}
                 >
                   {step3Loading ? 'Running...' : step3Completed ? '✓ Completed (Re-run)' : 'Run Step 3'}
-                </Button>
+                </button>
               </div>
 
               <div className="sequential-step">
@@ -1053,7 +1072,7 @@ export default function PipelineSequential({
                     STEP3_RICE_EXTENT_TIF
                   </label>
                   <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                    <Form.Control
+                    <Input
                       type="text"
                       value={phenologyStep3Extent}
                       placeholder={defaultStep3ExtentTif}
@@ -1140,249 +1159,238 @@ export default function PipelineSequential({
               </div>
             </div>
           </div>
-          <Modal
-            show={showStep3Confirm}
-            onHide={() => setShowStep3Confirm(false)}
-            centered
-          >
-            <Modal.Header closeButton>
-              <Modal.Title>{step3Completed ? 'Re-run Step 3?' : 'Run Step 3?'}</Modal.Title>
-            </Modal.Header>
-            <Modal.Body>
+          <Dialog open={showStep3Confirm} onOpenChange={(open) => !open && setShowStep3Confirm(false)}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>{step3Completed ? 'Re-run Step 3?' : 'Run Step 3?'}</DialogTitle>
+              </DialogHeader>
               <div>
-                {step3Completed
-                  ? 'This will run rice inference again using the selected Step 2 output.'
-                  : 'This will start rice inference using the selected Step 2 output.'}
+                <div>
+                  {step3Completed
+                    ? 'This will run rice inference again using the selected Step 2 output.'
+                    : 'This will start rice inference using the selected Step 2 output.'}
+                </div>
+                <div className="mt-2 text-sm text-slate-500">
+                  Make sure the correct Step 2 Job ID is selected before continuing.
+                </div>
               </div>
-              <div className="text-muted small mt-2">
-                Make sure the correct Step 2 Job ID is selected before continuing.
-              </div>
-            </Modal.Body>
-            <Modal.Footer>
-              <Button variant="secondary" onClick={() => setShowStep3Confirm(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setShowStep3Confirm(false);
-                  runStep3();
-                }}
-              >
-                {step3Completed ? 'Confirm Re-run Step 3' : 'Confirm Run Step 3'}
-              </Button>
-            </Modal.Footer>
-          </Modal>
-          <Modal
-            show={showStep4Confirm}
-            onHide={() => setShowStep4Confirm(false)}
-            centered
-          >
-            <Modal.Header closeButton>
-              <Modal.Title>{step4Completed ? 'Re-run Step 4?' : 'Run Step 4?'}</Modal.Title>
-            </Modal.Header>
-            <Modal.Body>
+              <DialogFooter>
+                <Button variant="secondary" onClick={() => setShowStep3Confirm(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  onClick={() => {
+                    setShowStep3Confirm(false);
+                    runStep3();
+                  }}
+                >
+                  {step3Completed ? 'Confirm Re-run Step 3' : 'Confirm Run Step 3'}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+          <Dialog open={showStep4Confirm} onOpenChange={(open) => !open && setShowStep4Confirm(false)}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>{step4Completed ? 'Re-run Step 4?' : 'Run Step 4?'}</DialogTitle>
+              </DialogHeader>
               <div>
                 {step4Completed
                   ? 'This will run phenology classification again using STEP3_RICE_EXTENT_TIF and the threshold inputs.'
                   : 'This will start phenology classification using STEP3_RICE_EXTENT_TIF and the threshold inputs.'}
               </div>
-            </Modal.Body>
-            <Modal.Footer>
-              <Button variant="secondary" onClick={() => setShowStep4Confirm(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setShowStep4Confirm(false);
-                  runStep4();
-                }}
-              >
-                {step4Completed ? 'Confirm Re-run Step 4' : 'Confirm Run Step 4'}
-              </Button>
-            </Modal.Footer>
-          </Modal>
-          <Modal
-            show={showStep5Confirm}
-            onHide={() => setShowStep5Confirm(false)}
-            centered
-          >
-            <Modal.Header closeButton>
-              <Modal.Title>Publish to GeoServer?</Modal.Title>
-            </Modal.Header>
-            <Modal.Body>
+              <DialogFooter>
+                <Button variant="secondary" onClick={() => setShowStep4Confirm(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  onClick={() => {
+                    setShowStep4Confirm(false);
+                    runStep4();
+                  }}
+                >
+                  {step4Completed ? 'Confirm Re-run Step 4' : 'Confirm Run Step 4'}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+          <Dialog open={showStep5Confirm} onOpenChange={(open) => !open && setShowStep5Confirm(false)}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Publish to GeoServer?</DialogTitle>
+              </DialogHeader>
               <div>
-                This will publish the selected dataset output to GeoServer.
-              </div>
-              <div className="text-muted small mt-2">
-                {step5DatasetSource === 'inference' && availableStep3JobIds.length > 0 ? (
-                  <>
-                    Selected Step 3 source:{' '}
-                    <strong>
-                      {availableStep3JobIds.find((opt) => opt.value === selectedStep3JobId)?.label || selectedStep3JobId || 'None selected'}
-                    </strong>
-                  </>
-                ) : (
-                  <>
-                    Source selection will use the latest available dataset output.
-                  </>
-                )}
-              </div>
-              <div className="mt-3">
-                <label style={{ fontSize: "0.85rem", fontWeight: 500, display: "block", marginBottom: "0.4rem" }}>
-                  Dataset source:
-                </label>
-                <Select
-                  value={{
-                    value: step5DatasetSource,
-                    label: step5DatasetSource === 'phenology' ? 'results/phenology' : 'results/inference',
-                  }}
-                  onChange={async (option) => {
-                    const nextSource = option?.value || 'inference';
-                    setStep5DatasetSource(nextSource);
-                    setSelectedStep5DatasetPath('');
-                    await loadStep5DatasetCandidates(nextSource);
-                  }}
-                  options={[
-                    { value: 'inference', label: 'results/inference (*_class_xgb.tif)' },
-                    { value: 'phenology', label: 'results/phenology (*.tif, *.gpkg)' },
-                  ]}
-                  className="pipeline-input"
-                  classNamePrefix="select"
-                />
-              </div>
-              <div className="mt-3">
-                <label style={{ fontSize: "0.85rem", fontWeight: 500, display: "block", marginBottom: "0.4rem" }}>
-                  Select dataset from <code>{step5DatasetSource === 'phenology' ? 'results/phenology' : 'results/inference'}</code>:
-                </label>
-                {step5DatasetLoading ? (
-                  <div className="pipeline-hint">Loading available TIFF files...</div>
-                ) : step5DatasetError ? (
-                  <div className="alert alert-danger mb-0">{step5DatasetError}</div>
-                ) : step5DatasetCandidates.length === 0 ? (
-                  <div className="alert alert-warning mb-0">
-                    No publishable TIFF files were found in this source directory.
-                  </div>
-                ) : (
-                  <div style={{ maxHeight: 260, overflowY: "auto", border: "1px solid #dee2e6", borderRadius: "0.375rem", padding: "0.6rem" }}>
-                    {step5DatasetCandidates.map((item) => (
-                      <Form.Check
-                        key={item.relativePath}
-                        type="radio"
-                        id={`step5-dataset-${item.relativePath.replace(/[^a-zA-Z0-9_-]/g, "_")}`}
-                        name="step5-publish-dataset"
-                        className="mb-2"
-                        checked={selectedStep5DatasetPath === item.relativePath}
-                        onChange={() => setSelectedStep5DatasetPath(item.relativePath)}
-                        label={
+                <div>
+                  This will publish the selected dataset output to GeoServer.
+                </div>
+                <div className="mt-2 text-sm text-slate-500">
+                  {step5DatasetSource === 'inference' && availableStep3JobIds.length > 0 ? (
+                    <>
+                      Selected Step 3 source:{' '}
+                      <strong>
+                        {availableStep3JobIds.find((opt) => opt.value === selectedStep3JobId)?.label || selectedStep3JobId || 'None selected'}
+                      </strong>
+                    </>
+                  ) : (
+                    <>
+                      Source selection will use the latest available dataset output.
+                    </>
+                  )}
+                </div>
+                <div className="mt-3">
+                  <label style={{ fontSize: "0.85rem", fontWeight: 500, display: "block", marginBottom: "0.4rem" }}>
+                    Dataset source:
+                  </label>
+                  <Select
+                    value={{
+                      value: step5DatasetSource,
+                      label: step5DatasetSource === 'phenology' ? 'results/phenology' : 'results/inference',
+                    }}
+                    onChange={async (option) => {
+                      const nextSource = option?.value || 'inference';
+                      setStep5DatasetSource(nextSource);
+                      setSelectedStep5DatasetPath('');
+                      await loadStep5DatasetCandidates(nextSource);
+                    }}
+                    options={[
+                      { value: 'inference', label: 'results/inference (*_class_xgb.tif)' },
+                      { value: 'phenology', label: 'results/phenology (*.tif, *.gpkg)' },
+                    ]}
+                    className="pipeline-input"
+                    classNamePrefix="select"
+                  />
+                </div>
+                <div className="mt-3">
+                  <label style={{ fontSize: "0.85rem", fontWeight: 500, display: "block", marginBottom: "0.4rem" }}>
+                    Select dataset from <code>{step5DatasetSource === 'phenology' ? 'results/phenology' : 'results/inference'}</code>:
+                  </label>
+                  {step5DatasetLoading ? (
+                    <div className="pipeline-hint">Loading available TIFF files...</div>
+                  ) : step5DatasetError ? (
+                    <Alert variant="danger" className="mb-0">{step5DatasetError}</Alert>
+                  ) : step5DatasetCandidates.length === 0 ? (
+                    <Alert variant="warning" className="mb-0">
+                      No publishable TIFF files were found in this source directory.
+                    </Alert>
+                  ) : (
+                    <div style={{ maxHeight: 260, overflowY: "auto", border: "1px solid #dee2e6", borderRadius: "0.375rem", padding: "0.6rem" }}>
+                      {step5DatasetCandidates.map((item) => (
+                        <label
+                          key={item.relativePath}
+                          className="mb-2 flex cursor-pointer items-start gap-2 text-sm text-slate-700"
+                        >
+                          <input
+                            type="radio"
+                            id={`step5-dataset-${item.relativePath.replace(/[^a-zA-Z0-9_-]/g, "_")}`}
+                            name="step5-publish-dataset"
+                            className="mt-0.5 h-4 w-4 shrink-0"
+                            checked={selectedStep5DatasetPath === item.relativePath}
+                            onChange={() => setSelectedStep5DatasetPath(item.relativePath)}
+                          />
                           <span style={{ wordBreak: "break-all" }}>
                             <div>{item.relativePath}</div>
-                            <div className="text-muted small">
+                            <div className="text-sm text-slate-500">
                               Created: {item.createdAt ? formatDateTimeWithTZ(item.createdAt, displayTimezone || scheduleTimezone) : "N/A"}
                               {" | "}
                               Modified: {item.modifiedAt ? formatDateTimeWithTZ(item.modifiedAt, displayTimezone || scheduleTimezone) : "N/A"}
                             </div>
                           </span>
-                        }
-                      />
-                    ))}
-                  </div>
-                )}
-                {step5DatasetCandidates.length > 0 ? (
-                  <div className="text-muted small mt-2">
-                    Default selection is the latest dataset by creation timestamp.
-                  </div>
-                ) : null}
-              </div>
-            </Modal.Body>
-            <Modal.Footer>
-              <Button variant="secondary" onClick={() => setShowStep5Confirm(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                disabled={!canRunStep5 || !selectedStep5DatasetPath || step5DatasetLoading}
-                onClick={() => {
-                  setShowStep5Confirm(false);
-                  publishToGeoServer({
-                    selectedDatasetPath: selectedStep5DatasetPath,
-                    datasetSource: step5DatasetSource,
-                  });
-                }}
-              >
-                Confirm Publish
-              </Button>
-            </Modal.Footer>
-          </Modal>
-          <Modal
-            show={showStep4ExtentPicker}
-            onHide={() => setShowStep4ExtentPicker(false)}
-            centered
-            size="lg"
-          >
-            <Modal.Header closeButton>
-              <Modal.Title>Select STEP3_RICE_EXTENT_TIF</Modal.Title>
-            </Modal.Header>
-            <Modal.Body>
-              {step4ExtentPickerLoading ? (
-                <div className="pipeline-hint">Loading available inference TIFF files...</div>
-              ) : step4ExtentPickerError ? (
-                <div className="alert alert-danger mb-0">{step4ExtentPickerError}</div>
-              ) : step4ExtentCandidates.length === 0 ? (
-                <div className="alert alert-warning mb-0">
-                  No <code>*_class_xgb.tif</code> files were found in inference outputs.
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  {step5DatasetCandidates.length > 0 ? (
+                    <div className="mt-2 text-sm text-slate-500">
+                      Default selection is the latest dataset by creation timestamp.
+                    </div>
+                  ) : null}
                 </div>
-              ) : (
-                <div style={{ maxHeight: 320, overflowY: 'auto', border: "1px solid #dee2e6", borderRadius: "0.375rem", padding: "0.6rem" }}>
-                  {step4ExtentCandidates.map((item) => (
-                    <Form.Check
-                      key={item.fullPath}
-                      type="radio"
-                      id={`step4-extent-${item.fullPath.replace(/[^a-zA-Z0-9_-]/g, '_')}`}
-                      name="step4-rice-extent"
-                      className="mb-2"
-                      checked={selectedStep4ExtentCandidate === item.fullPath}
-                      onChange={() => setSelectedStep4ExtentCandidate(item.fullPath)}
-                      label={
+              </div>
+              <DialogFooter>
+                <Button variant="secondary" onClick={() => setShowStep5Confirm(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  disabled={!canRunStep5 || !selectedStep5DatasetPath || step5DatasetLoading}
+                  onClick={() => {
+                    setShowStep5Confirm(false);
+                    publishToGeoServer({
+                      selectedDatasetPath: selectedStep5DatasetPath,
+                      datasetSource: step5DatasetSource,
+                    });
+                  }}
+                >
+                  Confirm Publish
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+          <Dialog open={showStep4ExtentPicker} onOpenChange={(open) => !open && setShowStep4ExtentPicker(false)}>
+            <DialogContent className="max-w-lg">
+              <DialogHeader>
+                <DialogTitle>Select STEP3_RICE_EXTENT_TIF</DialogTitle>
+              </DialogHeader>
+              <div>
+                {step4ExtentPickerLoading ? (
+                  <div className="pipeline-hint">Loading available inference TIFF files...</div>
+                ) : step4ExtentPickerError ? (
+                  <Alert variant="danger" className="mb-0">{step4ExtentPickerError}</Alert>
+                ) : step4ExtentCandidates.length === 0 ? (
+                  <Alert variant="warning" className="mb-0">
+                    No <code>*_class_xgb.tif</code> files were found in inference outputs.
+                  </Alert>
+                ) : (
+                  <div style={{ maxHeight: 320, overflowY: 'auto', border: "1px solid #dee2e6", borderRadius: "0.375rem", padding: "0.6rem" }}>
+                    {step4ExtentCandidates.map((item) => (
+                      <label
+                        key={item.fullPath}
+                        className="mb-2 flex cursor-pointer items-start gap-2 text-sm text-slate-700"
+                      >
+                        <input
+                          type="radio"
+                          id={`step4-extent-${item.fullPath.replace(/[^a-zA-Z0-9_-]/g, '_')}`}
+                          name="step4-rice-extent"
+                          className="mt-0.5 h-4 w-4 shrink-0"
+                          checked={selectedStep4ExtentCandidate === item.fullPath}
+                          onChange={() => setSelectedStep4ExtentCandidate(item.fullPath)}
+                        />
                         <span style={{ wordBreak: "break-all" }}>
                           <div>{item.relativePath}</div>
-                          <div className="text-muted small">
+                          <div className="text-sm text-slate-500">
                             Created: {item.createdAt ? formatDateTimeWithTZ(item.createdAt, displayTimezone || scheduleTimezone) : "N/A"}
                             {" | "}
                             Modified: {item.modifiedAt ? formatDateTimeWithTZ(item.modifiedAt, displayTimezone || scheduleTimezone) : "N/A"}
                           </div>
                         </span>
-                      }
-                    />
-                  ))}
-                </div>
-              )}
-              {step4ExtentCandidates.length > 0 ? (
-                <div className="text-muted small mt-2">
-                  Default selection is the latest dataset by creation timestamp.
-                </div>
-              ) : null}
-            </Modal.Body>
-            <Modal.Footer>
-              <Button variant="secondary" onClick={() => setShowStep4ExtentPicker(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                disabled={!selectedStep4ExtentCandidate}
-                onClick={() => {
-                  setPipelineRequest((prev) => ({
-                    ...prev,
-                    phenology_step3_rice_extent_tif: selectedStep4ExtentCandidate,
-                  }));
-                  setShowStep4ExtentPicker(false);
-                }}
-              >
-                Use Selected Extent
-              </Button>
-            </Modal.Footer>
-          </Modal>
+                      </label>
+                    ))}
+                  </div>
+                )}
+                {step4ExtentCandidates.length > 0 ? (
+                  <div className="mt-2 text-sm text-slate-500">
+                    Default selection is the latest dataset by creation timestamp.
+                  </div>
+                ) : null}
+              </div>
+              <DialogFooter>
+                <Button variant="secondary" onClick={() => setShowStep4ExtentPicker(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  disabled={!selectedStep4ExtentCandidate}
+                  onClick={() => {
+                    setPipelineRequest((prev) => ({
+                      ...prev,
+                      phenology_step3_rice_extent_tif: selectedStep4ExtentCandidate,
+                    }));
+                    setShowStep4ExtentPicker(false);
+                  }}
+                >
+                  Use Selected Extent
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
       </div>
       
     );
