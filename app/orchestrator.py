@@ -857,7 +857,7 @@ class PipelineOrchestrator:
         Enqueue step execution to RQ worker queue. Returns RQ job id on success.
         """
         from app.redis_client import get_queue
-        from app.rq_tasks import run_job_task
+        from app.rq_tasks import enqueue_kwargs, run_job_task
 
         qname = self._queue_for_step(step_type)
         q = get_queue(qname)
@@ -866,9 +866,7 @@ class PipelineOrchestrator:
             int(job.id),
             str(step_type),
             dict(config or {}),
-            job_timeout=-1,  # allow long geospatial/ML steps
-            result_ttl=86400,
-            failure_ttl=7 * 86400,
+            **enqueue_kwargs(),
         )
         return str(rq_job.id)
 

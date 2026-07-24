@@ -1376,7 +1376,7 @@ def create_job(
     enqueued = False
     try:
         from app.redis_client import get_queue
-        from app.rq_tasks import run_job_task
+        from app.rq_tasks import enqueue_kwargs, run_job_task
 
         queue_map = {
             "sentinel_download": "sentinel_download",
@@ -1393,9 +1393,7 @@ def create_job(
             int(job_obj.id),
             str(job.job_type),
             cfg,
-            job_timeout=-1,
-            result_ttl=86400,
-            failure_ttl=7 * 86400,
+            **enqueue_kwargs(),
         )
         md = dict(job_obj.job_metadata or {})
         md["rq_job_id"] = str(rq_job.id)
