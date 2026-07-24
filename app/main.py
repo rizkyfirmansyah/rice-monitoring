@@ -2231,7 +2231,8 @@ def get_config():
                 'REDIS', 'RQ', 'LOG', 'SENTINEL', 'RICE', 'SUB_PROVINCE',
                 'PROVINCE', 'SENSOR', 'FREQUENCY', 'INDEX', 'XGB',
                 'CDSE', 'OPENEO', 'DOMAIN', 'NGINX',
-                'PYTHON', 'BASE_ENV', 'REGENCIES', 'INFERENCE', 'GEOSERVER'
+                'PYTHON', 'BASE_ENV', 'REGENCIES', 'INFERENCE', 'GEOSERVER',
+                'S1_DOWNLOAD', 'S2_DOWNLOAD',
             ]):
                 env_vars[key] = os.environ[key]
 

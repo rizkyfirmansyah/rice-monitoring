@@ -39,7 +39,7 @@ const Navbar = () => {
 
   const geoserverWebUrl =
     import.meta.env.VITE_GEOSERVER_URL ||
-    `${window.location.protocol}//${window.location.hostname}:8080/geoserver`;
+    `${window.location.protocol}//${window.location.hostname}/geoserver`;
   const apiBase = String(API_BASE_URL || window.location.origin).replace(/\/$/, '');
   const swaggerDocsUrl = `${apiBase}/docs`;
   const redocDocsUrl = `${apiBase}/redoc`;

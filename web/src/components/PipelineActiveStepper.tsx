@@ -210,7 +210,7 @@ export default function PipelineActiveStepper({
             <p className="mt-0.5 text-xs text-slate-500">
               {targetLabel ? `Target: ${targetLabel}` : 'Select schedule inputs, then run a step or full pipeline'}
               {' · '}
-              Click any enabled step to trigger the matching sequential backend flow
+              Click any enabled step to review and confirm before running
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -260,7 +260,9 @@ export default function PipelineActiveStepper({
                 onClick={() => handlers[step.key]?.()}
                 title={
                   clickable
-                    ? `Run ${step.label}`
+                    ? step.key === 'ingest'
+                      ? `Review ${step.label}`
+                      : `Run ${step.label}`
                     : step.enabled
                       ? 'Step is busy'
                       : 'Complete prior inputs/steps to enable'

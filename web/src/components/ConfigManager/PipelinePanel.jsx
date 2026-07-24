@@ -15,6 +15,7 @@ import DeckGLGeoJsonMap from '../DeckGLGeoJsonMap';
 import FileExplorer, { mapDataApiItem } from '../FileExplorer';
 import AutomatedScheduleCard from '../AutomatedScheduleCard';
 import PipelineActiveStepper from '../PipelineActiveStepper';
+import Step1IngestConfirmModal from '../Step1IngestConfirmModal';
 
 export default function PipelinePanel({
   getGroupId,
@@ -69,6 +70,7 @@ export default function PipelinePanel({
   runStep3,
   runStep4,
   publishToGeoServer,
+  variables = {},
   availableStep1JobIds,
   availableStep2JobIds,
   availableStep3JobIds,
@@ -93,6 +95,7 @@ export default function PipelinePanel({
   const [expandedOutputItems, setExpandedOutputItems] = useState(new Set());
   const [isOutputsExpanded, setIsOutputsExpanded] = useState(false);
   const [isImageriesExpanded, setisImageriesExpanded] = useState(false);
+  const [showStep1Confirm, setShowStep1Confirm] = useState(false);
   const [showStep2Confirm, setShowStep2Confirm] = useState(false);
   const [showCleanupConfirm, setShowCleanupConfirm] = useState(false);
   const [cleanupToCancel, setCleanupToCancel] = useState(null);
@@ -436,6 +439,18 @@ export default function PipelinePanel({
 
   return (
     <div id={getGroupId('Master Pipeline')} className="config-group pipeline-group">
+      <Step1IngestConfirmModal
+        open={showStep1Confirm}
+        onOpenChange={setShowStep1Confirm}
+        pipelineRequest={pipelineRequest || {}}
+        variables={variables}
+        apiBaseUrl={API_BASE_URL || ''}
+        step1Loading={step1Loading}
+        pipelineLoading={pipelineLoading}
+        step1Status={step1Pipeline?.status || pipeline?.status || pipelineSummary?.status}
+        onRunIndividually={runStep1}
+        onRunPipeline={startMasterPipeline}
+      />
       <Dialog open={showStep2Confirm} onOpenChange={(open) => !open && setShowStep2Confirm(false)}>
         <DialogContent className="max-w-4xl">
           <DialogHeader>
@@ -894,7 +909,7 @@ export default function PipelinePanel({
               step3Loading={step3Loading}
               step4Loading={step4Loading}
               step5Loading={geoserverPublishing}
-              onRunStep1={runStep1}
+              onRunStep1={() => setShowStep1Confirm(true)}
               onRunStep2={() => setShowStep2Confirm(true)}
               onRunStep3={runStep3}
               onRunStep4={runStep4}

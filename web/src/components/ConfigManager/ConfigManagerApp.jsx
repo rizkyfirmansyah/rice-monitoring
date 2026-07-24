@@ -1666,6 +1666,7 @@ const ConfigManagerApp = () => {
               setAutoRunEnabled={setAutoRunEnabled}
               disableMasterSchedule={disableMasterSchedule}
               startMasterPipeline={startMasterPipeline}
+              variables={variables}
               runStep1={runStep1}
               runStep2={runStep2}
               runStep3={runStep3}
