@@ -226,6 +226,136 @@ def _pixel_admin_cache_path(paths: RiceMapperPaths, aoi_name: str) -> Path:
     return paths.results_dir / f"{aoi_name}_pixel_admin_lookup.parquet"
 
 
+def _pixel_id_list(pixel_ids: Optional[Any]) -> list[int]:
+    if pixel_ids is None:
+        return []
+    return (
+        pd.Series(pixel_ids, dtype="int64")
+        .dropna()
+        .astype("int64")
+        .unique()
+        .tolist()
+    )
+
+
+def _load_pixel_admin_cache(
+    cache_path: Path,
+    *,
+    required: set[str],
+    pixel_ids: Optional[Any] = None,
+) -> Optional[pd.DataFrame]:
+    try:
+        dset = ds.dataset(str(cache_path), format="parquet")
+        names = set(dset.schema.names or [])
+        if not required.issubset(names):
+            return None
+        cols = sorted(required)
+        pix = _pixel_id_list(pixel_ids)
+        if pix:
+            # Chunk isin() to keep Arrow filter planning cheap for large AOIs.
+            parts: list[pd.DataFrame] = []
+            step = 50000
+            for i in range(0, len(pix), step):
+                filt = ds.field("pixel_id").isin(pa.array(pix[i : i + step], type=pa.int64()))
+                part = dset.to_table(columns=cols, filter=filt).to_pandas()
+                if not part.empty:
+                    parts.append(part)
+            if not parts:
+                return pd.DataFrame(columns=cols)
+            out = pd.concat(parts, ignore_index=True)
+            return out.drop_duplicates("pixel_id")
+        return dset.to_table(columns=cols).to_pandas()
+    except Exception:
+        return None
+
+
+def _try_claim_admin_cache_lock(lock_path: Path, logger: Any) -> tuple[Optional[int], bool]:
+    """
+    Claim exclusive lock for pixel-admin cache build.
+
+    Reclaims locks left behind by OOM/SIGKILL (stale mtime or dead PID).
+    """
+    stale_s = max(60, int(config_store.get_int("PIXEL_ADMIN_CACHE_LOCK_STALE_SECONDS", 3600) or 3600))
+
+    def _claim() -> tuple[Optional[int], bool]:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode("utf-8"))
+            return fd, True
+        except FileExistsError:
+            return None, False
+
+    fd, ok = _claim()
+    if ok:
+        return fd, True
+
+    # Reclaim if lock is stale or owner PID is gone.
+    try:
+        age_s = time.time() - float(lock_path.stat().st_mtime)
+        owner_pid = None
+        try:
+            raw = lock_path.read_text(encoding="utf-8").strip()
+            owner_pid = int(raw) if raw else None
+        except Exception:
+            owner_pid = None
+        owner_alive = False
+        if owner_pid and owner_pid > 0:
+            try:
+                os.kill(owner_pid, 0)
+                owner_alive = True
+            except OSError:
+                owner_alive = False
+        if (not owner_alive) or age_s >= stale_s:
+            logger.warning(
+                f"[rice_mapper_lib] inference: reclaiming stale pixel-admin lock "
+                f"age_s={age_s:.0f} owner_pid={owner_pid} alive={owner_alive}"
+            )
+            try:
+                lock_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return _claim()
+    except Exception:
+        pass
+    return None, False
+
+
+def _sjoin_admin_chunk(
+    chunk: pd.DataFrame,
+    *,
+    transform: Any,
+    tpl_crs: Any,
+    reg: Optional[gpd.GeoDataFrame],
+    regency_field: str,
+    dist: Optional[gpd.GeoDataFrame],
+    district_field: str,
+    dist3: Optional[gpd.GeoDataFrame],
+    district_field_ind3: str,
+) -> pd.DataFrame:
+    rr = pd.to_numeric(chunk["row"], errors="coerce").fillna(-1).astype(np.int64).to_numpy()
+    cc = pd.to_numeric(chunk["col"], errors="coerce").fillna(-1).astype(np.int64).to_numpy()
+    xs, ys = rasterio.transform.xy(transform, rr, cc, offset="center")
+    pts = gpd.GeoDataFrame(
+        chunk[["pixel_id"]].copy(),
+        geometry=gpd.points_from_xy(xs, ys),
+        crs=tpl_crs,
+    )
+    out = chunk[["pixel_id"]].copy()
+    out["regency_name"] = ""
+    out["district_name"] = ""
+    out["district_name_3"] = ""
+    if reg is not None:
+        join = gpd.sjoin(pts, reg[[regency_field, "geometry"]], predicate="within", how="left")
+        out["regency_name"] = join[regency_field].fillna("").astype(str).values
+    if dist is not None:
+        join = gpd.sjoin(pts, dist[[district_field, "geometry"]], predicate="within", how="left")
+        out["district_name"] = join[district_field].fillna("").astype(str).map(_clean_cat).values
+    if dist3 is not None:
+        join = gpd.sjoin(pts, dist3[[district_field_ind3, "geometry"]], predicate="within", how="left")
+        out["district_name_3"] = join[district_field_ind3].fillna("").astype(str).map(_clean_cat).values
+    return out
+
+
 def _build_or_load_pixel_admin_lookup(
     *,
     paths: RiceMapperPaths,
@@ -240,28 +370,21 @@ def _build_or_load_pixel_admin_lookup(
     dist3_shp: Path,
     district_field_ind3: str,
     logger: Any,
+    pixel_ids: Optional[Any] = None,
 ) -> Optional[pd.DataFrame]:
     cache_path = _pixel_admin_cache_path(paths, aoi_name)
     lock_path = cache_path.with_suffix(cache_path.suffix + ".lock")
     required = {"pixel_id", "regency_name", "district_name", "district_name_3"}
     if cache_path.exists():
-        try:
-            dset = ds.dataset(str(cache_path), format="parquet")
-            if required.issubset(set(dset.schema.names or [])):
-                return dset.to_table(columns=sorted(required)).to_pandas()
-        except Exception:
-            pass
+        loaded = _load_pixel_admin_cache(cache_path, required=required, pixel_ids=pixel_ids)
+
+        if loaded is not None:
+            return loaded
 
     # Ensure only one worker builds admin cache. Others wait and then reuse it.
-    lock_fd = None
-    have_lock = False
-    try:
-        lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        have_lock = True
-        os.write(lock_fd, str(os.getpid()).encode("utf-8"))
+    lock_fd, have_lock = _try_claim_admin_cache_lock(lock_path, logger)
+    if have_lock:
         logger.info(f"[rice_mapper_lib] inference: building pixel-admin cache {cache_path}")
-    except FileExistsError:
-        have_lock = False
 
     if not have_lock:
         wait_s = int(config_store.get_int("PIXEL_ADMIN_CACHE_WAIT_SECONDS", 180))
@@ -269,15 +392,10 @@ def _build_or_load_pixel_admin_lookup(
         last_log = 0.0
         while time.time() - started < wait_s:
             if cache_path.exists():
-                try:
-                    dset = ds.dataset(str(cache_path), format="parquet")
-                    if required.issubset(set(dset.schema.names or [])):
-                        logger.info(
-                            f"[rice_mapper_lib] inference: reusing pixel-admin cache {cache_path}"
-                        )
-                        return dset.to_table(columns=sorted(required)).to_pandas()
-                except Exception:
-                    pass
+                loaded = _load_pixel_admin_cache(cache_path, required=required, pixel_ids=pixel_ids)
+                if loaded is not None:
+                    logger.info(f"[rice_mapper_lib] inference: reusing pixel-admin cache {cache_path}")
+                    return loaded
             now = time.time()
             if now - last_log >= 10:
                 logger.info(
@@ -298,35 +416,49 @@ def _build_or_load_pixel_admin_lookup(
         need = [c for c in ["pixel_id", "row", "col"] if c in set(dem_set.schema.names or [])]
         if len(need) < 3:
             return None
-        base = dem_set.to_table(columns=need).to_pandas().drop_duplicates("pixel_id")
-        if base.empty:
+        chunk_rows = max(10000, int(config_store.get_int("PIXEL_ADMIN_CACHE_CHUNK_ROWS", 200000) or 200000),)
+        reg = gpd.read_file(reg_shp).to_crs(tpl_crs) if reg_shp.exists() else None
+        dist = gpd.read_file(dist_shp).to_crs(tpl_crs) if dist_shp.exists() else None
+        dist3 = gpd.read_file(dist3_shp).to_crs(tpl_crs) if dist3_shp.exists() else None
+
+        parts: list[pd.DataFrame] = []
+        seen = 0
+        # Stream DEM coords so large AOIs never hold a full-AOI GeoDataFrame + 3 sjoins.
+        scanner = dem_set.scanner(columns=need, batch_size=chunk_rows)
+        for batch_i, batch in enumerate(scanner.to_batches(), start=1):
+            chunk = batch.to_pandas().drop_duplicates("pixel_id")
+            if chunk.empty:
+                continue
+            out_chunk = _sjoin_admin_chunk(
+                chunk,
+                transform=transform,
+                tpl_crs=tpl_crs,
+                reg=reg,
+                regency_field=regency_field,
+                dist=dist,
+                district_field=district_field,
+                dist3=dist3,
+                district_field_ind3=district_field_ind3,
+            )
+            parts.append(out_chunk)
+            seen += len(out_chunk)
+            logger.info(
+                f"[rice_mapper_lib] inference: pixel-admin cache progress "
+                f"batch={batch_i} rows={seen} chunk_rows={chunk_rows}"
+            )
+            del chunk, out_chunk
+        
+        if not parts:
             return None
-        rr = pd.to_numeric(base["row"], errors="coerce").fillna(-1).astype(np.int64).to_numpy()
-        cc = pd.to_numeric(base["col"], errors="coerce").fillna(-1).astype(np.int64).to_numpy()
-        xs, ys = rasterio.transform.xy(transform, rr, cc, offset="center")
-        pts = gpd.GeoDataFrame(base[["pixel_id", "row", "col"]], geometry=gpd.points_from_xy(xs, ys), crs=tpl_crs)
-
-        out = base[["pixel_id"]].copy()
-        out["regency_name"] = ""
-        out["district_name"] = ""
-        out["district_name_3"] = ""
-
-        if reg_shp.exists():
-            reg = gpd.read_file(reg_shp).to_crs(tpl_crs)
-            join = gpd.sjoin(pts, reg[[regency_field, "geometry"]], predicate="within", how="left")
-            out["regency_name"] = join[regency_field].fillna("").astype(str).values
-        if dist_shp.exists():
-            dist = gpd.read_file(dist_shp).to_crs(tpl_crs)
-            join = gpd.sjoin(pts, dist[[district_field, "geometry"]], predicate="within", how="left")
-            out["district_name"] = join[district_field].fillna("").astype(str).map(_clean_cat).values
-        if dist3_shp.exists():
-            dist3 = gpd.read_file(dist3_shp).to_crs(tpl_crs)
-            join = gpd.sjoin(pts, dist3[[district_field_ind3, "geometry"]], predicate="within", how="left")
-            out["district_name_3"] = join[district_field_ind3].fillna("").astype(str).map(_clean_cat).values
-
+        out = pd.concat(parts, ignore_index=True).drop_duplicates("pixel_id")
+        del parts
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         out.to_parquet(cache_path, index=False)
         logger.info(f"[rice_mapper_lib] inference: wrote pixel-admin lookup cache {cache_path} rows={len(out)}")
+        pix = _pixel_id_list(pixel_ids)
+        if pix:
+            want = set(pix)
+            out = out[out["pixel_id"].isin(want)].copy()
         return out
     except Exception as e:
         logger.warning(f"[rice_mapper_lib] inference: failed to build pixel-admin cache: {e}")
@@ -516,6 +648,7 @@ def run_inference_slice(
     agg = gb.agg(agg_dict)
     agg.columns = ["_".join([str(x) for x in col if x != ""]).strip("_") for col in agg.columns.to_flat_index()]
     agg = agg.reset_index()
+    del df, gb
 
     # fallback row/col if missing (only valid if pixel_id encodes row*W+col)
     if "row" not in agg.columns or "col" not in agg.columns:
@@ -525,15 +658,26 @@ def run_inference_slice(
         agg["col"] = (pid % W).astype(np.int32)
 
     # DEM merge + categorical bins + one-hot
+    slice_pixel_ids = _pixel_id_list(agg["pixel_id"])
     if dem_p.exists():
         dem_set = ds.dataset(str(dem_p), format="parquet")
         dem_schema = set(dem_set.schema.names or [])
         dem_id_col = _resolve_id_column(dem_schema)
         if dem_id_col is None:
             log.warning(f"[rice_mapper_lib] inference: DEM parquet has no id column; skipping DEM merge: {dem_p}")
+        elif not slice_pixel_ids:
+            log.warning(f"[rice_mapper_lib] inference: no pixel_ids for DEM merge; skipping")
         else:
             dem_cols = [c for c in [dem_id_col, "elevation", "slope_deg", "slope_pct", "row", "col"] if c in dem_schema]
-            dem = dem_set.to_table(columns=dem_cols).to_pandas()
+            dem_parts: list[pd.DataFrame] = []
+            step = 50000
+            for i in range(0, len(slice_pixel_ids), step):
+                filt = ds.field(dem_id_col).isin(
+                    pa.array(slice_pixel_ids[i : i + step], type=pa.int64())
+                )
+                dem_parts.append(dem_set.to_table(columns=dem_cols, filter=filt).to_pandas())
+            dem = pd.concat(dem_parts, ignore_index=True) if dem_parts else pd.DataFrame(columns=dem_cols)
+            del dem_parts
             if dem_id_col != "pixel_id":
                 dem = dem.rename(columns={dem_id_col: "pixel_id"})
             dem["pixel_id"] = pd.to_numeric(dem["pixel_id"], errors="coerce")
@@ -551,6 +695,7 @@ def run_inference_slice(
                 sp = dem["slope_deg"].astype("float64")
                 dem["slope_cat"] = np.select([(sp <= 5), (sp <= 15)], [1, 2], default=3).astype("float32")
             agg = agg.merge(dem, on="pixel_id", how="left")
+            del dem
             elev_oh = _one_hot_fixed(agg.get("elev_cat", np.nan), "elevcat", [1, 2, 3])
             slope_oh = _one_hot_fixed(agg.get("slope_cat", np.nan), "slopecat", [1, 2, 3])
             agg = pd.concat([agg, elev_oh, slope_oh], axis=1)
@@ -569,6 +714,7 @@ def run_inference_slice(
         dist3_shp=dist3_shp,
         district_field_ind3=district_field_ind3,
         logger=log,
+        pixel_ids=slice_pixel_ids,
     )
     if admin_lookup is not None and not admin_lookup.empty:
         agg = agg.merge(admin_lookup, on="pixel_id", how="left")
