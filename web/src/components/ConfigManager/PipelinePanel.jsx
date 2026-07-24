@@ -16,6 +16,7 @@ import FileExplorer, { mapDataApiItem } from '../FileExplorer';
 import AutomatedScheduleCard from '../AutomatedScheduleCard';
 import PipelineActiveStepper from '../PipelineActiveStepper';
 import Step1IngestConfirmModal from '../Step1IngestConfirmModal';
+import Step3PhenologyConfirmModal from '../Step3PhenologyConfirmModal';
 
 export default function PipelinePanel({
   getGroupId,
@@ -97,6 +98,7 @@ export default function PipelinePanel({
   const [isImageriesExpanded, setisImageriesExpanded] = useState(false);
   const [showStep1Confirm, setShowStep1Confirm] = useState(false);
   const [showStep2Confirm, setShowStep2Confirm] = useState(false);
+  const [showStep3Confirm, setShowStep3Confirm] = useState(false);
   const [showCleanupConfirm, setShowCleanupConfirm] = useState(false);
   const [cleanupToCancel, setCleanupToCancel] = useState(null);
   const [imageriesTree, setimageriesTree] = useState(() => new Map());
@@ -450,6 +452,15 @@ export default function PipelinePanel({
         step1Status={step1Pipeline?.status || pipeline?.status || pipelineSummary?.status}
         onRunIndividually={runStep1}
         onRunPipeline={startMasterPipeline}
+      />
+      <Step3PhenologyConfirmModal
+        open={showStep3Confirm}
+        onOpenChange={setShowStep3Confirm}
+        pipelineRequest={pipelineRequest || {}}
+        step3Loading={step3Loading}
+        step3Status={step3Pipeline?.status}
+        step3Completed={step3Completed}
+        onConfirmRun={runStep3}
       />
       <Dialog open={showStep2Confirm} onOpenChange={(open) => !open && setShowStep2Confirm(false)}>
         <DialogContent className="max-w-4xl">
@@ -911,7 +922,7 @@ export default function PipelinePanel({
               step5Loading={geoserverPublishing}
               onRunStep1={() => setShowStep1Confirm(true)}
               onRunStep2={() => setShowStep2Confirm(true)}
-              onRunStep3={runStep3}
+              onRunStep3={() => setShowStep3Confirm(true)}
               onRunStep4={runStep4}
               onRunStep5={publishToGeoServer}
               onCancelPipeline={() => {

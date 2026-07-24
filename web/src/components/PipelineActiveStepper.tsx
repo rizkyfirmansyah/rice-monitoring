@@ -260,7 +260,7 @@ export default function PipelineActiveStepper({
                 onClick={() => handlers[step.key]?.()}
                 title={
                   clickable
-                    ? step.key === 'ingest'
+                    ? step.key === 'ingest' || step.key === 'model'
                       ? `Review ${step.label}`
                       : `Run ${step.label}`
                     : step.enabled
