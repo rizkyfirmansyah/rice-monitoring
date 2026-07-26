@@ -10,6 +10,10 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { slugifyAoiNames } from '@/components/ConfigManager/utils';
+import PipelineJobIdSelect, {
+  canConfirmWithJobId,
+  type PipelineJobOption,
+} from '@/components/PipelineJobIdSelect';
 import { cn } from '@/lib/utils';
 
 const DEFAULT_FLOODED_THRESHOLDS = {
@@ -36,6 +40,9 @@ type Step3PhenologyConfirmModalProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   pipelineRequest: PipelineRequestLike;
+  availableStep2JobIds?: PipelineJobOption[];
+  selectedStep2JobId?: string | null;
+  setSelectedStep2JobId?: (value: string | null) => void;
   step3Loading?: boolean;
   step3Status?: string | null;
   step3Completed?: boolean;
@@ -55,6 +62,9 @@ export default function Step3PhenologyConfirmModal({
   open,
   onOpenChange,
   pipelineRequest,
+  availableStep2JobIds = [],
+  selectedStep2JobId = null,
+  setSelectedStep2JobId,
   step3Loading = false,
   step3Status = null,
   step3Completed = false,
@@ -85,6 +95,7 @@ export default function Step3PhenologyConfirmModal({
     return `phenology_${slug}_${year}.tif`;
   }, [aoiNames, year]);
 
+  const canConfirm = canConfirmWithJobId(availableStep2JobIds, selectedStep2JobId);
   const status = String(step3Status || '').toLowerCase();
   const statusCompleted = step3Completed || ['completed', 'success'].includes(status);
   const statusRunning = ['running', 'pending'].includes(status) || step3Loading;
@@ -113,6 +124,14 @@ export default function Step3PhenologyConfirmModal({
           <p className="text-sm text-slate-600">
             Evaluates crop growth stages across time-series stacks using calibrated rule-based thresholds.
           </p>
+
+          <PipelineJobIdSelect
+            label="Step 2 Job / Pipeline ID"
+            options={availableStep2JobIds}
+            value={selectedStep2JobId}
+            onChange={(v) => setSelectedStep2JobId?.(v)}
+            helperText="Required when prior Step 2 preprocessing runs exist."
+          />
 
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -177,7 +196,7 @@ export default function Step3PhenologyConfirmModal({
             <Button
               type="button"
               className="bg-blue-600 text-white hover:bg-blue-700"
-              disabled={step3Loading}
+              disabled={step3Loading || !canConfirm}
               onClick={() => {
                 onOpenChange(false);
                 onConfirmRun();

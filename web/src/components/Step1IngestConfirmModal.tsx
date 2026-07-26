@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { formatMonths } from '@/components/ConfigManager/utils';
 import { cn } from '@/lib/utils';
 
@@ -18,12 +19,14 @@ type PipelineRequestLike = {
   months?: number[];
   collection?: string[] | string;
   s2_l2a_ndvi_enabled?: boolean;
+  phenology_processing_enabled?: boolean;
 };
 
 type Step1IngestConfirmModalProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   pipelineRequest: PipelineRequestLike;
+  setPipelineRequest?: (updater: (prev: any) => any) => void;
   variables?: Record<string, string | number | boolean | null | undefined>;
   apiBaseUrl?: string;
   step1Loading?: boolean;
@@ -96,6 +99,7 @@ export default function Step1IngestConfirmModal({
   open,
   onOpenChange,
   pipelineRequest,
+  setPipelineRequest,
   variables = {},
   apiBaseUrl = '',
   step1Loading = false,
@@ -245,6 +249,31 @@ export default function Step1IngestConfirmModal({
             <span className="font-bold">Outputs:</span> Raw <code className="rounded bg-white px-1.5 py-0.5 text-xs">.SAFE</code>{' '}
             / <code className="rounded bg-white px-1.5 py-0.5 text-xs">.zip</code> products and HLS tiles under{' '}
             <code className="rounded bg-white px-1.5 py-0.5 font-mono text-xs">/app/data/</code>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="mb-2 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+              Full pipeline options
+            </div>
+            <CheckboxField
+              id="step1-include-phenology"
+              checked={!!pipelineRequest.phenology_processing_enabled}
+              disabled={!setPipelineRequest}
+              label={
+                <span>
+                  <span className="font-semibold text-slate-800">Include phenology model (optional)</span>
+                  <span className="mt-0.5 block text-xs font-normal text-slate-500">
+                    When on: 1 → 2 → 3 → 4 (phenology) → publish. When off: 1 → 2 → 3 → publish.
+                  </span>
+                </span>
+              }
+              onChange={(checked) =>
+                setPipelineRequest?.((prev) => ({
+                  ...prev,
+                  phenology_processing_enabled: checked,
+                }))
+              }
+            />
           </div>
         </div>
 

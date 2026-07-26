@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -17,6 +17,9 @@ import AutomatedScheduleCard from '../AutomatedScheduleCard';
 import PipelineActiveStepper from '../PipelineActiveStepper';
 import Step1IngestConfirmModal from '../Step1IngestConfirmModal';
 import Step3PhenologyConfirmModal from '../Step3PhenologyConfirmModal';
+import Step4ClassificationConfirmModal from '../Step4ClassificationConfirmModal';
+import Step5PublishConfirmModal from '../Step5PublishConfirmModal';
+import PipelineJobIdSelect, { canConfirmWithJobId } from '../PipelineJobIdSelect';
 
 export default function PipelinePanel({
   getGroupId,
@@ -99,6 +102,8 @@ export default function PipelinePanel({
   const [showStep1Confirm, setShowStep1Confirm] = useState(false);
   const [showStep2Confirm, setShowStep2Confirm] = useState(false);
   const [showStep3Confirm, setShowStep3Confirm] = useState(false);
+  const [showStep4Confirm, setShowStep4Confirm] = useState(false);
+  const [showStep5Confirm, setShowStep5Confirm] = useState(false);
   const [showCleanupConfirm, setShowCleanupConfirm] = useState(false);
   const [cleanupToCancel, setCleanupToCancel] = useState(null);
   const [imageriesTree, setimageriesTree] = useState(() => new Map());
@@ -439,12 +444,48 @@ export default function PipelinePanel({
     return { files, bytes, sizeStr };
   }, [imageriesTree]);
 
+  const step2CanConfirm = canConfirmWithJobId(availableStep1JobIds, selectedStep1JobId);
+
+  const loadStep5DatasetCandidates = useCallback(async (datasetSource) => {
+    const source = String(datasetSource || 'inference').toLowerCase() === 'phenology' ? 'phenology' : 'inference';
+    const resp = await fetch(`${API_BASE_URL || ''}/api/results/${source}`);
+    if (!resp.ok) {
+      throw new Error(`Failed to load ${source} outputs (${resp.status})`);
+    }
+    const payload = await resp.json();
+    const items = Array.isArray(payload?.items) ? payload.items : [];
+    const parseTs = (value) => {
+      const t = value ? Date.parse(String(value)) : NaN;
+      return Number.isFinite(t) ? t : 0;
+    };
+    const candidates = items
+      .filter((it) => !it?.is_dir && (
+        source === 'phenology'
+          ? /\.(tif|gpkg)$/i.test(String(it?.path || ''))
+          : /_class_xgb\.tif$/i.test(String(it?.path || ''))
+      ))
+      .map((it) => ({
+        relativePath: String(it.path || ''),
+        name: String(it.path || '').split('/').pop(),
+        createdAt: it?.created_at ? String(it.created_at) : '',
+        modifiedAt: it?.modified_at ? String(it.modified_at) : '',
+      }))
+      .filter((it) => it.relativePath);
+    candidates.sort((a, b) => {
+      const bScore = parseTs(b.createdAt) || parseTs(b.modifiedAt);
+      const aScore = parseTs(a.createdAt) || parseTs(a.modifiedAt);
+      return bScore - aScore;
+    });
+    return candidates;
+  }, []);
+
   return (
     <div id={getGroupId('Master Pipeline')} className="config-group pipeline-group">
       <Step1IngestConfirmModal
         open={showStep1Confirm}
         onOpenChange={setShowStep1Confirm}
         pipelineRequest={pipelineRequest || {}}
+        setPipelineRequest={setPipelineRequest}
         variables={variables}
         apiBaseUrl={API_BASE_URL || ''}
         step1Loading={step1Loading}
@@ -457,10 +498,38 @@ export default function PipelinePanel({
         open={showStep3Confirm}
         onOpenChange={setShowStep3Confirm}
         pipelineRequest={pipelineRequest || {}}
+        availableStep2JobIds={availableStep2JobIds}
+        selectedStep2JobId={selectedStep2JobId}
+        setSelectedStep2JobId={setSelectedStep2JobId}
         step3Loading={step3Loading}
         step3Status={step3Pipeline?.status}
         step3Completed={step3Completed}
         onConfirmRun={runStep3}
+      />
+      <Step4ClassificationConfirmModal
+        open={showStep4Confirm}
+        onOpenChange={setShowStep4Confirm}
+        pipelineRequest={pipelineRequest || {}}
+        availableStep3JobIds={availableStep3JobIds}
+        selectedStep3JobId={selectedStep3JobId}
+        setSelectedStep3JobId={setSelectedStep3JobId}
+        step4Loading={step4Loading}
+        step4Status={step4Pipeline?.status}
+        step4Completed={step4Completed}
+        onConfirmRun={runStep4}
+      />
+      <Step5PublishConfirmModal
+        open={showStep5Confirm}
+        onOpenChange={setShowStep5Confirm}
+        availableStep3JobIds={availableStep3JobIds}
+        selectedStep3JobId={selectedStep3JobId}
+        setSelectedStep3JobId={setSelectedStep3JobId}
+        hasPublishableInferenceTifs={hasPublishableInferenceTifs}
+        hasPublishablePhenologyTifs={hasPublishablePhenologyTifs}
+        phenologyProcessingEnabled={!!pipelineRequest?.phenology_processing_enabled}
+        publishing={geoserverPublishing}
+        onConfirmPublish={publishToGeoServer}
+        loadDatasetCandidates={loadStep5DatasetCandidates}
       />
       <Dialog open={showStep2Confirm} onOpenChange={(open) => !open && setShowStep2Confirm(false)}>
         <DialogContent className="max-w-4xl">
@@ -468,6 +537,16 @@ export default function PipelinePanel({
             <DialogTitle>Confirm Step 2: RS Preprocessing</DialogTitle>
           </DialogHeader>
           <div className="max-h-[70vh] overflow-y-auto pr-1">
+            <div className="mb-3">
+              <PipelineJobIdSelect
+                label="Step 1 Job / Pipeline ID"
+                options={availableStep1JobIds}
+                value={selectedStep1JobId}
+                onChange={(v) => setSelectedStep1JobId?.(v)}
+                helperText="Required when prior Step 1 download runs exist."
+              />
+            </div>
+
             <div className="mb-3">
               <div className="mb-2 font-semibold">Selected collections</div>
               <div className="flex flex-wrap gap-2">
@@ -613,19 +692,13 @@ export default function PipelinePanel({
                 )}
               </div>
             </div>
-
-            {selectedStep1JobId && (
-              <div className="mt-3">
-                <div className="mb-1 font-semibold">Step 1 job</div>
-                <code>{selectedStep1JobId}</code>
-              </div>
-            )}
           </div>
           <DialogFooter>
             <Button variant="secondary" onClick={() => setShowStep2Confirm(false)}>
               Cancel
             </Button>
             <Button
+              disabled={!step2CanConfirm || step2Loading}
               onClick={() => {
                 setShowStep2Confirm(false);
                 runStep2();
@@ -908,6 +981,7 @@ export default function PipelinePanel({
                   Array.isArray(pipelineRequest?.months) &&
                   pipelineRequest.months.length > 0,
               )}
+              phenologyOptionalEnabled={!!pipelineRequest?.phenology_processing_enabled}
               step1Enabled={!step1Loading}
               step2Enabled={step2Enabled && !step2Loading}
               step3Enabled={step3Enabled && !step3Loading}
@@ -923,8 +997,8 @@ export default function PipelinePanel({
               onRunStep1={() => setShowStep1Confirm(true)}
               onRunStep2={() => setShowStep2Confirm(true)}
               onRunStep3={() => setShowStep3Confirm(true)}
-              onRunStep4={runStep4}
-              onRunStep5={publishToGeoServer}
+              onRunStep4={() => setShowStep4Confirm(true)}
+              onRunStep5={() => setShowStep5Confirm(true)}
               onCancelPipeline={() => {
                 const active =
                   pipeline ||

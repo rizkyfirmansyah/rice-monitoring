@@ -90,6 +90,7 @@ type PipelineActiveStepperProps = {
   recentPipelines?: PipelineLike[];
   targetLabel?: string;
   canTriggerSteps?: boolean;
+  phenologyOptionalEnabled?: boolean;
   step1Enabled?: boolean;
   step2Enabled?: boolean;
   step3Enabled?: boolean;
@@ -115,6 +116,7 @@ export default function PipelineActiveStepper({
   recentPipelines = [],
   targetLabel,
   canTriggerSteps = false,
+  phenologyOptionalEnabled = false,
   step1Enabled = true,
   step2Enabled = false,
   step3Enabled = false,
@@ -210,7 +212,11 @@ export default function PipelineActiveStepper({
             <p className="mt-0.5 text-xs text-slate-500">
               {targetLabel ? `Target: ${targetLabel}` : 'Select schedule inputs, then run a step or full pipeline'}
               {' · '}
-              Click any enabled step to review and confirm before running
+              {phenologyOptionalEnabled
+                ? 'Phenology (Step 4) included in full pipeline'
+                : 'Phenology (Step 4) optional — enable in schedule / Run Pipeline Now'}
+              {' · '}
+              Click any enabled step to review Job ID and confirm
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -260,7 +266,11 @@ export default function PipelineActiveStepper({
                 onClick={() => handlers[step.key]?.()}
                 title={
                   clickable
-                    ? step.key === 'ingest' || step.key === 'model'
+                    ? step.key === 'ingest' ||
+                      step.key === 'preprocess' ||
+                      step.key === 'model' ||
+                      step.key === 'classify' ||
+                      step.key === 'publish'
                       ? `Review ${step.label}`
                       : `Run ${step.label}`
                     : step.enabled
@@ -283,7 +293,14 @@ export default function PipelineActiveStepper({
                 ) : (
                   <Circle className="h-4 w-4 text-slate-300" />
                 )}
-                <span className="font-bold leading-snug text-slate-800">{step.label}</span>
+                <span className="font-bold leading-snug text-slate-800">
+                  {step.label}
+                  {step.key === 'classify' ? (
+                    <span className="ml-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      {phenologyOptionalEnabled ? '' : '(optional)'}
+                    </span>
+                  ) : null}
+                </span>
                 <span
                   className={cn(
                     'font-mono text-[10px] font-medium',

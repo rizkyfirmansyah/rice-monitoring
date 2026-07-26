@@ -44,6 +44,7 @@ type AutomatedScheduleCardProps = {
     collection?: string[];
     include_training?: boolean;
     s2_l2a_ndvi_enabled?: boolean;
+    phenology_processing_enabled?: boolean;
   };
   setPipelineRequest: (updater: (prev: any) => any) => void;
   scheduleTime: string;
@@ -172,6 +173,7 @@ export default function AutomatedScheduleCard({
   }, [pipelineRequest.months]);
 
   const includeTraining = pipelineRequest.include_training !== false;
+  const includePhenology = !!pipelineRequest.phenology_processing_enabled;
 
   const frequency = String(clampFrequencyDays(pipelineRequest.frequency));
   const cadenceValue = CADENCE_OPTIONS.some((o) => o.value === frequency) ? frequency : frequency;
@@ -272,7 +274,9 @@ export default function AutomatedScheduleCard({
           title={
             !canRunNow
               ? 'Select target region, year, and at least one month first'
-              : 'Run automatically (all sequential steps)'
+              : includePhenology
+                ? 'Run full pipeline including optional phenology (1→2→3→4→publish)'
+                : 'Run pipeline without phenology (1→2→3→publish)'
           }
           onClick={handleRunNow}
         >
@@ -519,6 +523,31 @@ export default function AutomatedScheduleCard({
                 label="Include training step"
                 onChange={(checked) =>
                   setPipelineRequest((prev) => ({ ...prev, include_training: checked }))
+                }
+              />
+            </div>
+          </div>
+
+          <div className="md:col-span-2">
+            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-slate-500">
+              Phenology (optional)
+            </label>
+            <div className="flex min-h-9 items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <CheckboxField
+                id="include-phenology-step"
+                checked={includePhenology}
+                label={
+                  <span>
+                    <span className="font-medium">Include phenology model in Run Pipeline Now</span>
+                    <span className="mt-0.5 block text-[11px] font-normal text-slate-500">
+                      {includePhenology
+                        ? 'Flow: 1 → 2 → 3 → 4 (phenology classification) → publish'
+                        : 'Flow: 1 → 2 → 3 → publish (skips Step 4 phenology)'}
+                    </span>
+                  </span>
+                }
+                onChange={(checked) =>
+                  setPipelineRequest((prev) => ({ ...prev, phenology_processing_enabled: checked }))
                 }
               />
             </div>
