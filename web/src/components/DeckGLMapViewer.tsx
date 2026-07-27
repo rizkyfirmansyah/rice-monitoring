@@ -166,7 +166,7 @@ function createBasemapLayer(basemapId: BasemapId) {
       id: 'google-satellite-basemap',
       data: 'google-satellite',
       minZoom: 0,
-      maxZoom: 20,
+      maxZoom: 21,
       tileSize: 256,
       getTileData: ({ index, signal }) => {
         const { x, y, z } = index;
@@ -187,7 +187,7 @@ function createBasemapLayer(basemapId: BasemapId) {
     id: 'osm-basemap',
     data: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     minZoom: 0,
-    maxZoom: 20,
+    maxZoom: 21,
     tileSize: 256,
     renderSubLayers: (props) => {
       const { boundingBox } = props.tile;
@@ -205,7 +205,7 @@ function createWmsTileLayer(layerId: string, wmsUrl: string, extent: [number, nu
     id: `wms-${layerId.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
     data: wmsUrl,
     minZoom: 0,
-    maxZoom: 18,
+    maxZoom: 21,
     tileSize: 256,
     extent,
     getTileData: async ({ bbox: tileBbox, signal }) => {
