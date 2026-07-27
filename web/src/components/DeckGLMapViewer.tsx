@@ -9,7 +9,16 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { CheckboxField } from '@/components/ui/checkbox-field';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { cn } from '@/lib/utils';
+
+export type BasemapId = 'osm' | 'google-satellite';
 
 export type WmsLayerOption = {
   value: string;
@@ -41,7 +50,7 @@ type DeckGLMapViewerProps = {
 };
 
 /** Bali island extent (EPSG:4326) — map is constrained to this region. */
-export const BALI_BBOX: [number, number, number, number] = [114.4, -8.9, 115.75, -8.0];
+export const BALI_BBOX: [number, number, number, number] = [113.8, -7.6, 116.36, -9.2];
 
 const BALI_MAX_BOUNDS: [[number, number], [number, number]] = [
   [BALI_BBOX[0], BALI_BBOX[1]],
@@ -108,12 +117,77 @@ function resolveBrowserWmsUrl(configured?: string, workspace = 'rice_monitoring'
   return `/geoserver/${workspace}/wms`;
 }
 
-function createOsmBasemapLayer() {
+const GOOGLE_SATELLITE_SUBDOMAINS = ['mt0', 'mt1', 'mt2', 'mt3'] as const;
+
+const BASEMAP_OPTIONS: { id: BasemapId; label: string }[] = [
+  { id: 'osm', label: 'OpenStreetMap' },
+  { id: 'google-satellite', label: 'Google Satellite' },
+];
+
+function resolveGoogleSatelliteTileUrl(x: number, y: number, z: number): string {
+  const template =
+    (import.meta.env.VITE_GOOGLE_SATELLITE_TILE_URL as string | undefined)?.trim() ||
+    'https://{s}.google.com/vt/lyrs=s&hl=en&x={x}&y={y}&z={z}';
+  const sub = GOOGLE_SATELLITE_SUBDOMAINS[(x + y) % GOOGLE_SATELLITE_SUBDOMAINS.length];
+  return template.replace('{s}', sub).replace('{x}', String(x)).replace('{y}', String(y)).replace('{z}', String(z));
+}
+
+function loadTileImageBitmap(url: string, signal?: AbortSignal): Promise<ImageBitmap> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      img.src = '';
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+
+    img.onload = () => {
+      cleanup();
+      createImageBitmap(img).then(resolve).catch(reject);
+    };
+    img.onerror = () => {
+      cleanup();
+      reject(new Error(`Failed to load tile: ${url}`));
+    };
+
+    signal?.addEventListener('abort', onAbort);
+    img.src = url;
+  });
+}
+
+function createBasemapLayer(basemapId: BasemapId) {
+  if (basemapId === 'google-satellite') {
+    return new TileLayer({
+      id: 'google-satellite-basemap',
+      data: 'google-satellite',
+      minZoom: 0,
+      maxZoom: 20,
+      tileSize: 256,
+      getTileData: ({ index, signal }) => {
+        const { x, y, z } = index;
+        return loadTileImageBitmap(resolveGoogleSatelliteTileUrl(x, y, z), signal);
+      },
+      renderSubLayers: (props) => {
+        const { boundingBox } = props.tile;
+        return new BitmapLayer(props, {
+          data: undefined,
+          image: props.data,
+          bounds: [boundingBox[0][0], boundingBox[0][1], boundingBox[1][0], boundingBox[1][1]],
+        });
+      },
+    });
+  }
+
   return new TileLayer({
     id: 'osm-basemap',
     data: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     minZoom: 0,
-    maxZoom: 19,
+    maxZoom: 20,
     tileSize: 256,
     renderSubLayers: (props) => {
       const { boundingBox } = props.tile;
@@ -297,6 +371,7 @@ export default function DeckGLMapViewer({
   const [identityHtml, setIdentityHtml] = useState('');
   const [identityError, setIdentityError] = useState('');
   const [clickCoordinate, setClickCoordinate] = useState<[number, number] | null>(null);
+  const [basemapId, setBasemapId] = useState<BasemapId>('osm');
 
   const loadGeoserverLayers = async () => {
     if (!syncFromGeoserver) return;
@@ -387,10 +462,10 @@ export default function DeckGLMapViewer({
   const mapExtent = BALI_BBOX;
 
   const deckLayers = useMemo(() => {
-    const osm = createOsmBasemapLayer();
+    const basemap = createBasemapLayer(basemapId);
     const overlays = activeLayers.map((layerId) => createWmsTileLayer(layerId, wmsUrl, mapExtent));
-    return [osm, ...overlays];
-  }, [activeLayers, wmsUrl, mapExtent]);
+    return [basemap, ...overlays];
+  }, [activeLayers, basemapId, wmsUrl, mapExtent]);
 
   const toggleLayer = (layerId: string, enabled: boolean) => {
     setActiveLayers((prev) => {
@@ -512,6 +587,21 @@ export default function DeckGLMapViewer({
           <CardDescription className="text-xs text-slate-500">{description}</CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2">
+            <label className="whitespace-nowrap text-xs text-slate-500">Basemap:</label>
+            <Select value={basemapId} onValueChange={(value) => setBasemapId(value as BasemapId)}>
+              <SelectTrigger className="h-9 w-[11.5rem] border-slate-200 bg-white text-xs">
+                <SelectValue placeholder="Select basemap" />
+              </SelectTrigger>
+              <SelectContent>
+                {BASEMAP_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.id} value={opt.id} className="text-xs">
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <Button
             type="button"
             variant={identifyEnabled ? 'default' : 'outline'}
@@ -674,7 +764,13 @@ export default function DeckGLMapViewer({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-500 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-500 md:grid-cols-4">
+          <div>
+            <span className="text-slate-400">Basemap:</span>{' '}
+            <span className="text-slate-800">
+              {BASEMAP_OPTIONS.find((b) => b.id === basemapId)?.label || basemapId}
+            </span>
+          </div>
           <div>
             <span className="text-slate-400">Active layers:</span>{' '}
             <span className="text-slate-800">
