@@ -122,7 +122,6 @@ export default function PipelinePanel({
   const [selectingTrainingSamples, setSelectingTrainingSamples] = useState(false);
   const [selectedTrainingSamplesPath, setSelectedTrainingSamplesPath] = useState('');
   const [previewLayer, setPreviewLayer] = useState('');
-  const [previewBbox, setPreviewBbox] = useState(null);
   const [dataTreeNodes, setDataTreeNodes] = useState([]);
   const [dataTreeBaseDir, setDataTreeBaseDir] = useState('/app/data');
   const [dataTreeLoading, setDataTreeLoading] = useState(false);
@@ -178,13 +177,12 @@ export default function PipelinePanel({
     }
   };
 
-  const handlePreviewLayer = (layerName, bboxStr) => {
+  const handlePreviewLayer = (layerName) => {
     let qualified = String(layerName || '');
     if (qualified && !qualified.includes(':')) {
       qualified = `rice_monitoring:${qualified}`;
     }
     setPreviewLayer(qualified);
-    setPreviewBbox(bboxStr || null);
     const el = document.getElementById('mapPreviewCard');
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
@@ -1020,7 +1018,6 @@ export default function PipelinePanel({
               layers={wmsLayerOptions}
               selectedLayer={previewLayer || undefined}
               onLayerChange={(layer) => setPreviewLayer(layer)}
-              bbox={previewBbox}
               workspace="rice_monitoring"
               apiBaseUrl={API_BASE_URL || ''}
               syncFromGeoserver

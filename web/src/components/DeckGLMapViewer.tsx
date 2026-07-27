@@ -1,19 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import DeckGL from '@deck.gl/react';
 import { BitmapLayer } from '@deck.gl/layers';
 import { TileLayer } from '@deck.gl/geo-layers';
-import type { MapViewState } from '@deck.gl/core';
-import { Loader2, MapPin, RefreshCw } from 'lucide-react';
+import { MapView, WebMercatorViewport } from '@deck.gl/core';
+import type { MapViewState, PickingInfo } from '@deck.gl/core';
+import { Crosshair, Loader2, MapPin, Maximize2, MousePointer2, RefreshCw } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { cn } from '@/lib/utils';
 
 export type WmsLayerOption = {
@@ -24,9 +19,15 @@ export type WmsLayerOption = {
   store?: string;
 };
 
+type IdentityFeature = {
+  layer: string;
+  properties: Record<string, unknown>;
+};
+
 type DeckGLMapViewerProps = {
   /** Optional extra/pipeline layers merged with GeoServer workspace layers. */
   layers?: WmsLayerOption[];
+  /** Ensures this layer is enabled in the multi-layer list. */
   selectedLayer?: string;
   onLayerChange?: (layerName: string) => void;
   wmsBaseUrl?: string;
@@ -34,23 +35,22 @@ type DeckGLMapViewerProps = {
   className?: string;
   title?: string;
   description?: string;
-  /** GeoServer workspace to sync (default rice_monitoring). */
   workspace?: string;
-  /** API base used to fetch /api/geoserver/layers. */
   apiBaseUrl?: string;
-  /** When true (default), auto-load layers from GeoServer. */
   syncFromGeoserver?: boolean;
 };
 
-const DEFAULT_VIEW: MapViewState = {
-  longitude: 115.1889,
-  latitude: -8.4095,
-  zoom: 8.5,
-  pitch: 0,
-  bearing: 0,
-};
+/** Bali island extent (EPSG:4326) — map is constrained to this region. */
+export const BALI_BBOX: [number, number, number, number] = [114.4, -8.9, 115.75, -8.0];
 
-const FALLBACK_BBOX: [number, number, number, number] = [114.43, -8.85, 115.71, -8.06];
+const BALI_MAX_BOUNDS: [[number, number], [number, number]] = [
+  [BALI_BBOX[0], BALI_BBOX[1]],
+  [BALI_BBOX[2], BALI_BBOX[3]],
+];
+
+const DEFAULT_VIEW: MapViewState = bboxToViewState(BALI_BBOX);
+
+const mapView = new MapView({ id: 'map' });
 
 function parseBbox(input?: string | number[] | null): [number, number, number, number] | null {
   if (!input) return null;
@@ -72,7 +72,7 @@ function bboxToViewState(bbox: [number, number, number, number]): MapViewState {
   const latitude = (minLat + maxLat) / 2;
   const lonSpan = Math.max(0.01, maxLon - minLon);
   const latSpan = Math.max(0.01, maxLat - minLat);
-  const zoom = Math.max(5, Math.min(14, Math.floor(8 - Math.log2(Math.max(lonSpan, latSpan)))));
+  const zoom = Math.max(6, Math.min(11, Math.floor(9 - Math.log2(Math.max(lonSpan, latSpan)))));
   return { longitude, latitude, zoom, pitch: 0, bearing: 0 };
 }
 
@@ -84,10 +84,13 @@ function humanizeLayerName(name: string): string {
     .trim();
 }
 
+function layerShortName(qualified: string): string {
+  return String(qualified || '').replace(/^[^:]+:/, '');
+}
+
 function resolveBrowserWmsUrl(configured?: string, workspace = 'rice_monitoring') {
   if (configured) {
     const cleaned = configured.replace(/\/$/, '');
-    // Prefer same-origin path when the configured URL points at localhost with a different port
     try {
       if (typeof window !== 'undefined') {
         const u = new URL(cleaned, window.location.origin);
@@ -105,24 +108,195 @@ function resolveBrowserWmsUrl(configured?: string, workspace = 'rice_monitoring'
   return `/geoserver/${workspace}/wms`;
 }
 
+function createOsmBasemapLayer() {
+  return new TileLayer({
+    id: 'osm-basemap',
+    data: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    minZoom: 0,
+    maxZoom: 19,
+    tileSize: 256,
+    renderSubLayers: (props) => {
+      const { boundingBox } = props.tile;
+      return new BitmapLayer(props, {
+        data: undefined,
+        image: props.data,
+        bounds: [boundingBox[0][0], boundingBox[0][1], boundingBox[1][0], boundingBox[1][1]],
+      });
+    },
+  });
+}
+
+function createWmsTileLayer(layerId: string, wmsUrl: string, extent: [number, number, number, number]) {
+  return new TileLayer({
+    id: `wms-${layerId.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+    data: wmsUrl,
+    minZoom: 0,
+    maxZoom: 18,
+    tileSize: 256,
+    extent,
+    getTileData: async ({ bbox: tileBbox, signal }) => {
+      const { west, south, east, north } = tileBbox as {
+        west: number;
+        south: number;
+        east: number;
+        north: number;
+      };
+      const params = new URLSearchParams({
+        SERVICE: 'WMS',
+        VERSION: '1.1.1',
+        REQUEST: 'GetMap',
+        LAYERS: layerId,
+        STYLES: '',
+        FORMAT: 'image/png',
+        TRANSPARENT: 'true',
+        SRS: 'EPSG:4326',
+        WIDTH: '256',
+        HEIGHT: '256',
+        BBOX: `${west},${south},${east},${north}`,
+      });
+      const url = `${wmsUrl}?${params.toString()}`;
+      const resp = await fetch(url, { signal, mode: 'cors' });
+      if (!resp.ok) throw new Error(`WMS ${resp.status}`);
+      const blob = await resp.blob();
+      return createImageBitmap(blob);
+    },
+    renderSubLayers: (props) => {
+      const { boundingBox } = props.tile;
+      return new BitmapLayer(props, {
+        data: undefined,
+        image: props.data,
+        bounds: [boundingBox[0][0], boundingBox[0][1], boundingBox[1][0], boundingBox[1][1]],
+      });
+    },
+  });
+}
+
+function parseGeoJsonFeatures(data: unknown, fallbackLayer: string): IdentityFeature[] {
+  if (!data || typeof data !== 'object') return [];
+  const root = data as Record<string, unknown>;
+  const features = Array.isArray(root.features) ? root.features : [];
+  return features.map((raw) => {
+    const feature = raw as Record<string, unknown>;
+    const props = (feature.properties as Record<string, unknown>) || {};
+    const layer =
+      String(props.layer_name || props.layer || props.Layer || fallbackLayer || 'unknown').trim() ||
+      fallbackLayer;
+    return { layer, properties: props };
+  });
+}
+
+function formatPropertyValue(value: unknown): string {
+  if (value == null) return '—';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+function IdentityResultsPanel({
+  features,
+  htmlFallback,
+  error,
+  loading,
+  clickCoordinate,
+  onClose,
+}: {
+  features: IdentityFeature[];
+  htmlFallback: string;
+  error: string;
+  loading: boolean;
+  clickCoordinate: [number, number] | null;
+  onClose: () => void;
+}) {
+  if (!loading && !error && features.length === 0 && !htmlFallback) return null;
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
+      <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
+        <div>
+          <p className="text-xs font-semibold text-slate-800">Identify Results</p>
+          {clickCoordinate ? (
+            <p className="font-mono text-[10px] text-slate-500">
+              {clickCoordinate[0].toFixed(5)}, {clickCoordinate[1].toFixed(5)}
+            </p>
+          ) : null}
+        </div>
+        <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={onClose}>
+          Clear
+        </Button>
+      </div>
+
+      <div className="max-h-56 overflow-y-auto p-3">
+        {loading ? (
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            Querying GeoServer GetFeatureInfo…
+          </div>
+        ) : null}
+
+        {error ? (
+          <p className="rounded-md border border-red-200 bg-red-50 px-2 py-1.5 text-xs text-red-700">{error}</p>
+        ) : null}
+
+        {!loading && !error && features.length === 0 && !htmlFallback ? (
+          <p className="text-xs text-slate-500">No features found at this location.</p>
+        ) : null}
+
+        {features.map((feat, idx) => (
+          <div key={`${feat.layer}-${idx}`} className={cn('space-y-2', idx > 0 && 'mt-4 border-t border-slate-100 pt-4')}>
+            <Badge variant="outline" className="border-blue-200 bg-blue-50 font-mono text-[10px] text-blue-700">
+              {layerShortName(feat.layer)}
+            </Badge>
+            <table className="w-full text-left text-xs">
+              <tbody>
+                {Object.entries(feat.properties)
+                  .filter(([key]) => !['geom', 'geometry', 'the_geom'].includes(key.toLowerCase()))
+                  .map(([key, value]) => (
+                    <tr key={key} className="border-b border-slate-50 last:border-0">
+                      <th className="py-1 pr-3 align-top font-medium text-slate-500">{key}</th>
+                      <td className="py-1 font-mono text-slate-800">{formatPropertyValue(value)}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        ))}
+
+        {!loading && htmlFallback ? (
+          <div
+            className="prose prose-xs max-w-none text-slate-700"
+            dangerouslySetInnerHTML={{ __html: htmlFallback }}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export default function DeckGLMapViewer({
   layers: externalLayers,
   selectedLayer,
   onLayerChange,
   wmsBaseUrl,
-  bbox,
   className,
   title = 'GeoServer WMS Layer Viewer',
-  description = 'Layers synced from GeoServer workspace rice_monitoring · deck.gl TileLayer + WMS GetMap',
+  description = 'Multi-layer WMS preview for Bali · toggle overlays and identify polygon attributes',
   workspace = 'rice_monitoring',
   apiBaseUrl = '',
   syncFromGeoserver = true,
 }: DeckGLMapViewerProps) {
+  const mapContainerRef = useRef<HTMLDivElement>(null);
+
   const [gsLayers, setGsLayers] = useState<WmsLayerOption[]>([]);
   const [gsWmsUrl, setGsWmsUrl] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [internalLayer, setInternalLayer] = useState('');
+  const [activeLayers, setActiveLayers] = useState<string[]>([]);
+  const [viewState, setViewState] = useState<MapViewState>(DEFAULT_VIEW);
+  const [identifyEnabled, setIdentifyEnabled] = useState(true);
+  const [identityLoading, setIdentityLoading] = useState(false);
+  const [identityFeatures, setIdentityFeatures] = useState<IdentityFeature[]>([]);
+  const [identityHtml, setIdentityHtml] = useState('');
+  const [identityError, setIdentityError] = useState('');
+  const [clickCoordinate, setClickCoordinate] = useState<[number, number] | null>(null);
 
   const loadGeoserverLayers = async () => {
     if (!syncFromGeoserver) return;
@@ -161,13 +335,12 @@ export default function DeckGLMapViewer({
       );
       setGsLayers(mapped);
       setGsWmsUrl(String(data?.wms_path || data?.wms_url || ''));
-      if (mapped.length > 0) {
-        setInternalLayer((prev) => {
-          if (prev && mapped.some((m) => m.value === prev)) return prev;
-          if (selectedLayer && mapped.some((m) => m.value === selectedLayer)) return selectedLayer;
-          return mapped[0].value;
-        });
-      }
+      setActiveLayers((prev) => {
+        const valid = prev.filter((id) => mapped.some((m) => m.value === id));
+        if (valid.length > 0) return valid;
+        if (selectedLayer && mapped.some((m) => m.value === selectedLayer)) return [selectedLayer];
+        return mapped[0]?.value ? [mapped[0].value] : [];
+      });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
@@ -185,7 +358,6 @@ export default function DeckGLMapViewer({
   const options = useMemo(() => {
     const byValue = new Map<string, WmsLayerOption>();
     for (const opt of gsLayers) byValue.set(opt.value, opt);
-    // Merge pipeline-provided layers (prefer GeoServer title if both exist)
     for (const opt of externalLayers || []) {
       if (!opt?.value) continue;
       const existing = byValue.get(opt.value);
@@ -203,104 +375,135 @@ export default function DeckGLMapViewer({
   }, [gsLayers, externalLayers]);
 
   useEffect(() => {
-    if (selectedLayer) setInternalLayer(selectedLayer);
-  }, [selectedLayer]);
+    if (!selectedLayer) return;
+    setActiveLayers((prev) => {
+      if (prev.includes(selectedLayer)) return prev;
+      return [...prev, selectedLayer];
+    });
+    onLayerChange?.(selectedLayer);
+  }, [selectedLayer, onLayerChange]);
 
-  useEffect(() => {
-    if (!internalLayer && options[0]?.value) {
-      setInternalLayer(options[0].value);
-    }
-  }, [options, internalLayer]);
-
-  const activeLayer = selectedLayer || internalLayer || options[0]?.value || '';
   const wmsUrl = resolveBrowserWmsUrl(wmsBaseUrl || gsWmsUrl, workspace);
-
-  const activeOption = options.find((o) => o.value === activeLayer);
-  const activeBbox =
-    parseBbox(bbox) || parseBbox(activeOption?.bbox as string | number[] | undefined) || FALLBACK_BBOX;
-
-  const [viewState, setViewState] = useState<MapViewState>(() =>
-    options.length ? bboxToViewState(activeBbox) : DEFAULT_VIEW,
-  );
-
-  useEffect(() => {
-    const next = parseBbox(bbox) || parseBbox(activeOption?.bbox as string | number[] | undefined);
-    if (next) setViewState(bboxToViewState(next));
-  }, [activeLayer, bbox, activeOption?.bbox]);
+  const mapExtent = BALI_BBOX;
 
   const deckLayers = useMemo(() => {
-    const osm = new TileLayer({
-      id: 'osm-basemap',
-      data: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-      minZoom: 0,
-      maxZoom: 19,
-      tileSize: 256,
-      renderSubLayers: (props) => {
-        const { boundingBox } = props.tile;
-        return new BitmapLayer(props, {
-          data: undefined,
-          image: props.data,
-          bounds: [boundingBox[0][0], boundingBox[0][1], boundingBox[1][0], boundingBox[1][1]],
-        });
-      },
+    const osm = createOsmBasemapLayer();
+    const overlays = activeLayers.map((layerId) => createWmsTileLayer(layerId, wmsUrl, mapExtent));
+    return [osm, ...overlays];
+  }, [activeLayers, wmsUrl, mapExtent]);
+
+  const toggleLayer = (layerId: string, enabled: boolean) => {
+    setActiveLayers((prev) => {
+      const next = enabled
+        ? prev.includes(layerId)
+          ? prev
+          : [...prev, layerId]
+        : prev.filter((id) => id !== layerId);
+      if (enabled && next.length === 1) onLayerChange?.(layerId);
+      return next;
     });
+  };
 
-    if (!activeLayer) return [osm];
+  const selectAllLayers = () => {
+    const all = options.map((o) => o.value);
+    setActiveLayers(all);
+    if (all[0]) onLayerChange?.(all[0]);
+  };
 
-    const wms = new TileLayer({
-      id: `wms-${activeLayer}`,
-      data: wmsUrl,
-      minZoom: 0,
-      maxZoom: 18,
-      tileSize: 256,
-      extent: activeBbox,
-      getTileData: async ({ bbox: tileBbox, signal }) => {
-        const { west, south, east, north } = tileBbox as {
-          west: number;
-          south: number;
-          east: number;
-          north: number;
-        };
-        const params = new URLSearchParams({
+  const clearAllLayers = () => setActiveLayers([]);
+
+  const fitBali = () => setViewState(bboxToViewState(BALI_BBOX));
+
+  const clearIdentity = () => {
+    setIdentityFeatures([]);
+    setIdentityHtml('');
+    setIdentityError('');
+    setClickCoordinate(null);
+  };
+
+  const runIdentify = useCallback(
+    async (info: PickingInfo) => {
+      if (!identifyEnabled || activeLayers.length === 0) return;
+
+      const container = mapContainerRef.current;
+      const width = container?.clientWidth ?? 800;
+      const height = container?.clientHeight ?? 384;
+      const x = Math.round(info.x ?? 0);
+      const y = Math.round(info.y ?? 0);
+      const coordinate = info.coordinate as [number, number] | undefined;
+
+      if (!coordinate) return;
+
+      setClickCoordinate([coordinate[0], coordinate[1]]);
+      setIdentityLoading(true);
+      setIdentityError('');
+      setIdentityFeatures([]);
+      setIdentityHtml('');
+
+      const viewport = new WebMercatorViewport({ ...viewState, width, height });
+      const bounds = viewport.getBounds();
+      const bboxStr = `${bounds[0]},${bounds[1]},${bounds[2]},${bounds[3]}`;
+      const queryLayers = activeLayers.join(',');
+
+      const buildParams = (infoFormat: string) =>
+        new URLSearchParams({
           SERVICE: 'WMS',
           VERSION: '1.1.1',
-          REQUEST: 'GetMap',
-          LAYERS: activeLayer,
-          STYLES: '',
-          FORMAT: 'image/png',
-          TRANSPARENT: 'true',
+          REQUEST: 'GetFeatureInfo',
+          LAYERS: queryLayers,
+          QUERY_LAYERS: queryLayers,
+          INFO_FORMAT: infoFormat,
+          FEATURE_COUNT: '20',
+          X: String(x),
+          Y: String(y),
           SRS: 'EPSG:4326',
-          WIDTH: '256',
-          HEIGHT: '256',
-          BBOX: `${west},${south},${east},${north}`,
+          WIDTH: String(width),
+          HEIGHT: String(height),
+          BBOX: bboxStr,
         });
-        const url = `${wmsUrl}?${params.toString()}`;
-        const resp = await fetch(url, { signal, mode: 'cors' });
-        if (!resp.ok) throw new Error(`WMS ${resp.status}`);
-        const blob = await resp.blob();
-        return createImageBitmap(blob);
-      },
-      renderSubLayers: (props) => {
-        const { boundingBox } = props.tile;
-        return new BitmapLayer(props, {
-          data: undefined,
-          image: props.data,
-          bounds: [boundingBox[0][0], boundingBox[0][1], boundingBox[1][0], boundingBox[1][1]],
+
+      try {
+        let parsed: IdentityFeature[] = [];
+
+        const jsonResp = await fetch(`${wmsUrl}?${buildParams('application/json').toString()}`, {
+          mode: 'cors',
         });
-      },
-    });
+        if (jsonResp.ok) {
+          const contentType = jsonResp.headers.get('content-type') || '';
+          if (contentType.includes('json')) {
+            const json = await jsonResp.json();
+            parsed = parseGeoJsonFeatures(json, layerShortName(activeLayers[0]));
+          }
+        }
 
-    return [osm, wms];
-  }, [activeLayer, activeBbox, wmsUrl]);
+        if (parsed.length > 0) {
+          setIdentityFeatures(parsed);
+          return;
+        }
 
-  const handleLayerChange = (value: string) => {
-    setInternalLayer(value);
-    onLayerChange?.(value);
-  };
+        const htmlResp = await fetch(`${wmsUrl}?${buildParams('text/html').toString()}`, { mode: 'cors' });
+        if (!htmlResp.ok) {
+          throw new Error(`GetFeatureInfo HTTP ${htmlResp.status}`);
+        }
+        const html = await htmlResp.text();
+        if (/no features were found|search returned no results/i.test(html)) {
+          setIdentityFeatures([]);
+          return;
+        }
+        setIdentityHtml(html);
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setIdentityError(msg || 'Identify query failed');
+      } finally {
+        setIdentityLoading(false);
+      }
+    },
+    [activeLayers, identifyEnabled, viewState, wmsUrl],
+  );
 
   return (
     <Card id="mapPreviewCard" className={cn('border-slate-200 bg-white shadow-sm hover:shadow-sm', className)}>
-      <CardHeader className="flex flex-col gap-3 border-b border-slate-100 sm:flex-row sm:items-center sm:justify-between">
+      <CardHeader className="flex flex-col gap-3 border-b border-slate-100 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <CardTitle className="flex items-center gap-2 text-base text-slate-900">
             <MapPin className="h-4 w-4 text-blue-600" />
@@ -308,20 +511,29 @@ export default function DeckGLMapViewer({
           </CardTitle>
           <CardDescription className="text-xs text-slate-500">{description}</CardDescription>
         </div>
-        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <label className="whitespace-nowrap text-xs text-slate-500">Selected Layer:</label>
-          <Select value={activeLayer || undefined} onValueChange={handleLayerChange} disabled={loading || options.length === 0}>
-            <SelectTrigger className="h-9 w-full border-slate-200 bg-white text-xs sm:w-80">
-              <SelectValue placeholder={loading ? 'Loading layers…' : 'Select WMS layer'} />
-            </SelectTrigger>
-            <SelectContent>
-              {options.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value} className="text-xs">
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant={identifyEnabled ? 'default' : 'outline'}
+            size="sm"
+            className={cn('h-9 gap-1 text-xs', identifyEnabled && 'bg-blue-600 hover:bg-blue-700')}
+            onClick={() => setIdentifyEnabled((v) => !v)}
+            title="Toggle identify tool (click map for attribute table)"
+          >
+            {identifyEnabled ? <Crosshair className="h-3.5 w-3.5" /> : <MousePointer2 className="h-3.5 w-3.5" />}
+            Identify
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-9 gap-1 border-slate-200 text-xs"
+            onClick={fitBali}
+            title="Fit map to Bali extent"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+            Fit Bali
+          </Button>
           <Button
             type="button"
             variant="outline"
@@ -344,49 +556,134 @@ export default function DeckGLMapViewer({
           </p>
         ) : null}
 
-        <div className="relative overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
-          <div className="h-96 w-full">
-            {loading && options.length === 0 ? (
-              <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Loading layers from workspace <code className="font-mono">{workspace}</code>…
+        <div className="flex flex-col gap-4 lg:flex-row">
+          <aside className="w-full shrink-0 rounded-lg border border-slate-200 bg-slate-50 lg:w-64">
+            <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2">
+              <p className="text-xs font-semibold text-slate-700">
+                Layers
+                <span className="ml-1 font-normal text-slate-400">
+                  ({activeLayers.length}/{options.length})
+                </span>
+              </p>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  className="text-[10px] text-blue-600 hover:underline"
+                  onClick={selectAllLayers}
+                  disabled={options.length === 0}
+                >
+                  All
+                </button>
+                <span className="text-slate-300">·</span>
+                <button
+                  type="button"
+                  className="text-[10px] text-blue-600 hover:underline"
+                  onClick={clearAllLayers}
+                  disabled={activeLayers.length === 0}
+                >
+                  None
+                </button>
               </div>
-            ) : (
-              <DeckGL
-                controller
-                viewState={viewState}
-                onViewStateChange={({ viewState: next }) => setViewState(next as MapViewState)}
-                layers={deckLayers}
-                getTooltip={() => null}
-                style={{ position: 'relative', width: '100%', height: '100%' }}
-              />
-            )}
-          </div>
+            </div>
+            <div className="max-h-52 space-y-1 overflow-y-auto p-2 lg:max-h-96">
+              {loading && options.length === 0 ? (
+                <div className="flex items-center gap-2 px-1 py-2 text-xs text-slate-500">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Loading…
+                </div>
+              ) : null}
+              {options.map((opt) => (
+                <CheckboxField
+                  key={opt.value}
+                  checked={activeLayers.includes(opt.value)}
+                  disabled={loading}
+                  className="rounded-md px-2 py-1.5 hover:bg-white"
+                  label={
+                    <span className="block">
+                      <span className="block text-xs font-medium text-slate-800">{opt.label}</span>
+                      <span className="block truncate font-mono text-[10px] text-slate-400">
+                        {layerShortName(opt.value)}
+                      </span>
+                    </span>
+                  }
+                  onChange={(checked) => toggleLayer(opt.value, checked)}
+                />
+              ))}
+              {!loading && options.length === 0 ? (
+                <p className="px-2 py-3 text-xs text-slate-500">No layers in workspace {workspace}.</p>
+              ) : null}
+            </div>
+          </aside>
 
-          <div className="absolute bottom-3 right-3 z-10 space-y-1.5 rounded-lg border border-slate-200 bg-white/95 p-3 text-xs shadow-lg backdrop-blur">
-            <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-700">
-              Layer Legend
-            </p>
-            <div className="flex items-center gap-2 text-slate-600">
-              <span className="inline-block h-3 w-3 rounded-sm bg-emerald-500" /> Rice Extent / Vegetative
+          <div className="min-w-0 flex-1 space-y-3">
+            <div
+              ref={mapContainerRef}
+              className={cn(
+                'relative overflow-hidden rounded-lg border border-slate-200 bg-slate-100',
+                identifyEnabled && 'cursor-crosshair',
+              )}
+            >
+              <div className="h-96 w-full">
+                {loading && options.length === 0 ? (
+                  <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Loading layers from workspace <code className="font-mono">{workspace}</code>…
+                  </div>
+                ) : (
+                  <DeckGL
+                    views={mapView}
+                    controller={{ dragRotate: false, maxBounds: BALI_MAX_BOUNDS }}
+                    viewState={viewState}
+                    onViewStateChange={({ viewState: next }) => setViewState(next as MapViewState)}
+                    layers={deckLayers}
+                    getTooltip={() => null}
+                    onClick={runIdentify}
+                    style={{ position: 'relative', width: '100%', height: '100%' }}
+                  />
+                )}
+              </div>
+
+              <div className="absolute bottom-3 right-3 z-10 space-y-1.5 rounded-lg border border-slate-200 bg-white/95 p-3 text-xs shadow-lg backdrop-blur">
+                <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-700">Layer Legend</p>
+                <div className="flex items-center gap-2 text-slate-600">
+                  <span className="inline-block h-3 w-3 rounded-sm bg-emerald-500" /> Rice Extent / Vegetative
+                </div>
+                <div className="flex items-center gap-2 text-slate-600">
+                  <span className="inline-block h-3 w-3 rounded-sm bg-amber-500" /> Generative Phase
+                </div>
+                <div className="flex items-center gap-2 text-slate-600">
+                  <span className="inline-block h-3 w-3 rounded-sm bg-blue-500" /> Flooded / Land Prep
+                </div>
+              </div>
+
+              {identifyEnabled ? (
+                <div className="absolute left-3 top-3 z-10 rounded-md border border-blue-200 bg-blue-50/95 px-2 py-1 text-[10px] font-medium text-blue-700 shadow-sm backdrop-blur">
+                  Identify active — click a polygon
+                </div>
+              ) : null}
             </div>
-            <div className="flex items-center gap-2 text-slate-600">
-              <span className="inline-block h-3 w-3 rounded-sm bg-amber-500" /> Generative Phase
-            </div>
-            <div className="flex items-center gap-2 text-slate-600">
-              <span className="inline-block h-3 w-3 rounded-sm bg-blue-500" /> Flooded / Land Prep
-            </div>
+
+            <IdentityResultsPanel
+              features={identityFeatures}
+              htmlFallback={identityHtml}
+              error={identityError}
+              loading={identityLoading}
+              clickCoordinate={clickCoordinate}
+              onClose={clearIdentity}
+            />
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-500 md:grid-cols-3">
           <div>
-            <span className="text-slate-400">Workspace / Layer:</span>{' '}
-            <span className="text-slate-800">{activeLayer || '—'}</span>
+            <span className="text-slate-400">Active layers:</span>{' '}
+            <span className="text-slate-800">
+              {activeLayers.length ? activeLayers.map((l) => layerShortName(l)).join(', ') : '—'}
+            </span>
           </div>
           <div>
-            <span className="text-slate-400">Bounding Box:</span>{' '}
-            <span className="text-slate-800">[{activeBbox.map((n) => n.toFixed(4)).join(', ')}]</span>
+            <span className="text-slate-400">Bali bounds:</span>{' '}
+            <span className="text-slate-800">[{mapExtent.map((n) => n.toFixed(4)).join(', ')}]</span>
           </div>
           <div className="min-w-0">
             <span className="text-slate-400">WMS Endpoint:</span>{' '}
