@@ -73,6 +73,29 @@ code {
   box-sizing: border-box;
 }
 
+/* Interactive controls use pointer cursor on hover */
+button:not(:disabled):not([disabled]),
+a[href],
+[role='button']:not([aria-disabled='true']),
+.btn:not(:disabled):not([disabled]),
+[type='button']:not(:disabled):not([disabled]),
+[type='submit']:not(:disabled):not([disabled]),
+[type='reset']:not(:disabled):not([disabled]),
+summary {
+  cursor: pointer;
+}
+
+button:disabled,
+button[disabled],
+a[aria-disabled='true'],
+.btn:disabled,
+.btn[disabled],
+[type='button']:disabled,
+[type='submit']:disabled,
+[type='reset']:disabled {
+  cursor: not-allowed;
+}
+
 @keyframes enter {
   from {
     opacity: var(--tw-enter-opacity, 1);
