@@ -50,7 +50,7 @@ type DeckGLMapViewerProps = {
 };
 
 /** Bali island extent (EPSG:4326) — map is constrained to this region. */
-export const BALI_BBOX: [number, number, number, number] = [113.8, -7.6, 116.36, -9.2];
+export const BALI_BBOX: [number, number, number, number] = [114.4, -8.9, 115.75, -8.0];
 
 const BALI_MAX_BOUNDS: [[number, number], [number, number]] = [
   [BALI_BBOX[0], BALI_BBOX[1]],
