@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle } from "
 import { CheckboxField, SwitchField } from "@/components/ui/checkbox-field";
 import { Input } from "@/components/ui/input";
 import { Alert } from "@/components/ui/alert";
+import { TimePicker } from "@/components/ui/datetime-picker";
 import {
     API_BASE_URL,
     monthOptions,
@@ -605,17 +606,14 @@ export default function PipelineSequential({
           <div className="pipeline-control-row">
             <label className="pipeline-label">Schedule time (24h)</label>
             <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', width: '100%', flexWrap: 'wrap' }}>
-              <input
-                type="time"
-                className="pipeline-input"
+              <TimePicker
                 value={scheduleTime}
                 disabled={scheduleLocked}
-                onChange={(e) => setScheduleTime(e.target.value)}
+                onChange={(next) => setScheduleTime(next)}
                 onBlur={() => {
                   if (!scheduleLocked) applyMasterSchedule();
                 }}
-                style={{ width: '140px' }}
-                title={`Master pipeline schedule time (${scheduleTimezoneLabel || scheduleTimezone})`}
+                className="w-[160px]"
               />
               <span style={{ fontSize: '0.85rem', color: '#666', whiteSpace: 'nowrap' }}>
                 {scheduleTimezoneLabel || scheduleTimezone}
