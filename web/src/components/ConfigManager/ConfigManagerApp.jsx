@@ -1768,6 +1768,7 @@ const ConfigManagerApp = () => {
               onUploadTrainingSamplesZip={uploadTrainingSamplesZip}
               onSelectTrainingSamplesDataset={selectTrainingSamplesDataset}
               trainingSamplesUploading={trainingSamplesUploading}
+              trainingSamplesUploadFile={trainingSamplesUploadFile}
               setTrainingSamplesUploadFile={setTrainingSamplesUploadFile}
             />
           )}

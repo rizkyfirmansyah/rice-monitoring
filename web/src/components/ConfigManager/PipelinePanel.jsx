@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -93,9 +93,11 @@ export default function PipelinePanel({
   onUploadTrainingSamplesZip,
   onSelectTrainingSamplesDataset,
   trainingSamplesUploading,
+  trainingSamplesUploadFile,
   setTrainingSamplesUploadFile,
   viewMode = 'ops',
 }) {
+  const trainingSamplesFileInputRef = useRef(null);
   const [expandedOutputItems, setExpandedOutputItems] = useState(new Set());
   const [isOutputsExpanded, setIsOutputsExpanded] = useState(false);
   const [isImageriesExpanded, setisImageriesExpanded] = useState(false);
@@ -113,7 +115,6 @@ export default function PipelinePanel({
   const [sentinelDeleteBusy, setSentinelDeleteBusy] = useState(false);
   const [showCancelPipelineConfirm, setShowCancelPipelineConfirm] = useState(false);
   const [pipelineToCancel, setPipelineToCancel] = useState(null);
-  const [showTrainingSamplesMap, setShowTrainingSamplesMap] = useState(false);
   const [showTrainingSamplesUploadModal, setShowTrainingSamplesUploadModal] = useState(false);
   const [trainingSamplesGeojson, setTrainingSamplesGeojson] = useState(null);
   const [trainingSamplesMapLoading, setTrainingSamplesMapLoading] = useState(false);
@@ -163,6 +164,13 @@ export default function PipelinePanel({
     loadDataTreeRoot();
   }, []);
 
+  useEffect(() => {
+    if (viewMode !== 'models' && viewMode !== 'all') return;
+    if (trainingSamplesMeta?.geojson || trainingSamplesGeojson) return;
+    loadTrainingSamplesGeojson();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, trainingSamplesMeta?.path]);
+
   const loadTrainingSamplesGeojson = async () => {
     try {
       setTrainingSamplesMapLoading(true);
@@ -187,12 +195,9 @@ export default function PipelinePanel({
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
-  const toggleTrainingSamplesMap = async () => {
-    const opening = !showTrainingSamplesMap;
-    setShowTrainingSamplesMap(opening);
-    if (!opening) return;
-    if (trainingSamplesMeta?.geojson || trainingSamplesGeojson) return;
-    await loadTrainingSamplesGeojson();
+  const openTrainingSamplesChangeModal = () => {
+    setShowTrainingSamplesUploadModal(true);
+    loadTrainingSamplesDatasets();
   };
 
   const loadTrainingSamplesDatasets = async () => {
@@ -219,7 +224,6 @@ export default function PipelinePanel({
 
     setShowTrainingSamplesUploadModal(false);
     setTrainingSamplesUploadFile(null);
-    setShowTrainingSamplesMap(true);
     setTrainingSamplesGeojson(null);
     await loadTrainingSamplesGeojson();
     await loadTrainingSamplesDatasets();
@@ -232,7 +236,6 @@ export default function PipelinePanel({
       const ok = await onSelectTrainingSamplesDataset(selectedTrainingSamplesPath);
       if (!ok) return;
       setShowTrainingSamplesUploadModal(false);
-      setShowTrainingSamplesMap(true);
       setTrainingSamplesGeojson(null);
       await Promise.all([
         loadTrainingSamplesGeojson(),
@@ -847,20 +850,48 @@ export default function PipelinePanel({
                   </div>
                 )}
               </div>
-              <div className="rounded-lg border border-slate-200 bg-white p-3 md:col-span-5">
+              <div
+                role="button"
+                tabIndex={0}
+                className={cn(
+                  'rounded-lg border border-slate-200 bg-white p-3 md:col-span-5',
+                  !(trainingSamplesUploading || selectingTrainingSamples) &&
+                    'cursor-pointer transition-colors hover:border-blue-300 hover:bg-slate-50',
+                  (trainingSamplesUploading || selectingTrainingSamples) && 'cursor-not-allowed opacity-70',
+                )}
+                onClick={() => {
+                  if (trainingSamplesUploading || selectingTrainingSamples) return;
+                  trainingSamplesFileInputRef.current?.click();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' && e.key !== ' ') return;
+                  e.preventDefault();
+                  if (trainingSamplesUploading || selectingTrainingSamples) return;
+                  trainingSamplesFileInputRef.current?.click();
+                }}
+              >
                 <div className="mb-2 font-semibold">Upload New Dataset</div>
-                <div className="text-sm text-slate-500">
-                  Choose a zipped shapefile (.zip) containing at least <code>.shp</code>, <code>.shx</code>,{' '}
-                  <code>.prj</code>, and <code>.dbf</code>.
-                </div>
-                <div className="mt-2">
-                  <input
-                    type="file"
-                    accept=".zip,application/zip"
-                    onChange={(e) => setTrainingSamplesUploadFile(e.target.files?.[0] || null)}
-                    disabled={trainingSamplesUploading || selectingTrainingSamples}
-                  />
-                </div>
+                <input
+                  ref={trainingSamplesFileInputRef}
+                  type="file"
+                  accept=".zip,application/zip"
+                  className="sr-only"
+                  onChange={(e) => setTrainingSamplesUploadFile(e.target.files?.[0] || null)}
+                  disabled={trainingSamplesUploading || selectingTrainingSamples}
+                />
+                {trainingSamplesUploadFile ? (
+                  <p
+                    className="break-all text-sm text-slate-500"
+                    title={trainingSamplesUploadFile.name}
+                  >
+                    {trainingSamplesUploadFile.name}
+                  </p>
+                ) : (
+                  <p className="text-sm text-slate-500">
+                    Choose a zipped shapefile (.zip) containing at least <code>.shp</code>, <code>.shx</code>,{' '}
+                    <code>.prj</code>, and <code>.dbf</code>.
+                  </p>
+                )}
               </div>
             </div>
             <div className="mt-3 text-sm text-slate-500">
@@ -873,6 +904,9 @@ export default function PipelinePanel({
                   setShowTrainingSamplesUploadModal(false);
                   setTrainingSamplesUploadFile(null);
                   setSelectedTrainingSamplesPath('');
+                  if (trainingSamplesFileInputRef.current) {
+                    trainingSamplesFileInputRef.current.value = '';
+                  }
                 }}
                 disabled={trainingSamplesUploading || selectingTrainingSamples}
               >
@@ -892,7 +926,11 @@ export default function PipelinePanel({
               </Button>
               <Button
                 onClick={handleUploadTrainingSamplesZip}
-                disabled={trainingSamplesUploading || selectingTrainingSamples}
+                disabled={
+                  trainingSamplesUploading ||
+                  selectingTrainingSamples ||
+                  !trainingSamplesUploadFile
+                }
               >
                 {trainingSamplesUploading ? 'Uploading...' : 'Upload & Use for Training'}
               </Button>
@@ -1045,61 +1083,20 @@ export default function PipelinePanel({
       {(viewMode === 'models' || viewMode === 'all') && (
         <>
           <div id={getGroupId('Training Samples')} className="config-group mb-4">
-            <h4 className="group-title">Training Samples</h4>
-            <div className="pipeline-output-path" style={{ display: 'block' }}>
-              {trainingSamplesLoading ? (
-                <div className="pipeline-hint">Loading training samples metadata...</div>
-              ) : (
-                <>
-                  <div style={{ marginBottom: '0.5rem' }}>
-                    <strong>Current shapefile:</strong>{' '}
-                    <code>{trainingSamplesMeta?.path || '-'}</code>
-                  </div>
-                  <div className="pipeline-hint" style={{ marginTop: 0 }}>
-                    Samples: <strong>{trainingSamplesMeta?.count ?? '-'}</strong>
-                    {trainingSamplesMeta?.label_counts &&
-                      ` | label 1: ${trainingSamplesMeta.label_counts['1'] || 0}, label 0: ${
-                        trainingSamplesMeta.label_counts['0'] || 0
-                      }`}
-                  </div>
-                  <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
-                    <a className="btn btn-secondary" href={`${API_BASE_URL || ''}/api/training-samples/download`} target="_blank" rel="noreferrer">
-                      Download Current Shapefile
-                    </a>
-                    <button className="btn btn-secondary" onClick={onRefreshTrainingSamplesMeta}>
-                      Refresh Preview
-                    </button>
-                    <button className="btn btn-secondary" onClick={toggleTrainingSamplesMap}>
-                      {showTrainingSamplesMap ? 'Hide Map Preview' : 'Show Map Preview'}
-                    </button>
-                    <button
-                      className="btn btn-dark-yellow"
-                      onClick={() => {
-                        setShowTrainingSamplesUploadModal(true);
-                        loadTrainingSamplesDatasets();
-                      }}
-                    >
-                      Change Current Shapefile
-                    </button>
-                  </div>
-
-                  {showTrainingSamplesMap && (
-                    <div style={{ marginTop: '0.75rem' }} className="overflow-hidden rounded-lg border border-slate-200">
-                      {trainingSamplesMapLoading ? (
-                        <div className="pipeline-hint p-3">Loading vector layer...</div>
-                      ) : (trainingSamplesMeta?.geojson || trainingSamplesGeojson) ? (
-                        <DeckGLGeoJsonMap
-                          geojson={trainingSamplesMeta?.geojson || trainingSamplesGeojson}
-                          height={420}
-                        />
-                      ) : (
-                        <div className="pipeline-hint p-3">No vector data available for preview.</div>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+            {trainingSamplesLoading && !trainingSamplesMeta ? (
+              <div className="pipeline-hint">Loading training samples metadata...</div>
+            ) : (
+              <DeckGLGeoJsonMap
+                geojson={trainingSamplesMeta?.geojson || trainingSamplesGeojson}
+                loading={trainingSamplesMapLoading}
+                shapefilePath={trainingSamplesMeta?.path || null}
+                sampleCount={trainingSamplesMeta?.count ?? null}
+                labelCounts={trainingSamplesMeta?.label_counts || null}
+                downloadUrl={`${API_BASE_URL || ''}/api/training-samples/download`}
+                onChangeShapefile={openTrainingSamplesChangeModal}
+                changeShapefileDisabled={trainingSamplesUploading || selectingTrainingSamples}
+              />
+            )}
           </div>
 
           <div className="mb-4">
