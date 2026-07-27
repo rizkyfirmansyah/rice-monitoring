@@ -261,9 +261,9 @@ export default function Step1IngestConfirmModal({
               disabled={!setPipelineRequest}
               label={
                 <span>
-                  <span className="font-semibold text-slate-800">Include phenology model (optional)</span>
+                  <span className="font-semibold text-slate-800">Include phenology (optional Step 4)</span>
                   <span className="mt-0.5 block text-xs font-normal text-slate-500">
-                    When on: 1 → 2 → 3 → 4 (phenology) → publish. When off: 1 → 2 → 3 → publish.
+                    When on: 1 → 2 → 3 (classification) → 4 (phenology) → publish. When off: 1 → 2 → 3 → publish.
                   </span>
                 </span>
               }

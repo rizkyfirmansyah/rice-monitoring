@@ -538,11 +538,11 @@ export default function AutomatedScheduleCard({
                 checked={includePhenology}
                 label={
                   <span>
-                    <span className="font-medium">Include phenology model in Run Pipeline Now</span>
+                    <span className="font-medium">Include phenology (optional Step 4)</span>
                     <span className="mt-0.5 block text-[11px] font-normal text-slate-500">
                       {includePhenology
-                        ? 'Flow: 1 → 2 → 3 → 4 (phenology classification) → publish'
-                        : 'Flow: 1 → 2 → 3 → publish (skips Step 4 phenology)'}
+                        ? 'Flow: 1 → 2 → 3 (classification) → 4 (phenology) → publish'
+                        : 'Flow: 1 → 2 → 3 (classification) → publish (skips optional phenology)'}
                     </span>
                   </span>
                 }

@@ -1373,8 +1373,8 @@ const ConfigManagerApp = () => {
       setPipelineId(resp.data?.id ?? null);
       setPipelineLogs({});
       const flowText = body.phenology_processing_enabled
-        ? '1 → 2 → 3 → 4 (rice phenology) → publish (extent + phenology)'
-        : '1 → 2 → 3 → publish';
+        ? '1 → 2 → 3 (classification) → 4 (phenology) → publish'
+        : '1 → 2 → 3 (classification) → publish';
       setMessage({ type: 'success', text: `Started master pipeline (ID: ${resp.data?.id}). Steps run sequentially: ${flowText}.` });
     } catch (e) {
       const detail = e?.response?.data?.detail;
@@ -1469,7 +1469,19 @@ const ConfigManagerApp = () => {
     const riceInferenceStep = steps.find((s) => s.name === 'rice_inference' || s.type === 'rice_inference');
     const riceInferenceResult = riceInferenceStep ? results[riceInferenceStep.name] : null;
     const riceInferenceCompleted = riceInferenceResult?.status === 'completed';
-    return { status, results, steps, currentStep, currentName, riceInferenceCompleted };
+    return {
+      id: pipeline.id,
+      status,
+      results,
+      steps,
+      current_step: currentStep,
+      currentStep,
+      currentName,
+      riceInferenceCompleted,
+      created_at: pipeline.created_at,
+      pipeline_name: pipeline.pipeline_name,
+      error: pipeline.error,
+    };
   }, [pipeline]);
 
   const hasInferenceOutputs = inferenceOutputs?.exists && Array.isArray(inferenceOutputs?.items) && inferenceOutputs.items.length > 0;

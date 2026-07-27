@@ -95,7 +95,6 @@ export default function PipelineSequential({
     const [step5DatasetCandidates, setStep5DatasetCandidates] = useState([]);
     const [selectedStep5DatasetPath, setSelectedStep5DatasetPath] = useState("");
     const [step5DatasetSource, setStep5DatasetSource] = useState("inference");
-    const [expandedThresholdGroups, setExpandedThresholdGroups] = useState({});
     const canRunStep3 = step3Enabled && !step3Loading && (availableStep2JobIds.length === 0 || selectedStep2JobId);
     const phenologyProcessingEnabled = !!pipelineRequest.phenology_processing_enabled;
     const canRunStep4 = phenologyProcessingEnabled && step4Enabled && !step4Loading;
@@ -196,12 +195,6 @@ export default function PipelineSequential({
         },
       }));
     };
-    const toggleThresholdGroup = (title) => {
-      setExpandedThresholdGroups((prev) => ({
-        ...prev,
-        [title]: !prev[title],
-      }));
-    };
     const renderPhenologyThresholdCard = () => (
       <div className="pipeline-phenology-threshold-card mb-3 rounded-lg border border-primary shadow-sm">
         <div className="rounded-t-lg border-b border-primary bg-primary/10 px-3 py-2">
@@ -213,47 +206,31 @@ export default function PipelineSequential({
           </div>
         </div>
         <div className="px-3 py-3">
-          {!phenologyProcessingEnabled ? (
-            <div className="text-sm text-slate-500">
-              Enable rice phenology processing to configure thresholds.
-            </div>
-          ) : null}
-          {phenologyProcessingEnabled ? (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(1, minmax(240px, 1fr))', gap: '0.75rem' }}>
             {phenologyThresholdGroups.map((group) => (
               <div key={group.title} style={{ border: '1px solid #e5e7eb', borderRadius: '8px', padding: '0.6rem' }}>
-                <button
-                  type="button"
-                  onClick={() => toggleThresholdGroup(group.title)}
-                  className="bg-transparent p-0 no-underline"
-                  style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155', marginBottom: '0.5rem', border: 'none' }}
-                >
-                  {expandedThresholdGroups[group.title] ? '▾' : '▸'} {group.title}
-                </button>
-                {expandedThresholdGroups[group.title] ? (
-                  <>
-                    <div style={{ fontSize: '0.75rem', color: '#64748b', marginBottom: '0.45rem' }}>
-                      {group.hint}
+                <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155', marginBottom: '0.5rem' }}>
+                  {group.title}
+                </div>
+                <div style={{ fontSize: '0.75rem', color: '#64748b', marginBottom: '0.45rem' }}>
+                  {group.hint}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(130px, 1fr))', gap: '0.5rem' }}>
+                  {group.fields.map(([key, label]) => (
+                    <div key={key}>
+                      <label style={{ fontSize: '0.75rem', color: '#555', marginBottom: '0.15rem', display: 'block' }}>{label}</label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        value={phenologyThresholds[key]}
+                        onChange={(e) => setPhenologyThreshold(key, e.target.value)}
+                      />
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(130px, 1fr))', gap: '0.5rem' }}>
-                      {group.fields.map(([key, label]) => (
-                        <div key={key}>
-                          <label style={{ fontSize: '0.75rem', color: '#555', marginBottom: '0.15rem', display: 'block' }}>{label}</label>
-                          <Input
-                            type="number"
-                            step="0.01"
-                            value={phenologyThresholds[key]}
-                            onChange={(e) => setPhenologyThreshold(key, e.target.value)}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                ) : null}
+                  ))}
+                </div>
               </div>
             ))}
           </div>
-          ) : null}
         </div>
       </div>
     );
@@ -375,20 +352,6 @@ export default function PipelineSequential({
       return (
         <div className="pipeline-panel">
           <div className="pipeline-controls">
-            <div className="mb-3 rounded-lg border border-primary px-3 py-2 shadow-sm">
-              <CheckboxField
-                id="enable-phenology-processing-models"
-                className="mb-0"
-                label="Enable rice phenology processing"
-                checked={phenologyProcessingEnabled}
-                onChange={(checked) =>
-                  setPipelineRequest((prev) => ({
-                    ...prev,
-                    phenology_processing_enabled: checked,
-                  }))
-                }
-              />
-            </div>
             {renderPhenologyThresholdCard()}
           </div>
         </div>

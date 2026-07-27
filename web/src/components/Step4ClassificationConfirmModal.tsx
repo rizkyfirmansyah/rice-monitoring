@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { CheckCircle2, Layers, Loader2, Play } from 'lucide-react';
+import { CheckCircle2, Leaf, Loader2, Play } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -83,7 +83,8 @@ export default function Step4ClassificationConfirmModal({
   const canConfirm = canConfirmWithJobId(availableStep3JobIds, selectedStep3JobId);
   const status = String(step4Status || '').toLowerCase();
   const statusCompleted = step4Completed || ['completed', 'success'].includes(status);
-  const statusRunning = ['running', 'pending'].includes(status) || step4Loading;
+  const statusFailed = ['failed', 'error'].includes(status);
+  const statusRunning = (['running', 'pending'].includes(status) || step4Loading) && !statusFailed;
   const phenologyOn = !!pipelineRequest.phenology_processing_enabled;
 
   return (
@@ -91,22 +92,30 @@ export default function Step4ClassificationConfirmModal({
       <DialogContent className="max-w-xl gap-0 overflow-hidden p-0 sm:rounded-xl">
         <DialogHeader className="space-y-0 border-b border-slate-100 px-6 pb-4 pt-6 text-left">
           <div className="flex items-start gap-3 pr-6">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-sky-100 text-sky-700">
-              <Layers className="h-5 w-5" />
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-emerald-700">
+              <Leaf className="h-5 w-5" />
             </div>
             <div className="min-w-0 flex-1">
               <DialogTitle className="text-base font-bold text-slate-900">
-                Step 4: Classification{' '}
-                <span className="font-mono text-sm font-semibold text-slate-600">(`raster_classification`)</span>
+                Step 4: Phenology{' '}
+                <span className="rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                  Optional
+                </span>{' '}
+                <span className="font-mono text-sm font-semibold text-slate-600">(`phenology_classification`)</span>
               </DialogTitle>
               <DialogDescription className="mt-1 text-sm text-slate-500">
-                Phenology stage map from rice extent + calibrated thresholds
+                Vegetation index evaluation (NDVI, LSWI, VH/VV) — skipped when phenology is off
               </DialogDescription>
             </div>
           </div>
         </DialogHeader>
 
         <div className="space-y-4 px-6 py-4">
+          <p className="text-sm text-slate-600">
+            Evaluates crop growth stages across time-series stacks using calibrated rule-based thresholds.
+            This step is optional in Run Pipeline Now.
+          </p>
+
           <div className="flex flex-wrap items-center gap-2">
             <Badge
               variant="outline"
@@ -116,11 +125,11 @@ export default function Step4ClassificationConfirmModal({
                   : 'border-slate-200 bg-slate-100 text-slate-600'
               }
             >
-              Phenology {phenologyOn ? 'Enabled' : 'Disabled'}
+              {phenologyOn ? 'Included in pipeline' : 'Currently skipped'}
             </Badge>
             {!phenologyOn ? (
               <span className="text-xs text-amber-700">
-                Enable “Include phenology” on Run Pipeline Now / schedule to use this step.
+                Enable “Include phenology” on the schedule card / Run Pipeline Now to run this step.
               </span>
             ) : null}
           </div>
@@ -167,13 +176,21 @@ export default function Step4ClassificationConfirmModal({
             className={cn(
               'flex items-center gap-1.5 text-sm font-semibold',
               statusCompleted && 'text-emerald-700',
+              statusFailed && 'text-rose-700',
               statusRunning && 'text-blue-700',
-              !statusCompleted && !statusRunning && 'text-slate-500',
+              !statusCompleted && !statusFailed && !statusRunning && 'text-slate-500',
             )}
           >
             {statusCompleted ? <CheckCircle2 className="h-4 w-4" /> : null}
             {statusRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-            Status: {statusCompleted ? 'Completed' : statusRunning ? 'Running' : status || 'Ready'}
+            Status:{' '}
+            {statusCompleted
+              ? 'Completed'
+              : statusFailed
+                ? 'Failed'
+                : statusRunning
+                  ? 'Running'
+                  : status || 'Ready'}
           </div>
           <div className="flex flex-col-reverse gap-2 sm:flex-row">
             <Button type="button" variant="secondary" disabled={step4Loading} onClick={() => onOpenChange(false)}>
@@ -189,7 +206,11 @@ export default function Step4ClassificationConfirmModal({
               }}
             >
               {step4Loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              {step4Loading ? 'Starting…' : statusCompleted ? 'Re-run Step 4' : 'Confirm & Run Step 4'}
+              {step4Loading
+                ? 'Starting…'
+                : statusCompleted || statusFailed
+                  ? 'Re-run Step 4'
+                  : 'Confirm & Run Step 4'}
             </Button>
           </div>
         </DialogFooter>

@@ -166,53 +166,6 @@ const Navbar = () => {
           </Button>
         </div>
       </nav>
-
-      {isAdmin ? (
-        <div className="border-t border-slate-100 bg-slate-50">
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-xs sm:px-6">
-            <span className="font-semibold uppercase tracking-wide text-slate-500">Admin</span>
-            {ADMIN_LINKS.map((link) => (
-              <NavLink
-                key={link.to}
-                to={link.to}
-                end={link.end}
-                className={({ isActive }) =>
-                  cn(
-                    'transition-colors hover:underline',
-                    isActive ? 'font-semibold text-blue-700' : 'text-blue-600',
-                  )
-                }
-              >
-                {link.label}
-              </NavLink>
-            ))}
-            <a
-              href={swaggerDocsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-blue-600 hover:underline"
-            >
-              API Docs (Swagger)
-            </a>
-            <a
-              href={redocDocsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-blue-600 hover:underline"
-            >
-              API Docs (ReDoc)
-            </a>
-            <a
-              href={geoserverWebUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-blue-600 hover:underline"
-            >
-              GeoServer Console
-            </a>
-          </div>
-        </div>
-      ) : null}
     </header>
   );
 };
