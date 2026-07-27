@@ -765,12 +765,72 @@ const ConfigManagerApp = () => {
           .filter((p) => p.status?.toLowerCase() === 'completed')
           .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
+        const step2JobIdInfoMap = new Map();
+        const step2PipelineDetailsPromises = completedStep2Pipelines.map(async (p) => {
+          try {
+            const fullPipelineResp = await axios.get(`${apiUrl}/api/pipelines/${p.id}`, { timeout: 10000 });
+            const fullPipeline = fullPipelineResp.data || p;
+
+            let aoi = null;
+            let collection = null;
+            let years = null;
+            let months = null;
+
+            if (fullPipeline.steps && Array.isArray(fullPipeline.steps)) {
+              const rsStep =
+                fullPipeline.steps.find(
+                  (s) => s.type === 'rs_preprocessing' || s.name === 'rs_preprocessing'
+                ) || null;
+
+              if (rsStep && rsStep.config) {
+                const config = rsStep.config;
+                aoi = config.aoi || config.AOI || null;
+                collection = config.collection || config.COLLECTION || null;
+                years = config.years || config.YEARS || null;
+                months = config.months || config.MONTHS || null;
+
+                if (Array.isArray(years)) years = years.join(', ');
+                else if (years) years = String(years);
+                months = formatMonths(months);
+
+                if (Array.isArray(aoi)) aoi = aoi.join(', ');
+                else if (aoi) aoi = String(aoi);
+                if (Array.isArray(collection)) collection = collection.join(', ');
+                else if (collection) collection = String(collection);
+              }
+            }
+
+            const mainParts = [];
+            if (aoi) mainParts.push(aoi);
+            if (collection) mainParts.push(collection);
+            const timeParts = [];
+            if (years) timeParts.push(years);
+            if (months) timeParts.push(months);
+
+            let infoStr = '';
+            if (mainParts.length > 0) infoStr = mainParts.join(', ');
+            if (timeParts.length > 0) infoStr += (infoStr ? ' ' : '') + `(${timeParts.join(' - ')})`;
+            infoStr = infoStr ? ` - ${infoStr}` : '';
+
+            step2JobIdInfoMap.set(
+              p.id,
+              infoStr || ` (${new Date(p.created_at).toLocaleDateString()})`
+            );
+          } catch (e) {
+            console.error(`Failed to fetch full pipeline for Step 2 job label ${p.id}:`, e);
+            step2JobIdInfoMap.set(p.id, ` (${new Date(p.created_at).toLocaleDateString()})`);
+          }
+        });
+
+        await Promise.all(step2PipelineDetailsPromises);
+
         const step2JobIds = [];
         completedStep2Pipelines.forEach((p) => {
           if (p.id && !step2JobIds.some((j) => j.value === `pipeline_${p.id}`)) {
+            const infoSuffix = step2JobIdInfoMap.get(p.id) || '';
             step2JobIds.push({
               value: `pipeline_${p.id}`,
-              label: `Pipeline ${p.id} - All jobs (${new Date(p.created_at).toLocaleDateString()})`,
+              label: `Pipeline ${p.id} - All jobs${infoSuffix}`,
             });
           }
         });
