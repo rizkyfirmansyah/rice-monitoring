@@ -156,6 +156,69 @@ def _sanitize_store_name(name: Optional[str], *, default: str = "inference_store
     return safe
 
 
+def _ym_period_suffix(
+    years: Optional[str] = None,
+    months: Optional[str] = None,
+    date_str: Optional[str] = None,
+) -> str:
+    """
+    Build a '_YYYYMM' suffix used to version GeoServer layers / PostGIS tables.
+
+    Preference order:
+      1) years + months from pipeline config (max year, max month)
+      2) date_str (YYYY-MM-DD / YYYYMMDD / YYYY-MM)
+      3) current UTC year-month
+    """
+    year: Optional[int] = None
+    month: Optional[int] = None
+
+    if years is not None:
+        year_vals = [int(x) for x in re.findall(r"\d{4}", str(years))]
+        if year_vals:
+            year = max(year_vals)
+
+    if months is not None:
+        month_vals = [int(x) for x in re.findall(r"\d+", str(months))]
+        month_vals = [m for m in month_vals if 1 <= m <= 12]
+        if month_vals:
+            month = max(month_vals)
+
+    if (year is None or month is None) and date_str:
+        raw = str(date_str).strip()
+        m = re.match(r"^(\d{4})-(\d{2})(?:-\d{2})?", raw)
+        if not m:
+            m = re.match(r"^(\d{4})(\d{2})(?:\d{2})?", raw)
+        if m:
+            year = year or int(m.group(1))
+            month = month or int(m.group(2))
+
+    if year is None or month is None:
+        now = datetime.utcnow()
+        year = year or int(now.year)
+        month = month or int(now.month)
+
+    if not (1 <= int(month) <= 12):
+        month = int(datetime.utcnow().month)
+
+    return f"_{int(year):04d}{int(month):02d}"
+
+
+def _append_period_suffix(name: str, period_suffix: str) -> str:
+    """Append '_YYYYMM' once (no-op if already present)."""
+    base = _sanitize_table_name(name)
+    suffix = str(period_suffix or "").strip()
+    if not suffix:
+        return base
+    if not suffix.startswith("_"):
+        suffix = f"_{suffix}"
+    suffix = _sanitize_table_name(suffix)
+    if not suffix:
+        return base
+    if re.search(r"_\d{6}$", base) or base.endswith(f"_{suffix}"):
+        return base
+    return _sanitize_table_name(f"{base}_{suffix}")
+
+
 def _layer_name_from_tif(tif_path: Path) -> str:
     stem = tif_path.stem
     for suffix in ("_class_xgb", "_phenology", "_rice_extent"):
@@ -165,10 +228,17 @@ def _layer_name_from_tif(tif_path: Path) -> str:
     return stem.strip("_") or "inference"
 
 
-def _postgis_table_name_for_layer(layer_name: str, *, is_phenology: bool = False) -> str:
+def _postgis_table_name_for_layer(
+    layer_name: str,
+    *,
+    is_phenology: bool = False,
+    period_suffix: str = "",
+) -> str:
     if is_phenology:
-        return _sanitize_table_name(layer_name)
-    return _sanitize_table_name(f"{layer_name}_rice_classification")
+        base = _sanitize_table_name(layer_name)
+    else:
+        base = _sanitize_table_name(f"{layer_name}_rice_classification")
+    return _append_period_suffix(base, period_suffix)
 
 
 def _resolve_postgis_table_name(
@@ -176,14 +246,23 @@ def _resolve_postgis_table_name(
     geoserver_table_name: Optional[str],
     *,
     is_phenology: bool = False,
+    period_suffix: str = "",
 ) -> str:
     """Table written by upsert must match the table published to GeoServer."""
-    derived = _postgis_table_name_for_layer(layer_name, is_phenology=is_phenology)
+    derived = _postgis_table_name_for_layer(
+        layer_name,
+        is_phenology=is_phenology,
+        period_suffix=period_suffix,
+    )
     if not geoserver_table_name:
         return derived
-    candidate = _sanitize_table_name(geoserver_table_name)
+    candidate = _append_period_suffix(
+        _sanitize_table_name(geoserver_table_name),
+        period_suffix,
+    )
     # Empty AOI slug in UI becomes "_rice_classification" -> "rice_classification".
-    if candidate == "rice_classification" and not is_phenology:
+    bare = re.sub(r"_\d{6}$", "", candidate)
+    if bare == "rice_classification" and not is_phenology:
         return derived
     if candidate == derived:
         return candidate
@@ -206,14 +285,14 @@ def _upsert_postgis(
     collection: Optional[str] = None,
     years: Optional[str] = None,
     months: Optional[str] = None,
-) -> None:
+) -> bool:
     if engine is None:
         logger.warning("[publish_inference] database engine not configured; skipping PostGIS upsert")
-        return
+        return False
 
     if gdf.empty:
         logger.warning("[publish_inference] empty GeoDataFrame; skipping PostGIS upsert")
-        return
+        return False
 
     # Ensure EPSG:4326
     if gdf.crs is None:
@@ -224,7 +303,18 @@ def _upsert_postgis(
     geom = gdf.geometry.unary_union
     if geom is None or geom.is_empty:
         logger.warning("[publish_inference] empty geometry after dissolve; skipping PostGIS upsert")
-        return
+        return False
+
+    # Repair mildly invalid geometries that otherwise break ST_GeomFromText.
+    try:
+        if hasattr(geom, "is_valid") and not geom.is_valid:
+            geom = geom.buffer(0)
+    except Exception as repair_exc:
+        logger.warning("[publish_inference] geometry repair failed: %s", repair_exc)
+
+    if geom is None or geom.is_empty:
+        logger.warning("[publish_inference] geometry empty after repair; skipping PostGIS upsert")
+        return False
 
     table = _sanitize_table_name(table_name)
     pid = str(pipeline_id or "unknown")
@@ -282,6 +372,7 @@ def _upsert_postgis(
             },
         )
     logger.info(f"[publish_inference] upserted PostGIS row: {table} {pid_date}")
+    return True
 
 
 def _upsert_postgis_phenology(
@@ -541,6 +632,7 @@ def _publish_postgis_table(
     geoserver_schema: str,
     geoserver_table_name: Optional[str],
     is_phenology_profile: bool,
+    period_suffix: str = "",
 ) -> bool:
     """Publish a PostGIS table to GeoServer as a vector layer."""
     if geoserver_client is None:
@@ -551,6 +643,7 @@ def _publish_postgis_table(
         layer_name,
         geoserver_table_name,
         is_phenology=is_phenology_profile,
+        period_suffix=period_suffix,
     )
     native_table_name = table_name
     store_name = _sanitize_store_name(
@@ -694,21 +787,29 @@ def publish_tif_as_vector(
     style_profile: Optional[str] = None,
     geoserver_schema: str = "public",
     geoserver_table_name: Optional[str] = None,
+    period_suffix: str = "",
 ) -> PublishResult:
     """Convert TIF to vector and publish as vector layer in GeoServer"""
     try:
         is_phenology_profile = _is_phenology_profile(tif_path=tif_path, style_profile=style_profile)
+        period_suffix = period_suffix or _ym_period_suffix(years=years, months=months, date_str=date_str)
+        published_layer_name = _append_period_suffix(
+            _postgis_table_name_for_layer(layer_name, is_phenology=is_phenology_profile)
+            if (postgis_only or (is_phenology_profile and postgis_upsert))
+            else layer_name,
+            period_suffix,
+        )
 
         # Convert TIF to vector polygons
         # Phenology path now publishes from PostGIS; keep vectors in-memory unless explicitly needed.
-        output_shp = None if (postgis_only or (is_phenology_profile and postgis_upsert)) else (output_dir / f"{layer_name}.shp")
+        output_shp = None if (postgis_only or (is_phenology_profile and postgis_upsert)) else (output_dir / f"{published_layer_name}.shp")
 
         gdf = (
             polygonize_phenology_tif(tif_path, output_shp)
             if is_phenology_profile
             else polygonize_tif(tif_path, output_shp, class_value)
         )
-        if gdf is None:
+        if gdf is None or getattr(gdf, "empty", False):
             logger.warning(f"Skipping vector publish; no matching pixels in {tif_path}")
             return "skipped_no_pixels"
         if is_phenology_profile:
@@ -716,12 +817,18 @@ def publish_tif_as_vector(
             if not dt:
                 ts = datetime.utcfromtimestamp(tif_path.stat().st_mtime)
                 dt = ts.strftime("%Y-%m-%d")
+            table_name = _resolve_postgis_table_name(
+                layer_name,
+                geoserver_table_name,
+                is_phenology=True,
+                period_suffix=period_suffix,
+            )
             _upsert_postgis_phenology(
                 gdf=gdf,
-                table_name=layer_name,
+                table_name=table_name,
                 pipeline_id=pipeline_id,
                 date_str=dt,
-                layer_name=layer_name,
+                layer_name=published_layer_name,
                 collection=collection,
                 years=years,
                 months=months,
@@ -735,18 +842,34 @@ def publish_tif_as_vector(
                 layer_name,
                 geoserver_table_name,
                 is_phenology=False,
+                period_suffix=period_suffix,
             )
-            _upsert_postgis(
+            # Avoid marking success when dissolve yields empty geometry — GeoServer publish
+            # would then fail looking for a missing/empty PostGIS table.
+            geom_probe = gdf.geometry
+            if geom_probe is None or geom_probe.is_empty.all():
+                logger.warning(
+                    "Skipping vector publish; empty geometry after polygonize for %s",
+                    tif_path,
+                )
+                return "skipped_no_pixels"
+            upserted = _upsert_postgis(
                 gdf=gdf,
                 table_name=table_name,
                 pipeline_id=pipeline_id,
                 date_str=dt,
-                layer_name=layer_name,
+                layer_name=published_layer_name,
                 class_value=class_value,
                 collection=collection,
                 years=years,
                 months=months,
             )
+            if not upserted:
+                logger.warning(
+                    "Skipping GeoServer publish for %s; PostGIS upsert produced no row",
+                    tif_path,
+                )
+                return "skipped_no_pixels"
         
         if postgis_only:
             return "published"
@@ -760,6 +883,7 @@ def publish_tif_as_vector(
                 geoserver_schema=geoserver_schema,
                 geoserver_table_name=geoserver_table_name,
                 is_phenology_profile=True,
+                period_suffix=period_suffix,
             )
             return "published" if geoserver_publish_ok else "failed"
 
@@ -778,7 +902,7 @@ def publish_tif_as_vector(
                 # Phenology shapefiles are per-run/per-layer outputs; using a shared file datastore
                 # can leave stale native mappings in GeoServer. Force a dedicated store.
                 resolved_store_name = None
-            store_name = resolved_store_name or f"{_sanitize_table_name(layer_name)}_store"
+            store_name = resolved_store_name or f"{_sanitize_table_name(published_layer_name)}_store"
             store_path = str(output_shp)
             if geoserver_data_root:
                 try:
@@ -794,7 +918,7 @@ def publish_tif_as_vector(
             )
             if not store_ok:
                 # Retry once with a deterministic per-layer store name to avoid stale/broken stores.
-                fallback_store_name = f"{_sanitize_table_name(layer_name)}_store"
+                fallback_store_name = f"{_sanitize_table_name(published_layer_name)}_store"
                 if fallback_store_name != store_name:
                     logger.warning(
                         "GeoServer datastore '%s' unavailable; retrying with fallback '%s'",
@@ -811,7 +935,7 @@ def publish_tif_as_vector(
             if not store_ok:
                 logger.error(
                     "GeoServer datastore creation failed for layer '%s' (store=%s, path=%s)",
-                    layer_name,
+                    published_layer_name,
                     store_name,
                     store_path,
                 )
@@ -819,25 +943,25 @@ def publish_tif_as_vector(
             
             # Create and apply style
             if is_phenology_profile:
-                style_name = f"{_sanitize_table_name(layer_name)}_phenology_stages"
+                style_name = f"{_sanitize_table_name(published_layer_name)}_phenology_stages"
                 sld_content = create_phenology_vector_style_sld()
             else:
-                style_name = f"{_sanitize_table_name(layer_name)}_default_green"
+                style_name = f"{_sanitize_table_name(published_layer_name)}_default_green"
                 sld_content = create_rice_style_sld()
             style_name = _ensure_layer_style(geoserver_client, style_name, sld_content)
             
             # Publish vector layer
             success = geoserver_client.publish_vector_layer(
-                layer_name=layer_name,
+                layer_name=published_layer_name,
                 store_name=store_name,
                 style_name=style_name,
-                native_name=layer_name,
+                native_name=published_layer_name,
             )
             if not success:
                 # If a shared/configured store was used, retry with a per-layer store name.
                 # This recovers from stale store bindings that can leave resources available
                 # but fail actual layer publication.
-                retry_store_name = f"{_sanitize_table_name(layer_name)}_store"
+                retry_store_name = f"{_sanitize_table_name(published_layer_name)}_store"
                 if retry_store_name != store_name:
                     logger.warning(
                         "GeoServer layer publish failed on store '%s'; retrying with '%s'",
@@ -852,33 +976,33 @@ def publish_tif_as_vector(
                     )
                     if retry_store_ok:
                         success = geoserver_client.publish_vector_layer(
-                            layer_name=layer_name,
+                            layer_name=published_layer_name,
                             store_name=retry_store_name,
                             style_name=style_name,
-                            native_name=layer_name,
+                            native_name=published_layer_name,
                         )
                     else:
                         logger.error(
                             "Retry datastore creation failed for layer '%s' (store=%s, path=%s)",
-                            layer_name,
+                            published_layer_name,
                             retry_store_name,
                             store_path,
                         )
             
             if success:
-                logger.info(f"Published vector layer '{layer_name}' from {tif_path}")
+                logger.info(f"Published vector layer '{published_layer_name}' from {tif_path}")
                 return "published"
             return "failed"
         except Exception as e:
             if postgis_upsert:
                 logger.warning(
-                    f"GeoServer publish failed for {layer_name}, but PostGIS upsert succeeded: {e}"
+                    f"GeoServer publish failed for {published_layer_name}, but PostGIS upsert succeeded: {e}"
                 )
                 return "published"
             raise
         
     except Exception as e:
-        logger.error(f"Failed to publish vector layer: {e}")
+        logger.error(f"Failed to publish vector layer '{layer_name}' from {tif_path}: {e}", exc_info=True)
         return "failed"
 
 
@@ -930,7 +1054,10 @@ def process_inference_results(
         "processed": [],
         "failed": [],
         "skipped": [],
-        "total": 0
+        "failed_details": [],
+        "published_layers": [],
+        "total": 0,
+        "period_suffix": None,
     }
     
     # Initialize GeoServer client when a GeoServer publish is required.
@@ -938,12 +1065,19 @@ def process_inference_results(
     should_init_geoserver_client = output_format != "postgis" or bool(geoserver_postgis_publish)
     geoserver_client = GeoServerClient() if should_init_geoserver_client else None
     geoserver_data_root = geoserver_data_root or os.environ.get("GEOSERVER_DATA_ROOT")
+    period_suffix = _ym_period_suffix(years=years, months=months, date_str=date_str)
+    results["period_suffix"] = period_suffix
     
     # Find all matching TIF files
     tif_files = list(input_dir.glob(pattern))
     results["total"] = len(tif_files)
     
-    logger.info(f"Found {len(tif_files)} inference files to process")
+    logger.info(
+        "Found %s inference files to process (period=%s, format=%s)",
+        len(tif_files),
+        period_suffix.lstrip("_") or "none",
+        output_format,
+    )
     
     for tif_path in tif_files:
         layer_name = _layer_name_from_tif(tif_path)
@@ -955,6 +1089,12 @@ def process_inference_results(
             layer_name,
             geoserver_table_name,
             is_phenology=is_phenology_profile,
+            period_suffix=period_suffix,
+        )
+        logger.info(
+            "Processing %s -> layer/table '%s'",
+            tif_path.name,
+            resolved_table_name,
         )
         
         try:
@@ -980,8 +1120,9 @@ def process_inference_results(
                     geoserver_style_profile,
                     geoserver_schema,
                     resolved_table_name,
+                    period_suffix,
                 )
-                should_publish_postgis = bool(geoserver_postgis_publish)
+                should_publish_postgis = bool(geoserver_postgis_publish) and outcome == "published"
                 if should_publish_postgis:
                     geoserver_publish_ok = _publish_postgis_table(
                         geoserver_client=geoserver_client,
@@ -990,20 +1131,38 @@ def process_inference_results(
                         geoserver_schema=geoserver_schema,
                         geoserver_table_name=resolved_table_name,
                         is_phenology_profile=is_phenology_profile,
+                        period_suffix=period_suffix,
                     )
                     if geoserver_publish_ok:
                         outcome = "published"
+                        results["published_layers"].append(resolved_table_name)
                     elif output_format == "postgis":
                         outcome = "failed"
+                        logger.error(
+                            "PostGIS upsert succeeded for '%s' but GeoServer publish failed",
+                            resolved_table_name,
+                        )
+                        results["failed_details"].append(
+                            {
+                                "file": str(tif_path),
+                                "layer": resolved_table_name,
+                                "error": "GeoServer PostGIS publish failed after upsert",
+                            }
+                        )
+                elif outcome == "published":
+                    results["published_layers"].append(resolved_table_name)
             else:  # raster
+                raster_layer_name = _append_period_suffix(layer_name, period_suffix)
                 success = publish_tif_as_raster(
                     tif_path,
-                    layer_name,
+                    raster_layer_name,
                     geoserver_client,
                     geoserver_store_name,
                     geoserver_style_profile,
                 )
                 outcome = "published" if success else "failed"
+                if success:
+                    results["published_layers"].append(raster_layer_name)
             
             if outcome == "published":
                 results["processed"].append(str(tif_path))
@@ -1011,10 +1170,25 @@ def process_inference_results(
                 results["skipped"].append(str(tif_path))
             else:
                 results["failed"].append(str(tif_path))
+                if not any(d.get("file") == str(tif_path) for d in results["failed_details"]):
+                    results["failed_details"].append(
+                        {
+                            "file": str(tif_path),
+                            "layer": resolved_table_name,
+                            "error": f"publish outcome={outcome}",
+                        }
+                    )
                 
         except Exception as e:
-            logger.error(f"Error processing {tif_path}: {e}")
+            logger.error(f"Error processing {tif_path}: {e}", exc_info=True)
             results["failed"].append(str(tif_path))
+            results["failed_details"].append(
+                {
+                    "file": str(tif_path),
+                    "layer": resolved_table_name,
+                    "error": str(e),
+                }
+            )
     
     return results
 

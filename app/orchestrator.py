@@ -12,6 +12,7 @@ import runpy
 import json
 import hashlib
 import time
+import logging
 
 from app.database import Job, JobStatus, PipelineExecution
 from app.logging_handler import setup_logging
@@ -3268,6 +3269,29 @@ class PipelineOrchestrator:
                 job.id,
                 settings.LOG_LEVEL
             )
+            # Bridge detailed publish/geoserver loggers into the job DB log stream.
+            # Without this, root-cause errors from publish_inference/geoserver never appear
+            # in /api/jobs/{id}/logs (only the orchestrator summary does).
+            try:
+                pg_handlers = [
+                    h for h in std_logger.handlers
+                    if h.__class__.__name__ == "PostgreSQLHandler"
+                ]
+                for logger_name in (
+                    "app.services.publish_inference",
+                    "app.services.geoserver",
+                ):
+                    child = logging.getLogger(logger_name)
+                    child.setLevel(getattr(logging, str(settings.LOG_LEVEL).upper(), logging.INFO))
+                    for handler in pg_handlers:
+                        if handler not in child.handlers:
+                            child.addHandler(handler)
+                    # Keep console visibility for container logs too.
+                    for handler in std_logger.handlers:
+                        if handler not in child.handlers and handler.__class__.__name__ != "PostgreSQLHandler":
+                            child.addHandler(handler)
+            except Exception as bridge_exc:
+                std_logger.warning("Failed to bridge publish loggers into job logs: %s", bridge_exc)
             
             std_logger.info(f"Starting GeoServer publish job {job.id}")
             
@@ -3351,10 +3375,20 @@ class PipelineOrchestrator:
             skipped_n = int(len(results.get("skipped") or []))
             failed_n = int(len(results.get("failed") or []))
             total_n = int(results.get("total") or 0)
+            period_suffix = results.get("period_suffix")
+            published_layers = list(results.get("published_layers") or [])
+            failed_details = list(results.get("failed_details") or [])
             std_logger.info(
                 "Processing complete: "
                 f"processed={processed_n}, skipped={skipped_n}, failed={failed_n}, total={total_n}"
+                + (f", period={str(period_suffix).lstrip('_')}" if period_suffix else "")
             )
+            if published_layers:
+                std_logger.info(
+                    "Published layer(s): %s%s",
+                    published_layers[:10],
+                    "..." if len(published_layers) > 10 else "",
+                )
             if skipped_n > 0:
                 std_logger.warning(
                     f"Skipped {skipped_n} file(s) during publish (likely no class={class_value} pixels): "
@@ -3365,11 +3399,23 @@ class PipelineOrchestrator:
                     f"Failed to process {failed_n} file(s): "
                     f"{(results.get('failed') or [])[:10]}{'...' if failed_n > 10 else ''}"
                 )
+                if failed_details:
+                    for detail in failed_details[:10]:
+                        std_logger.error(
+                            "Publish failure detail: file=%s layer=%s error=%s",
+                            detail.get("file"),
+                            detail.get("layer"),
+                            detail.get("error"),
+                        )
             
             if failed_n > 0:
                 job.status = JobStatus.FAILED
+                first_err = None
+                if failed_details:
+                    first_err = str((failed_details[0] or {}).get("error") or "").strip() or None
                 job.error_message = (
                     f"GeoServer publish failed for {failed_n} of {total_n} file(s)"
+                    + (f": {first_err}" if first_err else "")
                 )
             else:
                 job.status = JobStatus.COMPLETED
@@ -3381,6 +3427,9 @@ class PipelineOrchestrator:
                 "skipped": skipped_n,
                 "failed": failed_n,
                 "output_format": output_format,
+                "period_suffix": period_suffix,
+                "published_layers": published_layers,
+                "failed_details": failed_details,
                 "processed_files": list(results.get("processed") or []),
                 "skipped_files": list(results.get("skipped") or []),
                 "failed_files": list(results.get("failed") or []),
