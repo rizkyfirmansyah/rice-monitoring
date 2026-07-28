@@ -1539,6 +1539,77 @@ def _dir_total_size_bytes(path: Path) -> int:
     return total
 
 
+def _resolve_data_rel_path(rel: str) -> tuple[Path, Path, str]:
+    """Resolve a relative path under the data volume; raises HTTPException on failure."""
+    base = _data_base_dir()
+    base_resolved = base.resolve()
+    rel_clean = str(rel or "").strip().lstrip("./")
+    if not rel_clean:
+        raise HTTPException(status_code=400, detail="path is required")
+    full = (base / rel_clean).resolve()
+    try:
+        full.relative_to(base_resolved)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Path escapes base directory")
+    if not full.exists():
+        raise HTTPException(status_code=404, detail="Path not found")
+    return base_resolved, full, rel_clean
+
+
+def _build_data_zip(paths: List[str]) -> Path:
+    """Build a zip archive for one or more relative paths under the data volume."""
+    if not paths:
+        raise HTTPException(status_code=400, detail="paths list is required")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="data_export_"))
+    zip_path = tmp_dir / "data_export.zip"
+    seen_arc: set[str] = set()
+
+    try:
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for raw in paths:
+                _, full, rel_clean = _resolve_data_rel_path(raw)
+                prefix = rel_clean if full.is_dir() else rel_clean
+                if full.is_file():
+                    arcname = rel_clean
+                    if arcname in seen_arc:
+                        continue
+                    seen_arc.add(arcname)
+                    zf.write(full, arcname=arcname)
+                else:
+                    for root, dirs, files in os.walk(full):
+                        dirs[:] = [d for d in dirs if not d.startswith(".")]
+                        for name in files:
+                            if name.startswith("."):
+                                continue
+                            fp = Path(root) / name
+                            rel_in = fp.relative_to(full).as_posix()
+                            arcname = f"{rel_clean}/{rel_in}"
+                            if arcname in seen_arc:
+                                continue
+                            seen_arc.add(arcname)
+                            try:
+                                zf.write(fp, arcname=arcname)
+                            except OSError:
+                                continue
+    except HTTPException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    except Exception as e:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"Failed to build zip: {e}")
+
+    if not zip_path.exists() or zip_path.stat().st_size == 0:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise HTTPException(status_code=404, detail="No files found to download")
+
+    return zip_path
+
+
+class DataPathsRequest(BaseModel):
+    paths: List[str] = Field(..., min_length=1)
+
+
 @app.get("/api/data")
 def list_data_dir(path: str = ""):
     """
@@ -1622,6 +1693,103 @@ def delete_data_path(path: str = ""):
             full.unlink()
     except OSError as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/data/download")
+def download_data_path(path: str = "", background_tasks: BackgroundTasks):
+    """
+    Download a single file or folder under the data volume.
+    Folders are delivered as a zip archive.
+    """
+    _, full, rel_clean = _resolve_data_rel_path(path)
+
+    if full.is_file():
+        return FileResponse(
+            path=str(full),
+            media_type="application/octet-stream",
+            filename=full.name,
+        )
+
+    zip_path = _build_data_zip([rel_clean])
+    tmp_dir = zip_path.parent
+    background_tasks.add_task(shutil.rmtree, str(tmp_dir), True)
+    safe_name = rel_clean.replace("/", "_") or "folder"
+    return FileResponse(
+        path=str(zip_path),
+        media_type="application/zip",
+        filename=f"{safe_name}.zip",
+    )
+
+
+@app.post("/api/data/download")
+def download_data_paths(payload: DataPathsRequest, background_tasks: BackgroundTasks):
+    """
+    Download multiple files/folders as a single zip archive.
+  """
+    paths = [str(p).strip() for p in payload.paths if str(p).strip()]
+    if not paths:
+        raise HTTPException(status_code=400, detail="paths list is required")
+
+    if len(paths) == 1:
+        _, full, rel_clean = _resolve_data_rel_path(paths[0])
+        if full.is_file():
+            return FileResponse(
+                path=str(full),
+                media_type="application/octet-stream",
+                filename=full.name,
+            )
+
+    zip_path = _build_data_zip(paths)
+    tmp_dir = zip_path.parent
+    background_tasks.add_task(shutil.rmtree, str(tmp_dir), True)
+    stamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    return FileResponse(
+        path=str(zip_path),
+        media_type="application/zip",
+        filename=f"data_export_{stamp}.zip",
+    )
+
+
+@app.post("/api/data/delete-bulk")
+def delete_data_paths_bulk(payload: DataPathsRequest):
+    """Delete multiple files or folders under the data volume."""
+    paths = [str(p).strip() for p in payload.paths if str(p).strip()]
+    if not paths:
+        raise HTTPException(status_code=400, detail="paths list is required")
+
+    base = _data_base_dir()
+    base_resolved = base.resolve()
+    deleted: List[str] = []
+    errors: List[str] = []
+
+    for raw in paths:
+        try:
+            _, full, rel_clean = _resolve_data_rel_path(raw)
+            if full == base_resolved:
+                errors.append(f"{rel_clean}: cannot delete data base directory")
+                continue
+            if full.is_dir():
+                shutil.rmtree(full)
+            else:
+                full.unlink()
+            deleted.append(rel_clean)
+        except HTTPException as e:
+            errors.append(f"{raw}: {e.detail}")
+        except OSError as e:
+            errors.append(f"{raw}: {e}")
+
+    if not deleted:
+        raise HTTPException(
+            status_code=400,
+            detail=errors[0] if errors else "Nothing was deleted",
+        )
+
+    return {
+        "ok": True,
+        "deleted": deleted,
+        "errors": errors,
+        "message": f"Deleted {len(deleted)} item(s)" + (f"; {len(errors)} failed" if errors else ""),
+    }
 
 
 @app.get("/api/geoserver/test")

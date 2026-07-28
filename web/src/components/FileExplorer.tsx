@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  Download,
   FileText,
   Folder,
   FolderOpen,
@@ -9,6 +10,7 @@ import {
   Loader2,
   RefreshCw,
   Trash2,
+  X,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -47,10 +49,12 @@ type FileExplorerProps = {
   onLoadChildren?: (path: string) => Promise<FileExplorerNode[]>;
   onRefresh?: () => void;
   onSelect?: (node: FileExplorerNode) => void;
-  /** When true, show delete controls (System Admin only). */
+  /** Download one or more relative paths (single file or zip). */
+  onDownload?: (paths: string[]) => Promise<void>;
+  /** When true, show bulk delete (System Admin only). */
   canDelete?: boolean;
-  /** Delete a file or folder by relative path. Should throw on failure. */
-  onDelete?: (node: FileExplorerNode) => Promise<void>;
+  /** Delete multiple files/folders by relative path. */
+  onDeleteBulk?: (nodes: FileExplorerNode[]) => Promise<void>;
   className?: string;
 };
 
@@ -87,17 +91,16 @@ function upsertChildren(
   });
 }
 
-/** Remove a node and subtract its size from ancestor folder totals. */
-function removeNodeFromTree(nodes: FileExplorerNode[], targetPath: string): FileExplorerNode[] {
+function removeNodesFromTree(nodes: FileExplorerNode[], targetPaths: Set<string>): FileExplorerNode[] {
   const result: FileExplorerNode[] = [];
   for (const node of nodes) {
-    if (node.path === targetPath) continue;
+    if (targetPaths.has(node.path)) continue;
     if (node.children?.length) {
-      const nextChildren = removeNodeFromTree(node.children, targetPath);
-      const removed =
+      const nextChildren = removeNodesFromTree(node.children, targetPaths);
+      const changed =
         nextChildren.length !== node.children.length ||
         nextChildren.some((c, i) => c !== node.children![i]);
-      if (removed) {
+      if (changed) {
         const nextSize = nextChildren.reduce((sum, c) => sum + parseSize(c.size), 0);
         result.push({ ...node, children: nextChildren, size: nextSize });
         continue;
@@ -108,30 +111,47 @@ function removeNodeFromTree(nodes: FileExplorerNode[], targetPath: string): File
   return result;
 }
 
+function collectNodesByPath(nodes: FileExplorerNode[], paths: Set<string>): FileExplorerNode[] {
+  const found: FileExplorerNode[] = [];
+  const walk = (list: FileExplorerNode[]) => {
+    for (const node of list) {
+      if (paths.has(node.path)) found.push(node);
+      if (node.children?.length) walk(node.children);
+    }
+  };
+  walk(nodes);
+  return found;
+}
+
 function TreeNode({
   node,
   depth,
   expanded,
   loadingPaths,
+  checkedPaths,
   onToggle,
   selectedPath,
   onSelect,
-  canDelete,
-  onRequestDelete,
+  onToggleCheck,
+  onDownloadOne,
+  downloadBusy,
 }: {
   node: FileExplorerNode;
   depth: number;
   expanded: Set<string>;
   loadingPaths: Set<string>;
+  checkedPaths: Set<string>;
   onToggle: (node: FileExplorerNode) => void;
   selectedPath?: string;
   onSelect?: (node: FileExplorerNode) => void;
-  canDelete?: boolean;
-  onRequestDelete?: (node: FileExplorerNode) => void;
+  onToggleCheck: (node: FileExplorerNode, checked: boolean) => void;
+  onDownloadOne?: (node: FileExplorerNode) => void;
+  downloadBusy?: boolean;
 }) {
   const isDir = Boolean(node.is_dir);
   const isOpen = expanded.has(node.path);
   const isSelected = selectedPath === node.path;
+  const isChecked = checkedPaths.has(node.path);
   const isLoading = loadingPaths.has(node.path);
   const children = Array.isArray(node.children) ? node.children : [];
   const sizeLabel = formatBytes(node.size);
@@ -141,10 +161,18 @@ function TreeNode({
       <div
         className={cn(
           'group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors',
-          isSelected ? 'bg-blue-50 text-blue-700' : 'text-slate-700 hover:bg-slate-50',
+          isSelected || isChecked ? 'bg-blue-50 text-blue-700' : 'text-slate-700 hover:bg-slate-50',
         )}
-        style={{ paddingLeft: `${depth * 14 + 8}px` }}
+        style={{ paddingLeft: `${depth * 14 + 4}px` }}
       >
+        <input
+          type="checkbox"
+          className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-blue-600 accent-blue-600 focus:ring-blue-500"
+          checked={isChecked}
+          onChange={(e) => onToggleCheck(node, e.target.checked)}
+          aria-label={`Select ${node.name}`}
+        />
+
         <button
           type="button"
           className="flex min-w-0 flex-1 items-center gap-2 text-left"
@@ -191,22 +219,23 @@ function TreeNode({
           >
             {sizeLabel}
           </span>
-          {canDelete ? (
+          {onDownloadOne ? (
             <button
               type="button"
               className={cn(
                 'inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition-colors',
-                'hover:bg-red-50 hover:text-red-600',
+                'hover:bg-blue-50 hover:text-blue-600',
                 'opacity-70 group-hover:opacity-100 focus-visible:opacity-100',
               )}
-              title={`Delete ${isDir ? 'folder' : 'file'}: ${node.path}`}
-              aria-label={`Delete ${isDir ? 'folder' : 'file'} ${node.name}`}
+              title={`Download ${isDir ? 'folder' : 'file'}: ${node.path}`}
+              aria-label={`Download ${isDir ? 'folder' : 'file'} ${node.name}`}
+              disabled={downloadBusy}
               onClick={(e) => {
                 e.stopPropagation();
-                onRequestDelete?.(node);
+                onDownloadOne(node);
               }}
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Download className="h-3.5 w-3.5" />
             </button>
           ) : null}
         </span>
@@ -220,11 +249,13 @@ function TreeNode({
               depth={depth + 1}
               expanded={expanded}
               loadingPaths={loadingPaths}
+              checkedPaths={checkedPaths}
               onToggle={onToggle}
               selectedPath={selectedPath}
               onSelect={onSelect}
-              canDelete={canDelete}
-              onRequestDelete={onRequestDelete}
+              onToggleCheck={onToggleCheck}
+              onDownloadOne={onDownloadOne}
+              downloadBusy={downloadBusy}
             />
           ))}
         </ul>
@@ -232,7 +263,7 @@ function TreeNode({
       {isDir && isOpen && node.children_loaded && children.length === 0 && !isLoading ? (
         <p
           className="py-1 text-[11px] text-slate-400"
-          style={{ paddingLeft: `${(depth + 1) * 14 + 8}px` }}
+          style={{ paddingLeft: `${(depth + 1) * 14 + 22}px` }}
         >
           Empty folder
         </p>
@@ -341,17 +372,21 @@ export default function FileExplorer({
   onLoadChildren,
   onRefresh,
   onSelect,
+  onDownload,
   canDelete = false,
-  onDelete,
+  onDeleteBulk,
   className,
 }: FileExplorerProps) {
   const [tree, setTree] = useState<FileExplorerNode[]>(() => nodesProp || []);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [selectedPath, setSelectedPath] = useState<string | undefined>();
+  const [checkedPaths, setCheckedPaths] = useState<Set<string>>(() => new Set());
   const [loadingPaths, setLoadingPaths] = useState<Set<string>>(() => new Set());
-  const [deleteTarget, setDeleteTarget] = useState<FileExplorerNode | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
-  const [deleteError, setDeleteError] = useState('');
+  const [downloadBusy, setDownloadBusy] = useState(false);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleteBusy, setBulkDeleteBusy] = useState(false);
+  const [bulkDeleteError, setBulkDeleteError] = useState('');
+  const [actionError, setActionError] = useState('');
 
   useEffect(() => {
     setTree(nodesProp || []);
@@ -359,6 +394,11 @@ export default function FileExplorer({
       setExpanded((prev) => (prev.size > 0 ? prev : new Set(nodesProp.slice(0, 3).map((n) => n.path))));
     }
   }, [nodesProp]);
+
+  const selectedNodes = useMemo(
+    () => collectNodesByPath(tree, checkedPaths),
+    [tree, checkedPaths],
+  );
 
   const onToggle = useCallback(
     async (node: FileExplorerNode) => {
@@ -400,37 +440,93 @@ export default function FileExplorer({
     [onSelect],
   );
 
-  const handleConfirmDelete = useCallback(async () => {
-    if (!deleteTarget || !onDelete) return;
-    setDeleteBusy(true);
-    setDeleteError('');
+  const handleToggleCheck = useCallback((node: FileExplorerNode, checked: boolean) => {
+    setCheckedPaths((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(node.path);
+      else next.delete(node.path);
+      return next;
+    });
+    setActionError('');
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setCheckedPaths(new Set());
+    setActionError('');
+  }, []);
+
+  const runDownload = useCallback(
+    async (paths: string[]) => {
+      if (!onDownload || paths.length === 0) return;
+      setDownloadBusy(true);
+      setActionError('');
+      try {
+        await onDownload(paths);
+      } catch (e: unknown) {
+        const msg =
+          e && typeof e === 'object' && 'response' in e
+            ? String(
+                (e as { response?: { data?: { detail?: string } }; message?: string }).response?.data?.detail
+                  || (e as { message?: string }).message
+                  || 'Download failed',
+              )
+            : e instanceof Error
+              ? e.message
+              : 'Download failed';
+        setActionError(msg);
+      } finally {
+        setDownloadBusy(false);
+      }
+    },
+    [onDownload],
+  );
+
+  const handleDownloadOne = useCallback(
+    (node: FileExplorerNode) => {
+      runDownload([node.path]);
+    },
+    [runDownload],
+  );
+
+  const handleDownloadSelected = useCallback(() => {
+    runDownload(Array.from(checkedPaths));
+  }, [checkedPaths, runDownload]);
+
+  const handleConfirmBulkDelete = useCallback(async () => {
+    if (!onDeleteBulk || selectedNodes.length === 0) return;
+    setBulkDeleteBusy(true);
+    setBulkDeleteError('');
     try {
-      await onDelete(deleteTarget);
-      setTree((prev) => removeNodeFromTree(prev, deleteTarget.path));
+      await onDeleteBulk(selectedNodes);
+      const pathsToRemove = new Set(selectedNodes.map((n) => n.path));
+      setTree((prev) => removeNodesFromTree(prev, pathsToRemove));
       setExpanded((prev) => {
         const next = new Set(prev);
-        next.delete(deleteTarget.path);
+        pathsToRemove.forEach((p) => next.delete(p));
         return next;
       });
-      if (selectedPath === deleteTarget.path) setSelectedPath(undefined);
-      setDeleteTarget(null);
+      if (selectedPath && pathsToRemove.has(selectedPath)) setSelectedPath(undefined);
+      setCheckedPaths(new Set());
+      setBulkDeleteOpen(false);
     } catch (e: unknown) {
       const msg =
         e && typeof e === 'object' && 'response' in e
-          ? // axios-style
-            String((e as { response?: { data?: { detail?: string }; status?: number }; message?: string }).response?.data?.detail
-              || (e as { message?: string }).message
-              || 'Delete failed')
+          ? String(
+              (e as { response?: { data?: { detail?: string } }; message?: string }).response?.data?.detail
+                || (e as { message?: string }).message
+                || 'Delete failed',
+            )
           : e instanceof Error
             ? e.message
             : 'Delete failed';
-      setDeleteError(msg);
+      setBulkDeleteError(msg);
     } finally {
-      setDeleteBusy(false);
+      setBulkDeleteBusy(false);
     }
-  }, [deleteTarget, onDelete, selectedPath]);
+  }, [onDeleteBulk, selectedNodes, selectedPath]);
 
-  const showDelete = Boolean(canDelete && onDelete);
+  const showBulkDelete = Boolean(canDelete && onDeleteBulk);
+  const selectionCount = checkedPaths.size;
 
   return (
     <Card className={cn('border-slate-200 bg-white shadow-sm hover:shadow-sm', className)}>
@@ -468,6 +564,63 @@ export default function FileExplorer({
           <FolderOpen className="h-4 w-4 text-blue-600" />
           <span className="font-mono">{rootPath || rootLabel}</span>
         </div>
+
+        {selectionCount > 0 ? (
+          <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-blue-100 bg-blue-50/60 px-3 py-2">
+            <span className="text-xs font-medium text-blue-800">
+              {selectionCount} selected
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onDownload ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-[11px] border-blue-200 bg-white"
+                  onClick={handleDownloadSelected}
+                  disabled={downloadBusy}
+                >
+                  {downloadBusy ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Download className="h-3 w-3" />
+                  )}
+                  Download
+                </Button>
+              ) : null}
+              {showBulkDelete ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-[11px] border-red-200 bg-white text-red-700 hover:bg-red-50 hover:text-red-800"
+                  onClick={() => {
+                    setBulkDeleteError('');
+                    setBulkDeleteOpen(true);
+                  }}
+                  disabled={bulkDeleteBusy}
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Delete
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 gap-1 px-2 text-[11px] text-slate-600"
+                onClick={clearSelection}
+              >
+                <X className="h-3 w-3" />
+                Clear
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {actionError ? (
+          <p className="mb-2 px-2 text-xs text-red-600">{actionError}</p>
+        ) : null}
         {errorMessage ? (
           <p className="px-2 py-3 text-center text-xs text-red-600">{errorMessage}</p>
         ) : null}
@@ -484,11 +637,13 @@ export default function FileExplorer({
                 depth={0}
                 expanded={expanded}
                 loadingPaths={loadingPaths}
+                checkedPaths={checkedPaths}
                 onToggle={onToggle}
                 selectedPath={selectedPath}
                 onSelect={handleSelect}
-                canDelete={showDelete}
-                onRequestDelete={setDeleteTarget}
+                onToggleCheck={handleToggleCheck}
+                onDownloadOne={onDownload ? handleDownloadOne : undefined}
+                downloadBusy={downloadBusy}
               />
             ))}
           </ul>
@@ -496,50 +651,51 @@ export default function FileExplorer({
       </CardContent>
 
       <Dialog
-        open={Boolean(deleteTarget)}
+        open={bulkDeleteOpen}
         onOpenChange={(open) => {
           if (open) return;
-          if (deleteBusy) return;
-          setDeleteTarget(null);
-          setDeleteError('');
+          if (bulkDeleteBusy) return;
+          setBulkDeleteOpen(false);
+          setBulkDeleteError('');
         }}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>
-              Delete {deleteTarget?.is_dir ? 'folder' : 'file'}?
-            </DialogTitle>
+            <DialogTitle>Delete {selectionCount} item(s)?</DialogTitle>
             <DialogDescription>
-              This will permanently delete{' '}
-              <strong>{deleteTarget?.is_dir ? 'the folder and all contents' : 'the file'}</strong>
-              . This action cannot be undone.
+              This will permanently delete the selected files and folders. This action cannot be undone.
             </DialogDescription>
           </DialogHeader>
-          <div className="rounded-md border border-slate-100 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-700 break-all">
-            {deleteTarget?.path}
-          </div>
-          {deleteError ? (
-            <p className="text-xs text-red-600">{deleteError}</p>
+          <ul className="max-h-40 space-y-1 overflow-auto rounded-md border border-slate-100 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-700">
+            {selectedNodes.map((node) => (
+              <li key={node.path} className="break-all">
+                {node.is_dir ? '[dir] ' : '[file] '}
+                {node.path}
+              </li>
+            ))}
+          </ul>
+          {bulkDeleteError ? (
+            <p className="text-xs text-red-600">{bulkDeleteError}</p>
           ) : null}
           <DialogFooter className="gap-2 sm:gap-0">
             <Button
               type="button"
               variant="outline"
               onClick={() => {
-                setDeleteTarget(null);
-                setDeleteError('');
+                setBulkDeleteOpen(false);
+                setBulkDeleteError('');
               }}
-              disabled={deleteBusy}
+              disabled={bulkDeleteBusy}
             >
               Cancel
             </Button>
             <Button
               type="button"
               variant="destructive"
-              onClick={handleConfirmDelete}
-              disabled={deleteBusy}
+              onClick={handleConfirmBulkDelete}
+              disabled={bulkDeleteBusy}
             >
-              {deleteBusy ? 'Deleting…' : 'Delete'}
+              {bulkDeleteBusy ? 'Deleting…' : 'Delete selected'}
             </Button>
           </DialogFooter>
         </DialogContent>

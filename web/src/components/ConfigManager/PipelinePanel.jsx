@@ -162,12 +162,55 @@ export default function PipelinePanel({
     return items.map(mapDataApiItem);
   };
 
-  const deleteDataTreeItem = async (node) => {
+  const filenameFromContentDisposition = (header, fallback) => {
+    if (!header) return fallback;
+    const match = /filename="?([^";]+)"?/i.exec(String(header));
+    return match ? match[1] : fallback;
+  };
+
+  const saveBlobDownload = (blob, filename) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const downloadDataTreePaths = async (paths) => {
     const apiUrl = API_BASE_URL || '';
-    await axios.delete(`${apiUrl}/api/data`, {
-      timeout: 60000,
-      params: { path: node?.path || '' },
-    });
+    const unique = [...new Set((paths || []).filter(Boolean))];
+    if (!unique.length) return;
+
+    if (unique.length === 1) {
+      const resp = await axios.get(`${apiUrl}/api/data/download`, {
+        params: { path: unique[0] },
+        responseType: 'blob',
+        timeout: 600000,
+      });
+      const name = filenameFromContentDisposition(
+        resp.headers['content-disposition'],
+        unique[0].split('/').pop() || 'download',
+      );
+      saveBlobDownload(resp.data, name);
+      return;
+    }
+
+    const resp = await axios.post(
+      `${apiUrl}/api/data/download`,
+      { paths: unique },
+      { responseType: 'blob', timeout: 600000 },
+    );
+    const name = filenameFromContentDisposition(resp.headers['content-disposition'], 'data_export.zip');
+    saveBlobDownload(resp.data, name);
+  };
+
+  const deleteDataTreeBulk = async (nodes) => {
+    const apiUrl = API_BASE_URL || '';
+    const paths = (nodes || []).map((n) => n.path).filter(Boolean);
+    await axios.post(`${apiUrl}/api/data/delete-bulk`, { paths }, { timeout: 600000 });
   };
 
   useEffect(() => {
@@ -1193,8 +1236,9 @@ export default function PipelinePanel({
               description="Live browse of the API data volume (Docker /app/data)"
               onLoadChildren={loadDataTreeChildren}
               onRefresh={loadDataTreeRoot}
+              onDownload={downloadDataTreePaths}
               canDelete={isAdmin}
-              onDelete={isAdmin ? deleteDataTreeItem : undefined}
+              onDeleteBulk={isAdmin ? deleteDataTreeBulk : undefined}
             />
           </div>
         </>
