@@ -4,7 +4,7 @@ import { BitmapLayer } from '@deck.gl/layers';
 import { TileLayer } from '@deck.gl/geo-layers';
 import { MapView, WebMercatorViewport } from '@deck.gl/core';
 import type { MapViewState, PickingInfo } from '@deck.gl/core';
-import { Crosshair, Loader2, MapPin, Maximize2, MousePointer2, RefreshCw } from 'lucide-react';
+import { Crosshair, Download, Loader2, MapPin, Maximize2, MousePointer2, RefreshCw } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -16,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { LayerDownloadDrawer } from '@/components/LayerDownloadDrawer';
 import { cn } from '@/lib/utils';
 
 export type BasemapId = 'osm' | 'google-satellite';
@@ -115,6 +116,13 @@ function resolveBrowserWmsUrl(configured?: string, workspace = 'rice_monitoring'
   const fromEnv = import.meta.env.VITE_GEOSERVER_WMS_URL as string | undefined;
   if (fromEnv) return fromEnv.replace(/\/$/, '');
   return `/geoserver/${workspace}/wms`;
+}
+
+function resolveBrowserWfsUrl(wmsUrl: string, workspace = 'rice_monitoring'): string {
+  const cleaned = String(wmsUrl || '').replace(/\/$/, '');
+  if (/\/wms$/i.test(cleaned)) return cleaned.replace(/\/wms$/i, '/wfs');
+  if (/\/ows$/i.test(cleaned)) return cleaned;
+  return `/geoserver/${workspace}/wfs`;
 }
 
 const GOOGLE_SATELLITE_SUBDOMAINS = ['mt0', 'mt1', 'mt2', 'mt3'] as const;
@@ -372,6 +380,8 @@ export default function DeckGLMapViewer({
   const [identityError, setIdentityError] = useState('');
   const [clickCoordinate, setClickCoordinate] = useState<[number, number] | null>(null);
   const [basemapId, setBasemapId] = useState<BasemapId>('osm');
+  const [downloadOpen, setDownloadOpen] = useState(false);
+  const [mapSize, setMapSize] = useState({ width: 800, height: 384 });
 
   const loadGeoserverLayers = async () => {
     if (!syncFromGeoserver) return;
@@ -430,6 +440,22 @@ export default function DeckGLMapViewer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspace, apiBaseUrl, syncFromGeoserver]);
 
+  useEffect(() => {
+    const el = mapContainerRef.current;
+    if (!el) return;
+    const update = () => {
+      setMapSize({ width: el.clientWidth || 800, height: el.clientHeight || 384 });
+    };
+    update();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', update);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, []);
+
   const options = useMemo(() => {
     const byValue = new Map<string, WmsLayerOption>();
     for (const opt of gsLayers) byValue.set(opt.value, opt);
@@ -459,6 +485,7 @@ export default function DeckGLMapViewer({
   }, [selectedLayer, onLayerChange]);
 
   const wmsUrl = resolveBrowserWmsUrl(wmsBaseUrl || gsWmsUrl, workspace);
+  const wfsUrl = resolveBrowserWfsUrl(wmsUrl, workspace);
   const mapExtent = BALI_BBOX;
 
   const deckLayers = useMemo(() => {
@@ -636,6 +663,27 @@ export default function DeckGLMapViewer({
             {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
             Sync
           </Button>
+          <Button
+            type="button"
+            size="sm"
+            className="h-9 gap-1.5 bg-slate-900 text-xs text-white hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400"
+            disabled={activeLayers.length === 0}
+            onClick={() => setDownloadOpen(true)}
+            title="Download selected layers as shapefile ZIP"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download
+            <span
+              className={cn(
+                'ml-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none',
+                activeLayers.length === 0
+                  ? 'bg-slate-300/60 text-slate-500'
+                  : 'bg-white/20 text-white',
+              )}
+            >
+              {activeLayers.length}
+            </span>
+          </Button>
         </div>
       </CardHeader>
 
@@ -733,7 +781,12 @@ export default function DeckGLMapViewer({
                 )}
               </div>
 
-              <div className="absolute bottom-3 right-3 z-10 space-y-1.5 rounded-lg border border-slate-200 bg-white/95 p-3 text-xs shadow-lg backdrop-blur">
+              <div
+                className={cn(
+                  'absolute bottom-3 right-3 z-10 space-y-1.5 rounded-lg border border-slate-200 bg-white/95 p-3 text-xs shadow-lg backdrop-blur',
+                  downloadOpen && 'hidden',
+                )}
+              >
                 <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-700">Layer Legend</p>
                 <div className="flex items-center gap-2 text-slate-600">
                   <span className="inline-block h-3 w-3 rounded-sm bg-emerald-500" /> Rice Extent / Vegetative
@@ -746,11 +799,23 @@ export default function DeckGLMapViewer({
                 </div>
               </div>
 
-              {identifyEnabled ? (
+              {identifyEnabled && !downloadOpen ? (
                 <div className="absolute left-3 top-3 z-10 rounded-md border border-blue-200 bg-blue-50/95 px-2 py-1 text-[10px] font-medium text-blue-700 shadow-sm backdrop-blur">
                   Identify active — click a polygon
                 </div>
               ) : null}
+
+              <LayerDownloadDrawer
+                open={downloadOpen}
+                onClose={() => setDownloadOpen(false)}
+                selectedLayers={activeLayers}
+                onRemoveLayer={(layerId) => toggleLayer(layerId, false)}
+                viewState={viewState}
+                mapWidth={mapSize.width}
+                mapHeight={mapSize.height}
+                wfsBaseUrl={wfsUrl}
+                layerShortName={layerShortName}
+              />
             </div>
 
             <IdentityResultsPanel

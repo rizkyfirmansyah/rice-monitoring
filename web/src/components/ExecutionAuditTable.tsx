@@ -22,6 +22,7 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
 import { formatDateTimeWithTZ } from '@/components/ConfigManager/utils';
+import { Activity } from 'lucide-react';
 
 export type PipelineAuditRow = {
   id: number | string;
@@ -471,8 +472,9 @@ export default function ExecutionAuditTable({
     <Card className="border-slate-200 bg-white shadow-sm hover:shadow-sm">
       <CardHeader className="flex flex-col gap-3 border-b border-slate-100 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <CardTitle className="text-sm font-semibold uppercase tracking-wider text-slate-800">
-            Execution Audit History (`published_layers`)
+          <CardTitle className="flex items-center gap-2 text-sm font-bold text-slate-800">
+            <Activity className="h-4 w-4 text-blue-600" />
+            Execution Audit History
           </CardTitle>
           <CardDescription className="text-xs text-slate-500">
             Tap any row to view detailed step logs, pipeline status, or actions
