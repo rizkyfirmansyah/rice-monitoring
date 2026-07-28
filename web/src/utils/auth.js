@@ -1,65 +1,12 @@
 /**
- * Simple auth utility for login/remember-me.
- * Uses localStorage for "remember me" (30 days).
- * No backend auth API - credentials validated client-side for demo.
+ * Auth utilities: session in localStorage/sessionStorage; credentials in Postgres via API.
  */
+import { API_BASE_URL } from '@/components/ConfigManager/utils';
 
 const AUTH_KEY = 'rice_monitoring_auth';
-const CREDS_KEY = 'rice_monitoring_auth_creds';
 const REMEMBER_DAYS = 30;
 
-const DEFAULT_ADMINS = [{
-  id: 'default',
-  username: 'admin',
-  password: 'admin',
-  roleName: 'Administrator',
-  role: 'administrator',
-  updatedAt: new Date().toISOString(),
-  isSystem: true,
-}];
-
-export const loadAdministrators = () => {
-  const stored = localStorage.getItem(CREDS_KEY);
-  if (!stored) return [...DEFAULT_ADMINS];
-
-  try {
-    const parsed = JSON.parse(stored);
-    if (Array.isArray(parsed)) {
-      const users = parsed.length > 0 ? parsed : [...DEFAULT_ADMINS];
-      return users.map((user) => ({
-        ...user,
-        roleName: user.roleName || (user.role === 'analyst' ? 'Analyst' : 'Administrator'),
-        role: user.role === 'analyst' ? 'analyst' : 'administrator',
-        updatedAt: user.updatedAt || new Date().toISOString(),
-      }));
-    }
-    if (parsed?.username) {
-      return [{
-        id: 'default',
-        username: parsed.username,
-        password: parsed.password || 'admin',
-        roleName: 'Administrator',
-        role: 'administrator',
-        updatedAt: new Date().toISOString(),
-        isSystem: true,
-      }];
-    }
-  } catch (e) {
-    console.error(e);
-  }
-
-  return [...DEFAULT_ADMINS];
-};
-
-export const saveAdministrators = (admins) => {
-  localStorage.setItem(CREDS_KEY, JSON.stringify(admins));
-};
-
-export const isValidCredentials = (username, password) => {
-  return loadAdministrators().some(
-    (admin) => admin.username === username && admin.password === password,
-  );
-};
+const apiUrl = (path) => `${API_BASE_URL || ''}${path}`;
 
 const readAuthPayload = () => {
   const fromStorage = localStorage.getItem(AUTH_KEY) || sessionStorage.getItem(AUTH_KEY);
@@ -71,20 +18,63 @@ const readAuthPayload = () => {
   }
 };
 
-export const setLoggedIn = (username, rememberMe = false) => {
-  const user = loadAdministrators().find((admin) => admin.username === username);
+export const loginWithCredentials = async (username, password) => {
+  const resp = await fetch(apiUrl('/api/auth/login'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: String(username || '').trim(), password: String(password || '') }),
+  });
+
+  let data = null;
+  try {
+    data = await resp.json();
+  } catch {
+    data = null;
+  }
+
+  if (!resp.ok) {
+    const detail = data?.detail;
+    const message =
+      typeof detail === 'string'
+        ? detail
+        : Array.isArray(detail)
+          ? detail.map((d) => d?.msg || String(d)).join(', ')
+          : data?.message || 'Invalid username or password';
+    const err = new Error(message);
+    err.status = resp.status;
+    throw err;
+  }
+
+  return data;
+};
+
+/** @deprecated Prefer loginWithCredentials — kept for callers that only need a boolean. */
+export const isValidCredentials = async (username, password) => {
+  try {
+    await loginWithCredentials(username, password);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const setLoggedIn = (username, rememberMe = false, userMeta = null) => {
   const payload = {
     username,
-    role: user?.role === 'analyst' ? 'analyst' : 'administrator',
+    role: userMeta?.role === 'analyst' ? 'analyst' : 'administrator',
+    roleName: userMeta?.roleName || (userMeta?.role === 'analyst' ? 'Analyst' : 'Administrator'),
     loggedAt: Date.now(),
   };
   if (rememberMe) {
     localStorage.setItem(AUTH_KEY, JSON.stringify(payload));
+    sessionStorage.removeItem(AUTH_KEY);
   } else {
     sessionStorage.setItem(AUTH_KEY, JSON.stringify(payload));
+    localStorage.removeItem(AUTH_KEY);
   }
-  // Clear legacy UI role-override key if present.
   localStorage.removeItem('rice_monitoring_active_role');
+  // Drop legacy client-side credential store if present.
+  localStorage.removeItem('rice_monitoring_auth_creds');
 };
 
 export const isLoggedIn = () => {
@@ -112,14 +102,11 @@ export const getLoggedInUser = () => {
     return null;
   }
 
-  const stored = loadAdministrators().find((admin) => admin.username === data.username);
-  // Prefer the account record; fall back to the login session payload.
-  const role = (stored?.role ?? data.role) === 'analyst' ? 'analyst' : 'administrator';
-
+  const role = data.role === 'analyst' ? 'analyst' : 'administrator';
   return {
     username: data.username,
     role,
-    roleName: stored?.roleName || (role === 'analyst' ? 'Analyst' : 'Administrator'),
+    roleName: data.roleName || (role === 'analyst' ? 'Analyst' : 'Administrator'),
   };
 };
 
@@ -127,4 +114,16 @@ export const logout = () => {
   localStorage.removeItem(AUTH_KEY);
   sessionStorage.removeItem(AUTH_KEY);
   localStorage.removeItem('rice_monitoring_active_role');
+};
+
+/** Update session fields when the logged-in account is renamed/role-changed. */
+export const patchLoggedInUser = (updates) => {
+  const data = readAuthPayload();
+  if (!data) return;
+  const next = { ...data, ...updates };
+  if (localStorage.getItem(AUTH_KEY)) {
+    localStorage.setItem(AUTH_KEY, JSON.stringify(next));
+  } else {
+    sessionStorage.setItem(AUTH_KEY, JSON.stringify(next));
+  }
 };

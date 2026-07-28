@@ -175,6 +175,25 @@ class ConfigVar(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, index=True)
 
 
+class PlatformUser(Base):
+    """
+    Application login accounts managed from Role Management.
+
+    Passwords are stored as salted PBKDF2-SHA256 hashes (never plaintext).
+    """
+
+    __tablename__ = "platform_users"
+
+    id = Column(String(64), primary_key=True)
+    username = Column(String(128), nullable=False, unique=True, index=True)
+    password_hash = Column(Text, nullable=False)
+    role = Column(String(32), nullable=False, default="administrator", index=True)
+    role_name = Column(String(128), nullable=False, default="Administrator")
+    is_system = Column(Integer, nullable=False, default=0)  # 0/1 for broad DB compatibility
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, index=True)
+
+
 # Database engine and session
 try:
     engine = create_engine(

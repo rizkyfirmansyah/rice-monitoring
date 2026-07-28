@@ -25,7 +25,7 @@ type UserDialogProps = {
   user: PlatformUser | null;
   existingUsernames: string[];
   onOpenChange: (open: boolean) => void;
-  onSubmit: (values: UserFormValues | EditUserFormValues) => void;
+  onSubmit: (values: UserFormValues | EditUserFormValues) => void | Promise<void>;
 };
 
 const emptyCreateForm: UserFormValues = {
@@ -52,6 +52,7 @@ export function UserDialog({
 }: UserDialogProps) {
   const [form, setForm] = React.useState<UserFormValues | EditUserFormValues>(emptyCreateForm);
   const [error, setError] = React.useState('');
+  const [submitting, setSubmitting] = React.useState(false);
 
   React.useEffect(() => {
     if (!open) return;
@@ -66,6 +67,7 @@ export function UserDialog({
       setForm(emptyCreateForm);
     }
     setError('');
+    setSubmitting(false);
   }, [open, mode, user]);
 
   const handleRoleChange = (role: UserRoleType) => {
@@ -76,7 +78,7 @@ export function UserDialog({
     }));
   };
 
-  const handleSubmit = (event: React.FormEvent) => {
+  const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setError('');
 
@@ -107,17 +109,31 @@ export function UserDialog({
         setError('Passwords do not match.');
         return;
       }
-      onSubmit({
-        username,
-        roleName,
-        role: form.role,
-        password: createForm.password,
-        passwordConfirmation: createForm.passwordConfirmation,
-      });
+      setSubmitting(true);
+      try {
+        await onSubmit({
+          username,
+          roleName,
+          role: form.role,
+          password: createForm.password,
+          passwordConfirmation: createForm.passwordConfirmation,
+        });
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Failed to save user.');
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
 
-    onSubmit({ username, roleName, role: form.role });
+    setSubmitting(true);
+    try {
+      await onSubmit({ username, roleName, role: form.role });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to save user.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const selectedRole = ROLE_OPTIONS[form.role];
@@ -210,10 +226,12 @@ export function UserDialog({
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
 
           <DialogFooter className="gap-2 sm:gap-0">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
               Cancel
             </Button>
-            <Button type="submit">{mode === 'create' ? 'Create User' : 'Save Changes'}</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Saving…' : mode === 'create' ? 'Create User' : 'Save Changes'}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

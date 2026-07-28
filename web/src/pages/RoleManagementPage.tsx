@@ -10,18 +10,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { AppToast } from '@/components/ui/app-toast';
 import { UserTable } from '@/features/role-management/UserTable';
 import { MobileUserCard } from '@/features/role-management/MobileUserCard';
 import { UserDialog } from '@/features/role-management/UserDialog';
 import { ChangePasswordDialog } from '@/features/role-management/ChangePasswordDialog';
 import { DeleteUserDialog } from '@/features/role-management/DeleteUserDialog';
 import {
-  createUserId,
+  apiChangePassword,
+  apiCreateUser,
+  apiDeleteUser,
+  apiUpdateUser,
   duplicateUser,
   loadUsers,
-  normalizeUser,
-  saveUsers,
 } from '@/utils/roles';
+import { getLoggedInUser, patchLoggedInUser } from '@/utils/auth';
 import type {
   ChangePasswordFormValues,
   EditUserFormValues,
@@ -93,23 +96,45 @@ export default function RoleManagementPage() {
 
   const [passwordDialogOpen, setPasswordDialogOpen] = React.useState(false);
   const [passwordUser, setPasswordUser] = React.useState<PlatformUser | null>(null);
+  const [passwordBusy, setPasswordBusy] = React.useState(false);
 
   const [deleteOpen, setDeleteOpen] = React.useState(false);
   const [userToDelete, setUserToDelete] = React.useState<PlatformUser | null>(null);
 
-  React.useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setUsers(loadUsers());
-      setLoading(false);
-    }, 350);
+  const [toast, setToast] = React.useState<{ open: boolean; type: string; text: string }>({
+    open: false,
+    type: 'info',
+    text: '',
+  });
 
-    return () => window.clearTimeout(timer);
+  const showToast = React.useCallback((type: string, text: string) => {
+    setToast({ open: true, type, text });
   }, []);
 
-  const persistUsers = (nextUsers: PlatformUser[]) => {
-    setUsers(nextUsers);
-    saveUsers(nextUsers);
-  };
+  const refreshUsers = React.useCallback(async () => {
+    const next = await loadUsers();
+    setUsers(next);
+    return next;
+  }, []);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const next = await loadUsers();
+        if (!cancelled) setUsers(next);
+      } catch (e) {
+        if (!cancelled) {
+          showToast('error', e instanceof Error ? e.message : 'Failed to load users');
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [showToast]);
 
   const filteredUsers = React.useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -162,74 +187,92 @@ export default function RoleManagementPage() {
     setDeleteOpen(true);
   };
 
-  const handleSaveUser = (values: UserFormValues | EditUserFormValues) => {
-    if (dialogMode === 'create') {
-      const createValues = values as UserFormValues;
-      const newUser = normalizeUser({
-        id: createUserId(),
-        username: createValues.username,
-        roleName: createValues.roleName,
-        role: createValues.role,
-        password: createValues.password,
-        updatedAt: new Date().toISOString(),
-      });
-      persistUsers([...users, newUser]);
-    } else if (selectedUser) {
-      persistUsers(
-        users.map((user) =>
-          user.id === selectedUser.id
-            ? normalizeUser({
-                ...user,
-                username: values.username,
-                roleName: values.roleName,
-                role: values.role,
-                updatedAt: new Date().toISOString(),
-              })
-            : user,
-        ),
-      );
+  const handleSaveUser = async (values: UserFormValues | EditUserFormValues) => {
+    try {
+      if (dialogMode === 'create') {
+        const createValues = values as UserFormValues;
+        const result = await apiCreateUser({
+          username: createValues.username,
+          roleName: createValues.roleName,
+          role: createValues.role,
+          password: createValues.password,
+        });
+        await refreshUsers();
+        showToast('success', result.message);
+      } else if (selectedUser) {
+        const result = await apiUpdateUser(selectedUser.id, {
+          username: values.username,
+          roleName: values.roleName,
+          role: values.role,
+        });
+        const loggedIn = getLoggedInUser();
+        if (loggedIn?.username === selectedUser.username) {
+          patchLoggedInUser({
+            username: result.user.username,
+            role: result.user.role,
+            roleName: result.user.roleName,
+          });
+        }
+        await refreshUsers();
+        showToast('success', result.message);
+      }
+
+      setDialogOpen(false);
+      setSelectedUser(null);
+    } catch (e) {
+      showToast('error', e instanceof Error ? e.message : 'Failed to save user');
+      throw e;
     }
-
-    setDialogOpen(false);
-    setSelectedUser(null);
   };
 
-  const handleDuplicateUser = (user: PlatformUser) => {
-    persistUsers([...users, duplicateUser(user, existingUsernames)]);
+  const handleDuplicateUser = async (user: PlatformUser) => {
+    try {
+      const draft = duplicateUser(user, existingUsernames);
+      const tempPassword = `tmp-${Math.random().toString(36).slice(2, 10)}`;
+      const result = await apiCreateUser({
+        username: draft.username,
+        roleName: draft.roleName,
+        role: draft.role,
+        password: tempPassword,
+      });
+      await refreshUsers();
+      showToast('success', `${result.message}. Temporary password: ${tempPassword}`);
+    } catch (e) {
+      showToast('error', e instanceof Error ? e.message : 'Failed to duplicate user');
+    }
   };
 
-  const handleChangePassword = (values: ChangePasswordFormValues) => {
+  const handleChangePassword = async (values: ChangePasswordFormValues) => {
     if (!passwordUser) return;
 
-    persistUsers(
-      users.map((user) =>
-        user.id === passwordUser.id
-          ? {
-              ...user,
-              password: values.password,
-              updatedAt: new Date().toISOString(),
-            }
-          : user,
-      ),
-    );
-
-    setPasswordDialogOpen(false);
-    setPasswordUser(null);
+    setPasswordBusy(true);
+    try {
+      const result = await apiChangePassword(passwordUser.id, values.password);
+      await refreshUsers();
+      showToast('success', result.message);
+      setPasswordDialogOpen(false);
+      setPasswordUser(null);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Failed to update password';
+      showToast('error', message);
+      throw e;
+    } finally {
+      setPasswordBusy(false);
+    }
   };
 
-  const handleDeleteUser = () => {
+  const handleDeleteUser = async () => {
     if (!userToDelete) return;
 
-    if (users.length <= 1) {
-      window.alert('At least one user must remain in the system.');
+    try {
+      const result = await apiDeleteUser(userToDelete.id);
+      await refreshUsers();
+      showToast('success', result.message);
       setDeleteOpen(false);
       setUserToDelete(null);
-      return;
+    } catch (e) {
+      showToast('error', e instanceof Error ? e.message : 'Failed to delete user');
     }
-
-    persistUsers(users.filter((user) => user.id !== userToDelete.id));
-    setDeleteOpen(false);
-    setUserToDelete(null);
   };
 
   if (loading) {
@@ -360,6 +403,7 @@ export default function RoleManagementPage() {
         <ChangePasswordDialog
           open={passwordDialogOpen}
           username={passwordUser?.username || ''}
+          busy={passwordBusy}
           onOpenChange={setPasswordDialogOpen}
           onSubmit={handleChangePassword}
         />
@@ -369,6 +413,15 @@ export default function RoleManagementPage() {
           user={userToDelete}
           onOpenChange={setDeleteOpen}
           onConfirm={handleDeleteUser}
+        />
+
+        <AppToast
+          open={toast.open && !!toast.text}
+          type={toast.type}
+          message={toast.text}
+          delayMs={toast.type === 'error' ? 9000 : 4000}
+          autohide={toast.type !== 'error'}
+          onClose={() => setToast((current) => ({ ...current, open: false }))}
         />
       </div>
     </div>

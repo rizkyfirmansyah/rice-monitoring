@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { Eye, EyeOff } from "lucide-react";
-import { isLoggedIn, setLoggedIn, isValidCredentials } from "../utils/auth";
+import { isLoggedIn, setLoggedIn, loginWithCredentials } from "../utils/auth";
 import "./LoginPage.css";
 import loginBg from "../assets/login-bg.png";
 
@@ -11,6 +11,7 @@ const LoginPage = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [windAnimating, setWindAnimating] = useState(false);
   const [fadingOut, setFadingOut] = useState(false);
   const [showForgotModal, setShowForgotModal] = useState(false);
@@ -25,19 +26,26 @@ const LoginPage = () => {
   const handleLogin = async (e) => {
     e.preventDefault();
     setError("");
+    setSubmitting(true);
 
-    if (isValidCredentials(username, password)) {
-      setLoggedIn(username, rememberMe);
+    try {
+      const result = await loginWithCredentials(username, password);
+      const user = result?.user || null;
+      setLoggedIn(user?.username || username, rememberMe, user);
       setFadingOut(true);
       setTimeout(() => {
         navigate("/config", { replace: true });
       }, 600);
-    } else {
-      setError("Invalid username or password");
+    } catch (err) {
+      setError(err?.message || "Invalid username or password");
       setWindAnimating(true);
       setTimeout(() => setWindAnimating(false), 1200);
+    } finally {
+      setSubmitting(false);
     }
   };
+
+  const disabled = fadingOut || submitting;
 
   return (
     <div className={`login-page ${fadingOut ? "login-page-fade" : ""} ${windAnimating ? "login-page-wind" : ""}`}>
@@ -61,7 +69,7 @@ const LoginPage = () => {
                 placeholder="Enter your username"
                 autoComplete="username"
                 required
-                disabled={fadingOut}
+                disabled={disabled}
               />
             </div>
             <div className="form-group">
@@ -75,13 +83,13 @@ const LoginPage = () => {
                   placeholder="Enter your password"
                   autoComplete="current-password"
                   required
-                  disabled={fadingOut}
+                  disabled={disabled}
                 />
                 <button
                   type="button"
                   className="password-toggle"
                   onClick={() => setShowPassword((prev) => !prev)}
-                  disabled={fadingOut}
+                  disabled={disabled}
                   aria-label={showPassword ? "Hide password" : "Show password"}
                   aria-pressed={showPassword}
                 >
@@ -96,7 +104,7 @@ const LoginPage = () => {
                   type="checkbox"
                   checked={rememberMe}
                   onChange={(e) => setRememberMe(e.target.checked)}
-                  disabled={fadingOut}
+                  disabled={disabled}
                 />
                 <span>Remember me (30 days)</span>
               </label>
@@ -104,7 +112,7 @@ const LoginPage = () => {
                 type="button"
                 className="forgot-link"
                 onClick={() => setShowForgotModal(true)}
-                disabled={fadingOut}
+                disabled={disabled}
               >
                 Forgot password?
               </button>
@@ -112,8 +120,8 @@ const LoginPage = () => {
 
             {error && <p className="login-error">{error}</p>}
 
-            <button type="submit" className="login-button" disabled={fadingOut}>
-              Sign in
+            <button type="submit" className="login-button" disabled={disabled}>
+              {submitting ? "Signing in…" : "Sign in"}
             </button>
           </form>
         </div>

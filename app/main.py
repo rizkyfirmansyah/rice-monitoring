@@ -21,10 +21,11 @@ import zipfile
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
-from app.database import Base, engine, get_db, SessionLocal, Job, PipelineExecution, LogEntry, JobStatus, ConfigVar
+from app.database import Base, engine, get_db, SessionLocal, Job, PipelineExecution, LogEntry, JobStatus, ConfigVar, PlatformUser
 from app.orchestrator import PipelineOrchestrator
 from app.config import settings
 from app.services import config_store
+from app.services import auth_users as auth_users_svc
 from app.services.rice_mapper_lib.models.paths import RiceMapperPaths, slugify_aoi
 from app.services.rice_mapper_lib.models.optical_source import infer_optical_source_from_flags
 
@@ -1244,6 +1245,170 @@ def health_check(db: Session = Depends(get_db)):
     except Exception as e:
         payload["stale_job_detector_error"] = str(e)
     return payload
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class UserCreateRequest(BaseModel):
+    username: str
+    password: str
+    role: str = "administrator"
+    roleName: Optional[str] = None
+
+
+class UserUpdateRequest(BaseModel):
+    username: Optional[str] = None
+    role: Optional[str] = None
+    roleName: Optional[str] = None
+
+
+class PasswordUpdateRequest(BaseModel):
+    password: str
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginRequest, db: Session = Depends(get_db)):
+    """Validate username/password against platform_users in Postgres."""
+    auth_users_svc.ensure_default_admin(db)
+    username = str(payload.username or "").strip()
+    password = str(payload.password or "")
+    if not username or not password:
+        raise HTTPException(status_code=400, detail="Username and password are required")
+
+    user = auth_users_svc.get_user_by_username(db, username)
+    if not user or not auth_users_svc.verify_password(password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    return {
+        "ok": True,
+        "message": "Signed in successfully",
+        "user": auth_users_svc.user_to_dict(user),
+    }
+
+
+@app.get("/api/users")
+def list_platform_users(db: Session = Depends(get_db)):
+    """List all platform users (passwords never included)."""
+    users = auth_users_svc.list_users(db)
+    return {"users": [auth_users_svc.user_to_dict(u) for u in users]}
+
+
+@app.post("/api/users", status_code=201)
+def create_platform_user(payload: UserCreateRequest, db: Session = Depends(get_db)):
+    """Create a new platform user account."""
+    auth_users_svc.ensure_default_admin(db)
+    username = str(payload.username or "").strip()
+    password = str(payload.password or "")
+    if not username:
+        raise HTTPException(status_code=400, detail="Username is required")
+    if not password.strip():
+        raise HTTPException(status_code=400, detail="Password is required")
+    if auth_users_svc.username_taken(db, username):
+        raise HTTPException(status_code=409, detail="This username is already in use")
+
+    role = auth_users_svc.normalize_role(payload.role)
+    role_name = str(payload.roleName or "").strip() or auth_users_svc.default_role_name(role)
+    now = datetime.utcnow()
+    user = PlatformUser(
+        id=auth_users_svc.new_user_id(),
+        username=username,
+        password_hash=auth_users_svc.hash_password(password),
+        role=role,
+        role_name=role_name,
+        is_system=0,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return {
+        "ok": True,
+        "message": f"User '{username}' created successfully",
+        "user": auth_users_svc.user_to_dict(user),
+    }
+
+
+@app.patch("/api/users/{user_id}")
+def update_platform_user(user_id: str, payload: UserUpdateRequest, db: Session = Depends(get_db)):
+    """Update username / role fields for a platform user."""
+    user = auth_users_svc.get_user_by_id(db, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if payload.username is not None:
+        username = str(payload.username).strip()
+        if not username:
+            raise HTTPException(status_code=400, detail="Username is required")
+        if auth_users_svc.username_taken(db, username, exclude_id=user_id):
+            raise HTTPException(status_code=409, detail="This username is already in use")
+        user.username = username
+
+    if payload.role is not None:
+        user.role = auth_users_svc.normalize_role(payload.role)
+
+    if payload.roleName is not None:
+        role_name = str(payload.roleName).strip()
+        if not role_name:
+            raise HTTPException(status_code=400, detail="Role name is required")
+        user.role_name = role_name
+    elif payload.role is not None:
+        user.role_name = auth_users_svc.default_role_name(user.role)
+
+    user.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(user)
+    return {
+        "ok": True,
+        "message": f"User '{user.username}' updated successfully",
+        "user": auth_users_svc.user_to_dict(user),
+    }
+
+
+@app.post("/api/users/{user_id}/password")
+def update_platform_user_password(
+    user_id: str,
+    payload: PasswordUpdateRequest,
+    db: Session = Depends(get_db),
+):
+    """Set a new password for a platform user."""
+    user = auth_users_svc.get_user_by_id(db, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    password = str(payload.password or "")
+    if not password.strip():
+        raise HTTPException(status_code=400, detail="Password is required")
+
+    user.password_hash = auth_users_svc.hash_password(password)
+    user.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(user)
+    return {
+        "ok": True,
+        "message": f"Password updated for '{user.username}'",
+        "user": auth_users_svc.user_to_dict(user),
+    }
+
+
+@app.delete("/api/users/{user_id}")
+def delete_platform_user(user_id: str, db: Session = Depends(get_db)):
+    """Delete a platform user (keeps at least one account)."""
+    user = auth_users_svc.get_user_by_id(db, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    total = db.query(PlatformUser).count()
+    if total <= 1:
+        raise HTTPException(status_code=400, detail="At least one user must remain in the system")
+
+    username = user.username
+    db.delete(user)
+    db.commit()
+    return {"ok": True, "message": f"User '{username}' deleted successfully"}
 
 
 @app.post("/api/jobs/stale-check")
