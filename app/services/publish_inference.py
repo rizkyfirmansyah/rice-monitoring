@@ -1,4 +1,6 @@
 """Pipeline step to convert inference TIF files to GeoServer layers"""
+import ast
+import calendar
 import os
 import sys
 import re
@@ -39,6 +41,122 @@ PHENOLOGY_CLASS_NAMES: Dict[int, str] = {
     4: "harvest",
     5: "fallow",
 }
+
+# Human-readable labels written to PostGIS / GeoServer attribute tables (Step 5).
+COLLECTION_DISPLAY_LABELS: Dict[str, str] = {
+    "s1": "Sentinel-1 (SAR)",
+    "S1": "Sentinel-1 (SAR)",
+    "hlss30": "HLS Sentinel-30",
+    "HLSS30": "HLS Sentinel-30",
+    "hlsl30": "HLS Landsat-30",
+    "HLSL30": "HLS Landsat-30",
+    "s2": "Sentinel-2",
+    "S2": "Sentinel-2",
+    "eco_l2t_stars": "ECOSTRESS",
+    "ECO_L2T_STARS": "ECOSTRESS",
+}
+
+_MONTH_NAME_TO_NUM: Dict[str, int] = {
+    calendar.month_name[i].lower(): i for i in range(1, 13)
+}
+_MONTH_ABBR_TO_NUM: Dict[str, int] = {
+    calendar.month_abbr[i].lower(): i for i in range(1, 13)
+}
+
+
+def _parse_listish(value: Any) -> List[str]:
+    """Normalize list / bracketed-string / comma-separated values into tokens."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set)):
+        return [str(x).strip() for x in value if str(x).strip()]
+    text_val = str(value).strip()
+    if not text_val or text_val.lower() in {"none", "null", "nan"}:
+        return []
+    if (text_val.startswith("[") and text_val.endswith("]")) or (
+        text_val.startswith("(") and text_val.endswith(")")
+    ):
+        try:
+            parsed = ast.literal_eval(text_val)
+            if isinstance(parsed, (list, tuple, set)):
+                return [str(x).strip() for x in parsed if str(x).strip()]
+        except (ValueError, SyntaxError, TypeError, MemoryError):
+            pass
+    return [p.strip().strip("'\"") for p in text_val.split(",") if p.strip().strip("'\"")]
+
+
+def _collection_token_label(token: str) -> str:
+    key = str(token or "").strip()
+    if not key:
+        return key
+    return (
+        COLLECTION_DISPLAY_LABELS.get(key)
+        or COLLECTION_DISPLAY_LABELS.get(key.upper())
+        or COLLECTION_DISPLAY_LABELS.get(key.lower())
+        or key
+    )
+
+
+def format_collection_attr(value: Any) -> Optional[str]:
+    """e.g. ['s1','HLSS30','HLSL30'] → 'Sentinel-1 (SAR), HLS Sentinel-30, HLS Landsat-30'"""
+    tokens = _parse_listish(value)
+    if not tokens:
+        return None
+    labels: List[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        label = _collection_token_label(token)
+        if label and label not in seen:
+            seen.add(label)
+            labels.append(label)
+    return ", ".join(labels) if labels else None
+
+
+def format_years_attr(value: Any) -> Optional[str]:
+    """e.g. [2023, 2026] → '2023, 2026'"""
+    years: List[str] = []
+    seen: set[str] = set()
+    for token in _parse_listish(value):
+        for y in re.findall(r"\d{4}", token):
+            if y not in seen:
+                seen.add(y)
+                years.append(y)
+    return ", ".join(years) if years else None
+
+
+def _month_token_to_name(token: str) -> Optional[str]:
+    raw = str(token or "").strip()
+    if not raw:
+        return None
+    if re.fullmatch(r"\d{1,2}", raw):
+        month_num = int(raw)
+        if 1 <= month_num <= 12:
+            return calendar.month_name[month_num]
+        return None
+    low = raw.lower()
+    if low in _MONTH_NAME_TO_NUM:
+        return calendar.month_name[_MONTH_NAME_TO_NUM[low]]
+    if low in _MONTH_ABBR_TO_NUM:
+        return calendar.month_name[_MONTH_ABBR_TO_NUM[low]]
+    # Bracket leftovers like "1" already handled; ignore unknown tokens.
+    digits = re.findall(r"\d{1,2}", raw)
+    if len(digits) == 1:
+        month_num = int(digits[0])
+        if 1 <= month_num <= 12:
+            return calendar.month_name[month_num]
+    return None
+
+
+def format_months_attr(value: Any) -> Optional[str]:
+    """e.g. [1, 2, 3, 4, 5] → 'January, February, March, April, May'"""
+    names: List[str] = []
+    seen: set[str] = set()
+    for token in _parse_listish(value):
+        name = _month_token_to_name(token)
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return ", ".join(names) if names else None
 
 
 def polygonize_tif(input_tif: Path, output_shp: Optional[Path], class_value: int = 1) -> Optional["gpd.GeoDataFrame"]:
@@ -362,9 +480,9 @@ def _upsert_postgis(
             {
                 "pid_date": pid_date,
                 "layer_name": str(layer_name),
-                "collection": str(collection) if collection is not None else None,
-                "years": str(years) if years is not None else None,
-                "months": str(months) if months is not None else None,
+                "collection": format_collection_attr(collection),
+                "years": format_years_attr(years),
+                "months": format_months_attr(months),
                 "date_val": date_str,
                 "class_val": int(class_value),
                 "class_name": "rice" if int(class_value) == 1 else "non rice",
@@ -459,7 +577,7 @@ def _upsert_postgis_phenology(
     for i, row in enumerate(phen.itertuples(index=False), start=1):
         geom = getattr(row, "geometry", None)
         if geom is None or geom.is_empty:
-            continue
+            continue 
         cls = int(getattr(row, "class", 0))
         cls_name = str(getattr(row, "class_name", PHENOLOGY_CLASS_NAMES.get(cls, "unknown")))
         rows.append(
@@ -467,9 +585,9 @@ def _upsert_postgis_phenology(
                 "pid_date": pid_date,
                 "polygon_id": i,
                 "layer_name": str(layer_name),
-                "collection": str(collection) if collection is not None else None,
-                "years": str(years) if years is not None else None,
-                "months": str(months) if months is not None else None,
+                "collection": format_collection_attr(collection),
+                "years": format_years_attr(years),
+                "months": format_months_attr(months),
                 "date_val": date_str,
                 "class_val": cls,
                 "class_name": cls_name,
