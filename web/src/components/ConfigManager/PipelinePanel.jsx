@@ -20,6 +20,7 @@ import Step3PhenologyConfirmModal from '../Step3PhenologyConfirmModal';
 import Step4ClassificationConfirmModal from '../Step4ClassificationConfirmModal';
 import Step5PublishConfirmModal from '../Step5PublishConfirmModal';
 import PipelineJobIdSelect, { canConfirmWithJobId } from '../PipelineJobIdSelect';
+import { useRole } from '@/context/RoleContext';
 
 export default function PipelinePanel({
   getGroupId,
@@ -127,13 +128,14 @@ export default function PipelinePanel({
   const [dataTreeBaseDir, setDataTreeBaseDir] = useState('/app/data');
   const [dataTreeLoading, setDataTreeLoading] = useState(false);
   const [dataTreeError, setDataTreeError] = useState('');
+  const { isAdmin } = useRole();
 
   const loadDataTreeRoot = async () => {
     try {
       setDataTreeLoading(true);
       setDataTreeError('');
       const apiUrl = API_BASE_URL || '';
-      const resp = await axios.get(`${apiUrl}/api/data`, { timeout: 20000, params: { path: '' } });
+      const resp = await axios.get(`${apiUrl}/api/data`, { timeout: 60000, params: { path: '' } });
       const baseDir = resp?.data?.base_dir || '/app/data';
       const items = Array.isArray(resp?.data?.items) ? resp.data.items : [];
       setDataTreeBaseDir(baseDir);
@@ -152,12 +154,20 @@ export default function PipelinePanel({
   const loadDataTreeChildren = async (relPath) => {
     const apiUrl = API_BASE_URL || '';
     const resp = await axios.get(`${apiUrl}/api/data`, {
-      timeout: 20000,
+      timeout: 60000,
       params: { path: relPath || '' },
     });
     if (resp?.data?.base_dir) setDataTreeBaseDir(resp.data.base_dir);
     const items = Array.isArray(resp?.data?.items) ? resp.data.items : [];
     return items.map(mapDataApiItem);
+  };
+
+  const deleteDataTreeItem = async (node) => {
+    const apiUrl = API_BASE_URL || '';
+    await axios.delete(`${apiUrl}/api/data`, {
+      timeout: 60000,
+      params: { path: node?.path || '' },
+    });
   };
 
   useEffect(() => {
@@ -1183,6 +1193,8 @@ export default function PipelinePanel({
               description="Live browse of the API data volume (Docker /app/data)"
               onLoadChildren={loadDataTreeChildren}
               onRefresh={loadDataTreeRoot}
+              canDelete={isAdmin}
+              onDelete={isAdmin ? deleteDataTreeItem : undefined}
             />
           </div>
         </>

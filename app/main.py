@@ -1356,6 +1356,24 @@ _DATA_DIR_DESCRIPTIONS = {
 }
 
 
+def _dir_total_size_bytes(path: Path) -> int:
+    """Sum size of all non-hidden files beneath a directory (recursive)."""
+    total = 0
+    try:
+        for root, dirs, files in os.walk(path):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for name in files:
+                if name.startswith("."):
+                    continue
+                try:
+                    total += (Path(root) / name).stat().st_size
+                except OSError:
+                    continue
+    except OSError:
+        return total
+    return total
+
+
 @app.get("/api/data")
 def list_data_dir(path: str = ""):
     """
@@ -1363,6 +1381,7 @@ def list_data_dir(path: str = ""):
 
     path: relative path under the base (e.g. \"results/inference\").
     Returns { base_dir, exists, path, items: [{ name, type, is_dir, path, size_bytes?, description? }] }.
+    Directories include size_bytes as the recursive total of all files beneath them.
     """
     base = _data_base_dir()
     if not base.exists():
@@ -1396,13 +1415,48 @@ def list_data_dir(path: str = ""):
         desc = _DATA_DIR_DESCRIPTIONS.get(p.name)
         if desc:
             entry["description"] = desc
-        if not is_dir and p.is_file():
+        if is_dir:
+            entry["size_bytes"] = _dir_total_size_bytes(p)
+        elif p.is_file():
             try:
                 entry["size_bytes"] = p.stat().st_size
             except OSError:
                 entry["size_bytes"] = 0
         items.append(entry)
     return {"base_dir": str(base), "exists": True, "path": rel, "items": items}
+
+
+@app.delete("/api/data", status_code=204)
+def delete_data_path(path: str = ""):
+    """
+    Delete a file or directory under the shared data volume (Docker /app/data).
+
+    path: relative path under the base (required). Refuses to delete the base itself.
+    """
+    if not path or not str(path).strip():
+        raise HTTPException(status_code=400, detail="path query parameter required")
+
+    base = _data_base_dir()
+    base_resolved = base.resolve()
+    rel = str(path).strip().lstrip("./")
+    full = (base / rel).resolve()
+    try:
+        full.relative_to(base_resolved)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Path escapes base directory")
+
+    if full == base_resolved:
+        raise HTTPException(status_code=400, detail="Cannot delete the data base directory")
+    if not full.exists():
+        raise HTTPException(status_code=404, detail="Path not found")
+
+    try:
+        if full.is_dir():
+            shutil.rmtree(full)
+        else:
+            full.unlink()
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/api/geoserver/test")

@@ -1,8 +1,26 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, FileText, Folder, FolderOpen, HardDrive, Loader2, RefreshCw } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Folder,
+  FolderOpen,
+  HardDrive,
+  Loader2,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 
 export type FileExplorerNode = {
@@ -29,8 +47,29 @@ type FileExplorerProps = {
   onLoadChildren?: (path: string) => Promise<FileExplorerNode[]>;
   onRefresh?: () => void;
   onSelect?: (node: FileExplorerNode) => void;
+  /** When true, show delete controls (System Admin only). */
+  canDelete?: boolean;
+  /** Delete a file or folder by relative path. Should throw on failure. */
+  onDelete?: (node: FileExplorerNode) => Promise<void>;
   className?: string;
 };
+
+export function formatBytes(bytes: number | string | undefined | null): string {
+  const n = typeof bytes === 'string' ? Number(bytes) : Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n < 1024) return `${Math.round(n)} B`;
+  const kb = n / 1024;
+  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+  const gb = mb / 1024;
+  return `${gb < 10 ? gb.toFixed(2) : gb.toFixed(1)} GB`;
+}
+
+function parseSize(size: number | string | undefined | null): number {
+  const n = typeof size === 'string' ? Number(size) : Number(size);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
 
 function upsertChildren(
   nodes: FileExplorerNode[],
@@ -48,6 +87,27 @@ function upsertChildren(
   });
 }
 
+/** Remove a node and subtract its size from ancestor folder totals. */
+function removeNodeFromTree(nodes: FileExplorerNode[], targetPath: string): FileExplorerNode[] {
+  const result: FileExplorerNode[] = [];
+  for (const node of nodes) {
+    if (node.path === targetPath) continue;
+    if (node.children?.length) {
+      const nextChildren = removeNodeFromTree(node.children, targetPath);
+      const removed =
+        nextChildren.length !== node.children.length ||
+        nextChildren.some((c, i) => c !== node.children![i]);
+      if (removed) {
+        const nextSize = nextChildren.reduce((sum, c) => sum + parseSize(c.size), 0);
+        result.push({ ...node, children: nextChildren, size: nextSize });
+        continue;
+      }
+    }
+    result.push(node);
+  }
+  return result;
+}
+
 function TreeNode({
   node,
   depth,
@@ -56,6 +116,8 @@ function TreeNode({
   onToggle,
   selectedPath,
   onSelect,
+  canDelete,
+  onRequestDelete,
 }: {
   node: FileExplorerNode;
   depth: number;
@@ -64,52 +126,91 @@ function TreeNode({
   onToggle: (node: FileExplorerNode) => void;
   selectedPath?: string;
   onSelect?: (node: FileExplorerNode) => void;
+  canDelete?: boolean;
+  onRequestDelete?: (node: FileExplorerNode) => void;
 }) {
   const isDir = Boolean(node.is_dir);
   const isOpen = expanded.has(node.path);
   const isSelected = selectedPath === node.path;
   const isLoading = loadingPaths.has(node.path);
   const children = Array.isArray(node.children) ? node.children : [];
+  const sizeLabel = formatBytes(node.size);
 
   return (
     <li>
-      <button
-        type="button"
+      <div
         className={cn(
-          'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors',
+          'group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors',
           isSelected ? 'bg-blue-50 text-blue-700' : 'text-slate-700 hover:bg-slate-50',
         )}
         style={{ paddingLeft: `${depth * 14 + 8}px` }}
-        onClick={() => {
-          if (isDir) onToggle(node);
-          onSelect?.(node);
-        }}
       >
-        {isDir ? (
-          isLoading ? (
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-400" />
-          ) : isOpen ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          onClick={() => {
+            if (isDir) onToggle(node);
+            onSelect?.(node);
+          }}
+        >
+          {isDir ? (
+            isLoading ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-400" />
+            ) : isOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            )
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-          )
-        ) : (
-          <span className="inline-block w-3.5 shrink-0" />
-        )}
-        {isDir ? (
-          isOpen ? (
-            <FolderOpen className="h-4 w-4 shrink-0 text-blue-600" />
+            <span className="inline-block w-3.5 shrink-0" />
+          )}
+          {isDir ? (
+            isOpen ? (
+              <FolderOpen className="h-4 w-4 shrink-0 text-blue-600" />
+            ) : (
+              <Folder className="h-4 w-4 shrink-0 text-blue-500" />
+            )
           ) : (
-            <Folder className="h-4 w-4 shrink-0 text-blue-500" />
-          )
-        ) : (
-          <FileText className="h-4 w-4 shrink-0 text-slate-400" />
-        )}
-        <span className="truncate font-mono">{node.name}</span>
-        {node.description ? (
-          <span className="truncate text-[11px] text-slate-400">({node.description})</span>
-        ) : null}
-      </button>
+            <FileText className="h-4 w-4 shrink-0 text-slate-400" />
+          )}
+          <span className="truncate font-mono">{node.name}</span>
+          {node.description ? (
+            <span className="hidden truncate text-[11px] text-slate-400 sm:inline">
+              ({node.description})
+            </span>
+          ) : null}
+        </button>
+
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          <span
+            className={cn(
+              'min-w-[4.5rem] text-right font-mono text-[11px] tabular-nums',
+              isDir ? 'text-slate-500' : 'text-slate-400',
+            )}
+            title={isDir ? 'Total size of all files in this folder' : undefined}
+          >
+            {sizeLabel}
+          </span>
+          {canDelete ? (
+            <button
+              type="button"
+              className={cn(
+                'inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition-colors',
+                'hover:bg-red-50 hover:text-red-600',
+                'opacity-70 group-hover:opacity-100 focus-visible:opacity-100',
+              )}
+              title={`Delete ${isDir ? 'folder' : 'file'}: ${node.path}`}
+              aria-label={`Delete ${isDir ? 'folder' : 'file'} ${node.name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRequestDelete?.(node);
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+        </span>
+      </div>
       {isDir && isOpen && children.length > 0 ? (
         <ul className="space-y-0.5">
           {children.map((child) => (
@@ -122,6 +223,8 @@ function TreeNode({
               onToggle={onToggle}
               selectedPath={selectedPath}
               onSelect={onSelect}
+              canDelete={canDelete}
+              onRequestDelete={onRequestDelete}
             />
           ))}
         </ul>
@@ -238,12 +341,17 @@ export default function FileExplorer({
   onLoadChildren,
   onRefresh,
   onSelect,
+  canDelete = false,
+  onDelete,
   className,
 }: FileExplorerProps) {
   const [tree, setTree] = useState<FileExplorerNode[]>(() => nodesProp || []);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [selectedPath, setSelectedPath] = useState<string | undefined>();
   const [loadingPaths, setLoadingPaths] = useState<Set<string>>(() => new Set());
+  const [deleteTarget, setDeleteTarget] = useState<FileExplorerNode | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   useEffect(() => {
     setTree(nodesProp || []);
@@ -291,6 +399,38 @@ export default function FileExplorer({
     },
     [onSelect],
   );
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!deleteTarget || !onDelete) return;
+    setDeleteBusy(true);
+    setDeleteError('');
+    try {
+      await onDelete(deleteTarget);
+      setTree((prev) => removeNodeFromTree(prev, deleteTarget.path));
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        next.delete(deleteTarget.path);
+        return next;
+      });
+      if (selectedPath === deleteTarget.path) setSelectedPath(undefined);
+      setDeleteTarget(null);
+    } catch (e: unknown) {
+      const msg =
+        e && typeof e === 'object' && 'response' in e
+          ? // axios-style
+            String((e as { response?: { data?: { detail?: string }; status?: number }; message?: string }).response?.data?.detail
+              || (e as { message?: string }).message
+              || 'Delete failed')
+          : e instanceof Error
+            ? e.message
+            : 'Delete failed';
+      setDeleteError(msg);
+    } finally {
+      setDeleteBusy(false);
+    }
+  }, [deleteTarget, onDelete, selectedPath]);
+
+  const showDelete = Boolean(canDelete && onDelete);
 
   return (
     <Card className={cn('border-slate-200 bg-white shadow-sm hover:shadow-sm', className)}>
@@ -347,11 +487,63 @@ export default function FileExplorer({
                 onToggle={onToggle}
                 selectedPath={selectedPath}
                 onSelect={handleSelect}
+                canDelete={showDelete}
+                onRequestDelete={setDeleteTarget}
               />
             ))}
           </ul>
         )}
       </CardContent>
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (open) return;
+          if (deleteBusy) return;
+          setDeleteTarget(null);
+          setDeleteError('');
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              Delete {deleteTarget?.is_dir ? 'folder' : 'file'}?
+            </DialogTitle>
+            <DialogDescription>
+              This will permanently delete{' '}
+              <strong>{deleteTarget?.is_dir ? 'the folder and all contents' : 'the file'}</strong>
+              . This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="rounded-md border border-slate-100 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-700 break-all">
+            {deleteTarget?.path}
+          </div>
+          {deleteError ? (
+            <p className="text-xs text-red-600">{deleteError}</p>
+          ) : null}
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setDeleteTarget(null);
+                setDeleteError('');
+              }}
+              disabled={deleteBusy}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={handleConfirmDelete}
+              disabled={deleteBusy}
+            >
+              {deleteBusy ? 'Deleting…' : 'Delete'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }
