@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
+import { Maximize2, Minimize2 } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 
@@ -128,6 +130,7 @@ export default function PipelinePanel({
   const [dataTreeBaseDir, setDataTreeBaseDir] = useState('/app/data');
   const [dataTreeLoading, setDataTreeLoading] = useState(false);
   const [dataTreeError, setDataTreeError] = useState('');
+  const [isPhenologyFullscreen, setIsPhenologyFullscreen] = useState(false);
   const { isAdmin } = useRole();
 
   const loadDataTreeRoot = async () => {
@@ -1153,76 +1156,104 @@ export default function PipelinePanel({
           </div>
 
           <div className="mb-4">
-            <h4 className="group-title">Phenology Rule Calibration</h4>
-            <PipelineSequential
-              viewMode="models"
-              districtsLoading={districtsLoading}
-              districts={districts}
-              pipelineRequest={pipelineRequest}
-              setPipelineRequest={setPipelineRequest}
-              slugifyAoiNames={slugifyAoiNames}
-              autoSaveConfigUpdates={autoSaveConfigUpdates}
-              monthOptions={monthOptions}
-              monthsSelectOptions={monthsSelectOptions}
-              allMonthsValue={allMonthsValue}
-              frequencyLocked={frequencyLocked}
-              setFrequencyLocked={setFrequencyLocked}
-              scheduleSaving={scheduleSaving}
-              applyMasterSchedule={applyMasterSchedule}
-              scheduleTime={scheduleTime}
-              setScheduleTime={setScheduleTime}
-              scheduleLocked={scheduleLocked}
-              setScheduleLocked={setScheduleLocked}
-              scheduleTimezone={scheduleTimezone}
-              scheduleTimezoneLabel={scheduleTimezoneLabel}
-              displayTimezone={displayTimezone}
-              scheduleNextRunTime={scheduleNextRunTime}
-              autoRunEnabled={autoRunEnabled}
-              setAutoRunEnabled={setAutoRunEnabled}
-              disableMasterSchedule={disableMasterSchedule}
-              startMasterPipeline={startMasterPipeline}
-              pipelineLoading={pipelineLoading}
-              onRefreshOutputs={onRefreshOutputs}
-              pipeline={pipeline}
-              pipelineSummary={pipelineSummary}
-              pipelineLogs={pipelineLogs}
-              fetchJobLogs={fetchJobLogs}
-              step1Pipeline={step1Pipeline}
-              step1Loading={step1Loading}
-              step1Completed={step1Completed}
-              runStep1={runStep1}
-              step2Pipeline={step2Pipeline}
-              step2Loading={step2Loading}
-              step2Enabled={step2Enabled}
-              step2Completed={step2Completed}
-              setShowStep2Confirm={setShowStep2Confirm}
-              availableStep1JobIds={availableStep1JobIds}
-              selectedStep1JobId={selectedStep1JobId}
-              setSelectedStep1JobId={setSelectedStep1JobId}
-              step3Pipeline={step3Pipeline}
-              step3Loading={step3Loading}
-              step3Enabled={step3Enabled}
-              step3Completed={step3Completed}
-              runStep3={runStep3}
-              step4Pipeline={step4Pipeline}
-              step4Loading={step4Loading}
-              step4Enabled={step4Enabled}
-              step4Completed={step4Completed}
-              runStep4={runStep4}
-              availableStep2JobIds={availableStep2JobIds}
-              selectedStep2JobId={selectedStep2JobId}
-              setSelectedStep2JobId={setSelectedStep2JobId}
-              geoserverPublishing={geoserverPublishing}
-              geoserverEnabled={geoserverEnabled}
-              hasPublishableInferenceTifs={hasPublishableInferenceTifs}
-              hasPublishablePhenologyTifs={hasPublishablePhenologyTifs}
-              publishToGeoServer={publishToGeoServer}
-              availableStep3JobIds={availableStep3JobIds}
-              selectedStep3JobId={selectedStep3JobId}
-              setSelectedStep3JobId={setSelectedStep3JobId}
-              setShowCleanupConfirm={setShowCleanupConfirm}
-              setCleanupToCancel={setCleanupToCancel}
-            />
+            <div
+              className={cn(
+                isPhenologyFullscreen &&
+                  'fixed inset-0 z-[70] overflow-auto bg-slate-950/30 p-3 backdrop-blur-sm md:p-4',
+              )}
+            >
+              <Card className={cn('border-slate-200 bg-white shadow-sm hover:shadow-sm', isPhenologyFullscreen && 'min-h-full')}>
+                <CardHeader className="flex flex-row items-start justify-between border-b border-slate-100 gap-3">
+                  <div>
+                    <CardTitle className="text-base text-slate-900">Phenology Rule Calibration</CardTitle>
+                    <CardDescription className="text-xs text-slate-500">
+                      Configure and fine-tune rice phenology threshold defaults.
+                    </CardDescription>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="h-8 w-8 border-slate-200"
+                    onClick={() => setIsPhenologyFullscreen((prev) => !prev)}
+                    title={isPhenologyFullscreen ? 'Exit fullscreen' : 'Open fullscreen'}
+                  >
+                    {isPhenologyFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                  </Button>
+                </CardHeader>
+                <CardContent className={cn('pt-4', isPhenologyFullscreen && 'min-h-[calc(100vh-10rem)]')}>
+                  <PipelineSequential
+                    viewMode="models"
+                    districtsLoading={districtsLoading}
+                    districts={districts}
+                    pipelineRequest={pipelineRequest}
+                    setPipelineRequest={setPipelineRequest}
+                    slugifyAoiNames={slugifyAoiNames}
+                    autoSaveConfigUpdates={autoSaveConfigUpdates}
+                    monthOptions={monthOptions}
+                    monthsSelectOptions={monthsSelectOptions}
+                    allMonthsValue={allMonthsValue}
+                    frequencyLocked={frequencyLocked}
+                    setFrequencyLocked={setFrequencyLocked}
+                    scheduleSaving={scheduleSaving}
+                    applyMasterSchedule={applyMasterSchedule}
+                    scheduleTime={scheduleTime}
+                    setScheduleTime={setScheduleTime}
+                    scheduleLocked={scheduleLocked}
+                    setScheduleLocked={setScheduleLocked}
+                    scheduleTimezone={scheduleTimezone}
+                    scheduleTimezoneLabel={scheduleTimezoneLabel}
+                    displayTimezone={displayTimezone}
+                    scheduleNextRunTime={scheduleNextRunTime}
+                    autoRunEnabled={autoRunEnabled}
+                    setAutoRunEnabled={setAutoRunEnabled}
+                    disableMasterSchedule={disableMasterSchedule}
+                    startMasterPipeline={startMasterPipeline}
+                    pipelineLoading={pipelineLoading}
+                    onRefreshOutputs={onRefreshOutputs}
+                    pipeline={pipeline}
+                    pipelineSummary={pipelineSummary}
+                    pipelineLogs={pipelineLogs}
+                    fetchJobLogs={fetchJobLogs}
+                    step1Pipeline={step1Pipeline}
+                    step1Loading={step1Loading}
+                    step1Completed={step1Completed}
+                    runStep1={runStep1}
+                    step2Pipeline={step2Pipeline}
+                    step2Loading={step2Loading}
+                    step2Enabled={step2Enabled}
+                    step2Completed={step2Completed}
+                    setShowStep2Confirm={setShowStep2Confirm}
+                    availableStep1JobIds={availableStep1JobIds}
+                    selectedStep1JobId={selectedStep1JobId}
+                    setSelectedStep1JobId={setSelectedStep1JobId}
+                    step3Pipeline={step3Pipeline}
+                    step3Loading={step3Loading}
+                    step3Enabled={step3Enabled}
+                    step3Completed={step3Completed}
+                    runStep3={runStep3}
+                    step4Pipeline={step4Pipeline}
+                    step4Loading={step4Loading}
+                    step4Enabled={step4Enabled}
+                    step4Completed={step4Completed}
+                    runStep4={runStep4}
+                    availableStep2JobIds={availableStep2JobIds}
+                    selectedStep2JobId={selectedStep2JobId}
+                    setSelectedStep2JobId={setSelectedStep2JobId}
+                    geoserverPublishing={geoserverPublishing}
+                    geoserverEnabled={geoserverEnabled}
+                    hasPublishableInferenceTifs={hasPublishableInferenceTifs}
+                    hasPublishablePhenologyTifs={hasPublishablePhenologyTifs}
+                    publishToGeoServer={publishToGeoServer}
+                    availableStep3JobIds={availableStep3JobIds}
+                    selectedStep3JobId={selectedStep3JobId}
+                    setSelectedStep3JobId={setSelectedStep3JobId}
+                    setShowCleanupConfirm={setShowCleanupConfirm}
+                    setCleanupToCancel={setCleanupToCancel}
+                  />
+                </CardContent>
+              </Card>
+            </div>
           </div>
 
           <div className="mb-4">

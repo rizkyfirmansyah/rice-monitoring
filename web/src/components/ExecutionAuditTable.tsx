@@ -9,7 +9,7 @@ import {
   type ExpandedState,
   type Row,
 } from '@tanstack/react-table';
-import { Ban, ChevronDown, ChevronRight, Eye, RefreshCw, Terminal } from 'lucide-react';
+import { Ban, ChevronDown, ChevronRight, Eye, Maximize2, Minimize2, RefreshCw, Terminal } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -302,6 +302,7 @@ export default function ExecutionAuditTable({
 }: ExecutionAuditTableProps) {
   const [expanded, setExpanded] = useState<ExpandedState>({});
   const [pageSize, setPageSize] = useState(5);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const data = useMemo(() => {
     const arr = Array.isArray(pipelines) ? [...pipelines] : [];
@@ -469,7 +470,12 @@ export default function ExecutionAuditTable({
   );
 
   return (
-    <Card className="border-slate-200 bg-white shadow-sm hover:shadow-sm">
+    <div
+      className={cn(
+        isFullscreen && 'fixed inset-0 z-[70] overflow-auto bg-slate-950/30 p-3 backdrop-blur-sm md:p-4',
+      )}
+    >
+      <Card className={cn('border-slate-200 bg-white shadow-sm hover:shadow-sm', isFullscreen && 'min-h-full')}>
       <CardHeader className="flex flex-col gap-3 border-b border-slate-100 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <CardTitle className="flex items-center gap-2 text-sm font-bold text-slate-800">
@@ -507,10 +513,20 @@ export default function ExecutionAuditTable({
             </Button>
           ) : null}
           <Badge className="border-blue-200 bg-blue-50 text-blue-700">Live DB Sync</Badge>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="h-8 w-8 border-slate-200"
+            onClick={() => setIsFullscreen((prev) => !prev)}
+            title={isFullscreen ? 'Exit fullscreen' : 'Open fullscreen'}
+          >
+            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          </Button>
         </div>
       </CardHeader>
 
-      <CardContent className="space-y-4 p-0">
+      <CardContent className={cn('space-y-4 p-0', isFullscreen && 'flex min-h-[calc(100vh-8rem)] flex-col')}>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs text-slate-700">
             <thead className="border-b border-slate-200 bg-slate-50 font-mono text-[11px] uppercase text-slate-500">
@@ -597,6 +613,7 @@ export default function ExecutionAuditTable({
           </div>
         </div>
       </CardContent>
-    </Card>
+      </Card>
+    </div>
   );
 }

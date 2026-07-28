@@ -4,7 +4,7 @@ import { BitmapLayer } from '@deck.gl/layers';
 import { TileLayer } from '@deck.gl/geo-layers';
 import { MapView, WebMercatorViewport } from '@deck.gl/core';
 import type { MapViewState, PickingInfo } from '@deck.gl/core';
-import { Crosshair, Download, Loader2, MapPin, Maximize2, MousePointer2, RefreshCw } from 'lucide-react';
+import { Crosshair, Download, Loader2, MapPin, Maximize2, Minimize2, MousePointer2, RefreshCw } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -382,6 +382,7 @@ export default function DeckGLMapViewer({
   const [basemapId, setBasemapId] = useState<BasemapId>('osm');
   const [downloadOpen, setDownloadOpen] = useState(false);
   const [mapSize, setMapSize] = useState({ width: 800, height: 384 });
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const loadGeoserverLayers = async () => {
     if (!syncFromGeoserver) return;
@@ -604,7 +605,29 @@ export default function DeckGLMapViewer({
   );
 
   return (
-    <Card id="mapPreviewCard" className={cn('border-slate-200 bg-white shadow-sm hover:shadow-sm', className)}>
+    <div
+      className={cn(
+        isFullscreen && 'fixed inset-x-0 bottom-0 top-16 z-40 overflow-auto bg-slate-950/30 p-3 backdrop-blur-sm md:top-20 md:p-4',
+      )}
+    >
+      <Card
+        id="mapPreviewCard"
+        className={cn(
+          'relative border-slate-200 bg-white shadow-sm hover:shadow-sm',
+          isFullscreen && 'mx-auto min-h-full w-full max-w-none',
+          className,
+        )}
+      >
+      <Button
+        type="button"
+        variant="outline"
+        size="icon"
+        className="absolute right-3 top-3 z-20 h-9 w-9 border-slate-200 bg-white"
+        onClick={() => setIsFullscreen((prev) => !prev)}
+        title={isFullscreen ? 'Exit fullscreen' : 'Open fullscreen'}
+      >
+        {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+      </Button>
       <CardHeader className="flex flex-col gap-3 border-b border-slate-100 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <CardTitle className="flex items-center gap-2 text-base text-slate-900">
@@ -761,7 +784,7 @@ export default function DeckGLMapViewer({
                 identifyEnabled && 'cursor-crosshair',
               )}
             >
-              <div className="h-96 w-full">
+              <div className={cn('w-full', isFullscreen ? 'h-[75vh]' : 'h-96')}>
                 {loading && options.length === 0 ? (
                   <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500">
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -857,6 +880,7 @@ export default function DeckGLMapViewer({
           </div>
         </div>
       </CardContent>
-    </Card>
+      </Card>
+    </div>
   );
 }

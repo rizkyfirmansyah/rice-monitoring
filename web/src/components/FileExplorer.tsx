@@ -11,6 +11,8 @@ import {
   RefreshCw,
   Trash2,
   X,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -387,6 +389,7 @@ export default function FileExplorer({
   const [bulkDeleteBusy, setBulkDeleteBusy] = useState(false);
   const [bulkDeleteError, setBulkDeleteError] = useState('');
   const [actionError, setActionError] = useState('');
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
     setTree(nodesProp || []);
@@ -529,7 +532,18 @@ export default function FileExplorer({
   const selectionCount = checkedPaths.size;
 
   return (
-    <Card className={cn('border-slate-200 bg-white shadow-sm hover:shadow-sm', className)}>
+    <div
+      className={cn(
+        isFullscreen && 'fixed inset-0 z-[70] overflow-auto bg-slate-950/30 p-3 backdrop-blur-sm md:p-4',
+      )}
+    >
+      <Card
+        className={cn(
+          'border-slate-200 bg-white shadow-sm hover:shadow-sm',
+          isFullscreen && 'mx-auto min-h-full w-full max-w-none',
+          className,
+        )}
+      >
       <CardHeader className="border-b border-slate-100 pb-4">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -556,6 +570,16 @@ export default function FileExplorer({
             <Badge variant="subtle" className="font-mono text-[11px]">
               {rootLabel}
             </Badge>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="h-7 w-7"
+              onClick={() => setIsFullscreen((prev) => !prev)}
+              title={isFullscreen ? 'Exit fullscreen' : 'Open fullscreen'}
+            >
+              {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            </Button>
           </div>
         </div>
       </CardHeader>
@@ -629,7 +653,12 @@ export default function FileExplorer({
         ) : tree.length === 0 ? (
           <p className="px-2 py-6 text-center text-xs text-slate-500">{emptyMessage}</p>
         ) : (
-          <ul className="max-h-80 space-y-0.5 overflow-auto rounded-lg border border-slate-100 bg-slate-50/50 p-2">
+          <ul
+            className={cn(
+              'space-y-0.5 overflow-auto rounded-lg border border-slate-100 bg-slate-50/50 p-2',
+              isFullscreen ? 'max-h-[72vh]' : 'max-h-80',
+            )}
+          >
             {tree.map((node) => (
               <TreeNode
                 key={node.path}
@@ -700,6 +729,7 @@ export default function FileExplorer({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </Card>
+      </Card>
+    </div>
   );
 }
