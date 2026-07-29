@@ -1696,7 +1696,7 @@ def delete_data_path(path: str = ""):
 
 
 @app.get("/api/data/download")
-def download_data_path(path: str = "", background_tasks: BackgroundTasks):
+def download_data_path(background_tasks: BackgroundTasks, path: str = ""):
     """
     Download a single file or folder under the data volume.
     Folders are delivered as a zip archive.
@@ -3171,6 +3171,243 @@ async def get_districts(
         resp["bbox"] = bbox or []
         resp["bbox_target_count"] = len(_parse_name_list(bbox_target))
     return resp
+
+
+@app.get("/api/districts/geojson")
+def get_district_geojson(
+    district: str,
+    shp_path: Optional[str] = None,
+    field_name: str = "district",
+):
+    """Return district boundary as GeoJSON FeatureCollection (EPSG:4326)."""
+    if not str(district or "").strip():
+        raise HTTPException(status_code=400, detail="district query parameter is required")
+
+    gdf = _read_districts_gdf(shp_path)
+    if getattr(gdf, "empty", True):
+        return {"type": "FeatureCollection", "features": []}
+
+    field = _pick_district_field(gdf, field_name)
+    wanted = _norm_name(district)
+    series = gdf[field].dropna().astype(str)
+    sub = gdf.loc[series.map(lambda v: _norm_name(v) == wanted)]
+    if getattr(sub, "empty", True):
+        raise HTTPException(status_code=404, detail=f"District not found: {district}")
+
+    try:
+        sub = sub.to_crs(epsg=4326)
+    except Exception:
+        pass
+
+    return json.loads(sub.to_json())
+
+
+class ValidationSampleRequest(BaseModel):
+    aoiId: str
+    year: int = Field(default=2026)
+    sampleSize: int = Field(default=100, ge=100, le=50000)
+    samplingMode: str = Field(default="stratified")
+    layer: str = Field(default="phenology_timeseries")
+    collection: Optional[str] = None
+
+
+class ValidationAccuracyRequest(BaseModel):
+    sampleSize: int = Field(default=5000, ge=100, le=100000)
+    stratifyBy: str = Field(default="phenology_class")
+    sampleId: Optional[str] = None
+    aoiId: Optional[str] = None
+    year: Optional[int] = None
+
+
+def _parse_data_years_from_config(db: Session) -> List[int]:
+    years: List[int] = []
+    try:
+        row = db.query(ConfigVar).filter(ConfigVar.key == "DATA_YEAR").first()
+        raw = row.value if row and row.value else os.environ.get("DATA_YEAR", "")
+        for part in str(raw or "").split(","):
+            part = part.strip()
+            if part.isdigit():
+                years.append(int(part))
+    except Exception:
+        pass
+    if not years:
+        years = [datetime.utcnow().year]
+    return years
+
+
+@app.get("/api/validation/projects")
+def get_validation_projects(db: Session = Depends(get_db)):
+    from app.services import phenology_validation as pv
+
+    gdf = _read_districts_gdf(None)
+    field = _pick_district_field(gdf, "district")
+    districts = (
+        sorted({str(v).strip() for v in gdf[field].dropna().astype(str).tolist() if str(v).strip()})
+        if not getattr(gdf, "empty", True)
+        else []
+    )
+    years = _parse_data_years_from_config(db)
+    return {"projects": pv.list_validation_projects(db, districts, years)}
+
+
+@app.post("/api/validation/sample")
+def create_validation_sample_endpoint(payload: ValidationSampleRequest):
+    from app.services import phenology_validation as pv
+
+    try:
+        return pv.generate_validation_sample(
+            aoi=payload.aoiId,
+            year=int(payload.year),
+            sample_size=int(payload.sampleSize),
+            sampling_mode=payload.samplingMode,
+            layer=payload.layer,
+            collection=payload.collection,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to generate sample: {exc}") from exc
+
+
+@app.get("/api/validation/sample/{sample_id}")
+def get_validation_sample_endpoint(sample_id: str):
+    from app.services import phenology_validation as pv
+
+    try:
+        return pv.get_validation_sample(sample_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/validation/profile/{point_id}")
+def get_validation_profile_endpoint(point_id: str, sample_id: Optional[str] = None):
+    from app.services import phenology_validation as pv
+
+    if not sample_id:
+        raise HTTPException(status_code=400, detail="sample_id query parameter is required")
+    point = pv.get_validation_profile(sample_id, point_id)
+    if not point:
+        raise HTTPException(status_code=404, detail=f"Profile not found for point: {point_id}")
+    return point
+
+
+@app.post("/api/validation/accuracy")
+def run_validation_accuracy_endpoint(
+    payload: ValidationAccuracyRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    from app.services import phenology_validation as pv
+
+    aoi = payload.aoiId
+    year = payload.year
+    if payload.sampleId and payload.sampleId in pv._SAMPLES:
+        sample_rec = pv._SAMPLES[payload.sampleId]
+        aoi = aoi or sample_rec.get("aoi")
+        year = year or sample_rec.get("year")
+
+    if not aoi:
+        raise HTTPException(status_code=400, detail="aoiId is required (or provide a valid sampleId)")
+
+    step3 = pv.find_latest_step3_pipeline(db, aoi)
+    job = Job(
+        job_type="phenology_validation",
+        status=JobStatus.PENDING,
+        config={
+            "aoi": aoi,
+            "year": year,
+            "sample_size": payload.sampleSize,
+            "stratify_by": payload.stratifyBy,
+            "sample_id": payload.sampleId,
+        },
+        job_metadata={"step3_pipeline": step3},
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+
+    def _run_validation_job(job_id: int) -> None:
+        if SessionLocal is None:
+            return
+        bg_db = SessionLocal()
+        try:
+            row = bg_db.query(Job).filter(Job.id == job_id).first()
+            if not row:
+                return
+            row.status = JobStatus.RUNNING
+            row.started_at = datetime.utcnow()
+            bg_db.commit()
+
+            cfg = dict(row.config or {})
+            started = row.started_at or datetime.utcnow()
+            result = pv.run_accuracy_assessment(
+                sample_id=cfg.get("sample_id"),
+                aoi=str(cfg.get("aoi")),
+                year=int(cfg.get("year") or datetime.utcnow().year),
+                sample_size=int(cfg.get("sample_size") or 5000),
+                stratify_by=str(cfg.get("stratify_by") or "phenology_class"),
+            )
+            elapsed = int((datetime.utcnow() - started).total_seconds())
+            md = dict(row.job_metadata or {})
+            md["result"] = result
+            md["elapsed_seconds"] = elapsed
+            row.job_metadata = md
+            row.status = JobStatus.COMPLETED
+            row.completed_at = datetime.utcnow()
+            bg_db.commit()
+        except Exception as exc:
+            row = bg_db.query(Job).filter(Job.id == job_id).first()
+            if row:
+                row.status = JobStatus.FAILED
+                row.error_message = str(exc)
+                row.completed_at = datetime.utcnow()
+                bg_db.commit()
+        finally:
+            bg_db.close()
+
+    background_tasks.add_task(_run_validation_job, job.id)
+    return {"jobId": f"job_{job.id}", "status": "pending", "step3Pipeline": step3}
+
+
+@app.get("/api/validation/job/{job_id}")
+def get_validation_job_endpoint(job_id: str, db: Session = Depends(get_db)):
+    raw = str(job_id or "").strip()
+    if raw.startswith("job_"):
+        raw = raw.replace("job_", "", 1)
+    try:
+        numeric_id = int(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid job id") from exc
+
+    job = db.query(Job).filter(Job.id == numeric_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Validation job not found")
+
+    status_map = {
+        JobStatus.PENDING: "pending",
+        JobStatus.RUNNING: "running",
+        JobStatus.COMPLETED: "completed",
+        JobStatus.FAILED: "failed",
+        JobStatus.CANCELLED: "failed",
+    }
+    md = job.job_metadata or {}
+    result = md.get("result")
+    elapsed = md.get("elapsed_seconds")
+    if elapsed is None and job.started_at and job.completed_at:
+        elapsed = int((job.completed_at - job.started_at).total_seconds())
+
+    points_evaluated = int(result.get("sampleSize", 0)) if isinstance(result, dict) else 0
+    return {
+        "jobId": f"job_{job.id}",
+        "status": status_map.get(job.status, "pending"),
+        "elapsedSeconds": elapsed or 0,
+        "pointsEvaluated": points_evaluated,
+        "result": result,
+        "errorMessage": job.error_message,
+        "step3Pipeline": md.get("step3_pipeline"),
+    }
 
 
 @app.get("/api/config/schema")

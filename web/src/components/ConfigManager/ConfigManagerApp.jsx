@@ -6,6 +6,7 @@ import PipelinePanel from './PipelinePanel';
 import VariablesPanel from './VariablesPanel';
 import AppTabNav from '../AppTabNav';
 import { useRole } from '@/context/RoleContext';
+import ValidationPage from '@/features/validation/pages/ValidationPage';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -1772,6 +1773,16 @@ const ConfigManagerApp = () => {
               setTrainingSamplesUploadFile={setTrainingSamplesUploadFile}
             />
           )}
+
+          {activeTab === 'validation' ? (
+            <ValidationPage
+              pipelineAoi={pipelineRequest.aoi}
+              pipelineYears={pipelineRequest.years}
+              onPipelineYearsChange={(years) =>
+                setPipelineRequest((prev) => ({ ...prev, years: String(years) }))
+              }
+            />
+          ) : null}
 
           {activeTab === 'admin' && isAdmin ? (
             <VariablesPanel

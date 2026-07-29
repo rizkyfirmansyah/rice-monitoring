@@ -3,7 +3,7 @@ import type { UserRoleType } from '@/types/roles';
 import { canAccessFullConfig } from '@/utils/roles';
 import { getLoggedInUser } from '@/utils/auth';
 
-type AppTab = 'ops' | 'models' | 'admin';
+type AppTab = 'ops' | 'models' | 'validation' | 'admin';
 
 type RoleContextValue = {
   /** Account role from the active login (analyst | administrator). */
