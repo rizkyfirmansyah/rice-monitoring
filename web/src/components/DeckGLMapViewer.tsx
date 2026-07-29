@@ -3,8 +3,20 @@ import DeckGL from '@deck.gl/react';
 import { BitmapLayer } from '@deck.gl/layers';
 import { TileLayer } from '@deck.gl/geo-layers';
 import { MapView, WebMercatorViewport } from '@deck.gl/core';
-import type { MapViewState, PickingInfo } from '@deck.gl/core';
-import { Crosshair, Download, Loader2, MapPin, Maximize2, Minimize2, MousePointer2, RefreshCw } from 'lucide-react';
+import type { Layer, MapViewState, PickingInfo } from '@deck.gl/core';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
+  Download,
+  Layers,
+  Loader2,
+  MapPin,
+  Maximize2,
+  Minimize2,
+  MousePointer2,
+  RefreshCw,
+} from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -29,10 +41,21 @@ export type WmsLayerOption = {
   store?: string;
 };
 
+export type MapLegendItem = {
+  color: string;
+  label: string;
+};
+
 type IdentityFeature = {
   layer: string;
   properties: Record<string, unknown>;
 };
+
+const DEFAULT_LEGEND: MapLegendItem[] = [
+  { color: 'bg-emerald-500', label: 'Rice Extent / Vegetative' },
+  { color: 'bg-amber-500', label: 'Generative Phase' },
+  { color: 'bg-blue-500', label: 'Flooded / Land Prep' },
+];
 
 type DeckGLMapViewerProps = {
   /** Optional extra/pipeline layers merged with GeoServer workspace layers. */
@@ -42,6 +65,17 @@ type DeckGLMapViewerProps = {
   onLayerChange?: (layerName: string) => void;
   wmsBaseUrl?: string;
   bbox?: string | number[] | null;
+  /** Fit the map view to this EPSG:4326 bbox when it changes. */
+  fitBounds?: [number, number, number, number] | null;
+  /** Deck.gl overlay layers drawn above WMS tiles (e.g. AOI boundary, samples). */
+  extraDeckLayers?: Layer[];
+  /** Called on map click; return true to skip WMS GetFeatureInfo identify. */
+  onMapClick?: (info: PickingInfo) => boolean | void;
+  getTooltip?: (info: PickingInfo) => { text: string } | string | null;
+  legendItems?: MapLegendItem[];
+  showDownload?: boolean;
+  showStatusBar?: boolean;
+  mapHeightClassName?: string;
   className?: string;
   title?: string;
   description?: string;
@@ -358,6 +392,14 @@ export default function DeckGLMapViewer({
   selectedLayer,
   onLayerChange,
   wmsBaseUrl,
+  fitBounds = null,
+  extraDeckLayers = [],
+  onMapClick,
+  getTooltip,
+  legendItems = DEFAULT_LEGEND,
+  showDownload = true,
+  showStatusBar = true,
+  mapHeightClassName = 'h-96',
   className,
   title = 'GeoServer WMS Layer Viewer',
   description = 'Multi-layer WMS preview for Bali · toggle overlays and identify polygon attributes',
@@ -383,6 +425,7 @@ export default function DeckGLMapViewer({
   const [downloadOpen, setDownloadOpen] = useState(false);
   const [mapSize, setMapSize] = useState({ width: 800, height: 384 });
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [layersPanelOpen, setLayersPanelOpen] = useState(true);
 
   const loadGeoserverLayers = async () => {
     if (!syncFromGeoserver) return;
@@ -485,6 +528,13 @@ export default function DeckGLMapViewer({
     onLayerChange?.(selectedLayer);
   }, [selectedLayer, onLayerChange]);
 
+  useEffect(() => {
+    if (!fitBounds || fitBounds.length < 4) return;
+    const [minLon, minLat, maxLon, maxLat] = fitBounds;
+    if (![minLon, minLat, maxLon, maxLat].every(Number.isFinite)) return;
+    setViewState(bboxToViewState([minLon, minLat, maxLon, maxLat]));
+  }, [fitBounds?.[0], fitBounds?.[1], fitBounds?.[2], fitBounds?.[3]]);
+
   const wmsUrl = resolveBrowserWmsUrl(wmsBaseUrl || gsWmsUrl, workspace);
   const wfsUrl = resolveBrowserWfsUrl(wmsUrl, workspace);
   const mapExtent = BALI_BBOX;
@@ -492,8 +542,8 @@ export default function DeckGLMapViewer({
   const deckLayers = useMemo(() => {
     const basemap = createBasemapLayer(basemapId);
     const overlays = activeLayers.map((layerId) => createWmsTileLayer(layerId, wmsUrl, mapExtent));
-    return [basemap, ...overlays];
-  }, [activeLayers, basemapId, wmsUrl, mapExtent]);
+    return [basemap, ...overlays, ...extraDeckLayers];
+  }, [activeLayers, basemapId, wmsUrl, mapExtent, extraDeckLayers]);
 
   const toggleLayer = (layerId: string, enabled: boolean) => {
     setActiveLayers((prev) => {
@@ -604,6 +654,15 @@ export default function DeckGLMapViewer({
     [activeLayers, identifyEnabled, viewState, wmsUrl],
   );
 
+  const handleMapClick = useCallback(
+    (info: PickingInfo) => {
+      const skipIdentify = onMapClick?.(info) === true;
+      if (skipIdentify) return;
+      void runIdentify(info);
+    },
+    [onMapClick, runIdentify],
+  );
+
   return (
     <div
       className={cn(
@@ -661,7 +720,7 @@ export default function DeckGLMapViewer({
             title="Toggle identify tool (click map for attribute table)"
           >
             {identifyEnabled ? <Crosshair className="h-3.5 w-3.5" /> : <MousePointer2 className="h-3.5 w-3.5" />}
-            Identify
+            
           </Button>
           <Button
             type="button"
@@ -672,7 +731,7 @@ export default function DeckGLMapViewer({
             title="Fit map to Bali extent"
           >
             <Maximize2 className="h-3.5 w-3.5" />
-            Fit Bali
+            
           </Button>
           <Button
             type="button"
@@ -684,29 +743,31 @@ export default function DeckGLMapViewer({
             title="Refresh layers from GeoServer"
           >
             {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-            Sync
+            
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            className="h-9 gap-1.5 bg-slate-900 text-xs text-white hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400"
-            disabled={activeLayers.length === 0}
-            onClick={() => setDownloadOpen(true)}
-            title="Download selected layers as shapefile ZIP"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Download
-            <span
-              className={cn(
-                'ml-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none',
-                activeLayers.length === 0
-                  ? 'bg-slate-300/60 text-slate-500'
-                  : 'bg-white/20 text-white',
-              )}
+          {showDownload ? (
+            <Button
+              type="button"
+              size="sm"
+              className="h-9 gap-1.5 bg-slate-900 text-xs text-white hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400"
+              disabled={activeLayers.length === 0}
+              onClick={() => setDownloadOpen(true)}
+              title="Download selected layers as shapefile ZIP"
             >
-              {activeLayers.length}
-            </span>
-          </Button>
+              <Download className="h-3.5 w-3.5" />
+              Download
+              <span
+                className={cn(
+                  'ml-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none',
+                  activeLayers.length === 0
+                    ? 'bg-slate-300/60 text-slate-500'
+                    : 'bg-white/20 text-white',
+                )}
+              >
+                {activeLayers.length}
+              </span>
+            </Button>
+          ) : null}
         </div>
       </CardHeader>
 
@@ -718,63 +779,95 @@ export default function DeckGLMapViewer({
         ) : null}
 
         <div className="flex flex-col gap-4 lg:flex-row">
-          <aside className="w-full shrink-0 rounded-lg border border-slate-200 bg-slate-50 lg:w-64">
-            <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2">
-              <p className="text-xs font-semibold text-slate-700">
+          {layersPanelOpen ? (
+            <aside className="w-full shrink-0 rounded-lg border border-slate-200 bg-slate-50 lg:w-64">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
+                <p className="text-xs font-semibold text-slate-700">
+                  Layers
+                  <span className="ml-1 font-normal text-slate-400">
+                    ({activeLayers.length}/{options.length})
+                  </span>
+                </p>
+                <div className="flex items-center gap-2">
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      className="text-[10px] text-blue-600 hover:underline"
+                      onClick={selectAllLayers}
+                      disabled={options.length === 0}
+                    >
+                      All
+                    </button>
+                    <span className="text-slate-300">·</span>
+                    <button
+                      type="button"
+                      className="text-[10px] text-blue-600 hover:underline"
+                      onClick={clearAllLayers}
+                      disabled={activeLayers.length === 0}
+                    >
+                      None
+                    </button>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 text-slate-500 hover:text-slate-800"
+                    onClick={() => setLayersPanelOpen(false)}
+                    title="Collapse layers panel"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+              <div className="max-h-52 space-y-1 overflow-y-auto p-2 lg:max-h-96">
+                {loading && options.length === 0 ? (
+                  <div className="flex items-center gap-2 px-1 py-2 text-xs text-slate-500">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Loading…
+                  </div>
+                ) : null}
+                {options.map((opt) => (
+                  <CheckboxField
+                    key={opt.value}
+                    checked={activeLayers.includes(opt.value)}
+                    disabled={loading}
+                    className="rounded-md px-2 py-1.5 hover:bg-white"
+                    label={
+                      <span className="block">
+                        <span className="block text-xs font-medium text-slate-800">{opt.label}</span>
+                        <span className="block truncate font-mono text-[10px] text-slate-400">
+                          {layerShortName(opt.value)}
+                        </span>
+                      </span>
+                    }
+                    onChange={(checked) => toggleLayer(opt.value, checked)}
+                  />
+                ))}
+                {!loading && options.length === 0 ? (
+                  <p className="px-2 py-3 text-xs text-slate-500">No layers in workspace {workspace}.</p>
+                ) : null}
+              </div>
+            </aside>
+          ) : (
+            <div className="flex shrink-0 items-start lg:flex-col">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-9 gap-1.5 border-slate-200 bg-slate-50 text-xs text-slate-700 hover:bg-white"
+                onClick={() => setLayersPanelOpen(true)}
+                title="Expand layers panel"
+              >
+                <Layers className="h-3.5 w-3.5" />
                 Layers
-                <span className="ml-1 font-normal text-slate-400">
+                <span className="font-normal text-slate-400">
                   ({activeLayers.length}/{options.length})
                 </span>
-              </p>
-              <div className="flex gap-1">
-                <button
-                  type="button"
-                  className="text-[10px] text-blue-600 hover:underline"
-                  onClick={selectAllLayers}
-                  disabled={options.length === 0}
-                >
-                  All
-                </button>
-                <span className="text-slate-300">·</span>
-                <button
-                  type="button"
-                  className="text-[10px] text-blue-600 hover:underline"
-                  onClick={clearAllLayers}
-                  disabled={activeLayers.length === 0}
-                >
-                  None
-                </button>
-              </div>
+                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+              </Button>
             </div>
-            <div className="max-h-52 space-y-1 overflow-y-auto p-2 lg:max-h-96">
-              {loading && options.length === 0 ? (
-                <div className="flex items-center gap-2 px-1 py-2 text-xs text-slate-500">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Loading…
-                </div>
-              ) : null}
-              {options.map((opt) => (
-                <CheckboxField
-                  key={opt.value}
-                  checked={activeLayers.includes(opt.value)}
-                  disabled={loading}
-                  className="rounded-md px-2 py-1.5 hover:bg-white"
-                  label={
-                    <span className="block">
-                      <span className="block text-xs font-medium text-slate-800">{opt.label}</span>
-                      <span className="block truncate font-mono text-[10px] text-slate-400">
-                        {layerShortName(opt.value)}
-                      </span>
-                    </span>
-                  }
-                  onChange={(checked) => toggleLayer(opt.value, checked)}
-                />
-              ))}
-              {!loading && options.length === 0 ? (
-                <p className="px-2 py-3 text-xs text-slate-500">No layers in workspace {workspace}.</p>
-              ) : null}
-            </div>
-          </aside>
+          )}
 
           <div className="min-w-0 flex-1 space-y-3">
             <div
@@ -784,7 +877,7 @@ export default function DeckGLMapViewer({
                 identifyEnabled && 'cursor-crosshair',
               )}
             >
-              <div className={cn('w-full', isFullscreen ? 'h-[75vh]' : 'h-96')}>
+              <div className={cn('w-full', isFullscreen ? 'h-[75vh]' : mapHeightClassName)}>
                 {loading && options.length === 0 ? (
                   <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500">
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -797,30 +890,28 @@ export default function DeckGLMapViewer({
                     viewState={viewState}
                     onViewStateChange={({ viewState: next }) => setViewState(next as MapViewState)}
                     layers={deckLayers}
-                    getTooltip={() => null}
-                    onClick={runIdentify}
+                    getTooltip={getTooltip || (() => null)}
+                    onClick={handleMapClick}
                     style={{ position: 'relative', width: '100%', height: '100%' }}
                   />
                 )}
               </div>
 
-              <div
-                className={cn(
-                  'absolute bottom-3 right-3 z-10 space-y-1.5 rounded-lg border border-slate-200 bg-white/95 p-3 text-xs shadow-lg backdrop-blur',
-                  downloadOpen && 'hidden',
-                )}
-              >
-                <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-700">Layer Legend</p>
-                <div className="flex items-center gap-2 text-slate-600">
-                  <span className="inline-block h-3 w-3 rounded-sm bg-emerald-500" /> Rice Extent / Vegetative
+              {legendItems.length > 0 ? (
+                <div
+                  className={cn(
+                    'absolute bottom-3 right-3 z-10 space-y-1.5 rounded-lg border border-slate-200 bg-white/95 p-3 text-xs shadow-lg backdrop-blur',
+                    downloadOpen && 'hidden',
+                  )}
+                >
+                  <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-700">Layer Legend</p>
+                  {legendItems.map((item) => (
+                    <div key={item.label} className="flex items-center gap-2 text-slate-600">
+                      <span className={cn('inline-block h-3 w-3 rounded-sm', item.color)} /> {item.label}
+                    </div>
+                  ))}
                 </div>
-                <div className="flex items-center gap-2 text-slate-600">
-                  <span className="inline-block h-3 w-3 rounded-sm bg-amber-500" /> Generative Phase
-                </div>
-                <div className="flex items-center gap-2 text-slate-600">
-                  <span className="inline-block h-3 w-3 rounded-sm bg-blue-500" /> Flooded / Land Prep
-                </div>
-              </div>
+              ) : null}
 
               {identifyEnabled && !downloadOpen ? (
                 <div className="absolute left-3 top-3 z-10 rounded-md border border-blue-200 bg-blue-50/95 px-2 py-1 text-[10px] font-medium text-blue-700 shadow-sm backdrop-blur">
@@ -828,17 +919,19 @@ export default function DeckGLMapViewer({
                 </div>
               ) : null}
 
-              <LayerDownloadDrawer
-                open={downloadOpen}
-                onClose={() => setDownloadOpen(false)}
-                selectedLayers={activeLayers}
-                onRemoveLayer={(layerId) => toggleLayer(layerId, false)}
-                viewState={viewState}
-                mapWidth={mapSize.width}
-                mapHeight={mapSize.height}
-                wfsBaseUrl={wfsUrl}
-                layerShortName={layerShortName}
-              />
+              {showDownload ? (
+                <LayerDownloadDrawer
+                  open={downloadOpen}
+                  onClose={() => setDownloadOpen(false)}
+                  selectedLayers={activeLayers}
+                  onRemoveLayer={(layerId) => toggleLayer(layerId, false)}
+                  viewState={viewState}
+                  mapWidth={mapSize.width}
+                  mapHeight={mapSize.height}
+                  wfsBaseUrl={wfsUrl}
+                  layerShortName={layerShortName}
+                />
+              ) : null}
             </div>
 
             <IdentityResultsPanel
@@ -852,33 +945,35 @@ export default function DeckGLMapViewer({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-500 md:grid-cols-4">
-          <div>
-            <span className="text-slate-400">Basemap:</span>{' '}
-            <span className="text-slate-800">
-              {BASEMAP_OPTIONS.find((b) => b.id === basemapId)?.label || basemapId}
-            </span>
+        {showStatusBar ? (
+          <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-500 md:grid-cols-4">
+            <div>
+              <span className="text-slate-400">Basemap:</span>{' '}
+              <span className="text-slate-800">
+                {BASEMAP_OPTIONS.find((b) => b.id === basemapId)?.label || basemapId}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-400">Active layers:</span>{' '}
+              <span className="text-slate-800">
+                {activeLayers.length ? activeLayers.map((l) => layerShortName(l)).join(', ') : '—'}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-400">Bali bounds:</span>{' '}
+              <span className="text-slate-800">[{mapExtent.map((n) => n.toFixed(4)).join(', ')}]</span>
+            </div>
+            <div className="min-w-0">
+              <span className="text-slate-400">WMS Endpoint:</span>{' '}
+              <Badge className="mt-1 max-w-full truncate border-blue-200 bg-blue-50 font-mono text-[10px] text-blue-700">
+                {wmsUrl}
+              </Badge>
+              <span className="ml-2 text-[10px] text-slate-400">
+                {options.length} layer{options.length === 1 ? '' : 's'}
+              </span>
+            </div>
           </div>
-          <div>
-            <span className="text-slate-400">Active layers:</span>{' '}
-            <span className="text-slate-800">
-              {activeLayers.length ? activeLayers.map((l) => layerShortName(l)).join(', ') : '—'}
-            </span>
-          </div>
-          <div>
-            <span className="text-slate-400">Bali bounds:</span>{' '}
-            <span className="text-slate-800">[{mapExtent.map((n) => n.toFixed(4)).join(', ')}]</span>
-          </div>
-          <div className="min-w-0">
-            <span className="text-slate-400">WMS Endpoint:</span>{' '}
-            <Badge className="mt-1 max-w-full truncate border-blue-200 bg-blue-50 font-mono text-[10px] text-blue-700">
-              {wmsUrl}
-            </Badge>
-            <span className="ml-2 text-[10px] text-slate-400">
-              {options.length} layer{options.length === 1 ? '' : 's'}
-            </span>
-          </div>
-        </div>
+        ) : null}
       </CardContent>
       </Card>
     </div>
