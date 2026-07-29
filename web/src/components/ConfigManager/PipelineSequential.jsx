@@ -15,6 +15,9 @@ import {
     MIN_FREQUENCY_DAYS,
     clampFrequencyDays,
 } from "./utils";
+import PhenologyThresholdCalibration, {
+    DEFAULT_PHENOLOGY_THRESHOLDS,
+} from "./PhenologyThresholdCalibration";
 
 export default function PipelineSequential({
     pipelineSummary,
@@ -110,122 +113,22 @@ export default function PipelineSequential({
       pipelineRequest.phenology_step3_rice_extent_tif || defaultStep3ExtentTif
     );
     const phenologyThresholds = {
-      flooded_ndvi_last_max: 0.4,
-      flooded_lswi_last_min: 0.1,
-      flooded_vh_last_max: -15.0,
-      vegetative_ndvi_last_min: 0.4,
-      vegetative_ndvi_last_max: 0.72,
-      vegetative_ndvi_amp_min: 0.12,
-      vegetative_vh_amp_min: 0.9,
-      generative_ndvi_max_min: 0.72,
-      generative_ndvi_last_min: 0.62,
-      generative_lswi_mean_min: 0.0,
-      generative_vh_last_min: -13.5,
-      harvest_ndvi_max_min: 0.65,
-      harvest_ndvi_last_max: 0.55,
-      harvest_ndvi_amp_min: 0.18,
-      harvest_vvvh_last_min: 3.0,
-      harvest_vvvh_amp_min: 0.8,
-      harvest_vh_drop_min: 0.8,
-      fallow_ndvi_last_max: 0.35,
-      fallow_lswi_last_max: 0.05,
-      fallow_vh_last_max: -14.5,
-      fallow_vvvh_last_max: 2.2,
+      ...DEFAULT_PHENOLOGY_THRESHOLDS,
       ...(pipelineRequest.phenology_thresholds || {}),
     };
-    const phenologyThresholdGroups = [
-      {
-        title: '1 - Flooded (Pengolahan Lahan Tanam)',
-        hint: 'Optical: low NDVI + high LSWI (water signal). Radar: low backscatter (water attenuation).',
-        fields: [
-          ['flooded_ndvi_last_max', 'NDVI last max'],
-          ['flooded_lswi_last_min', 'LSWI last min'],
-          ['flooded_vh_last_max', 'VH last max'],
-        ],
-      },
-      {
-        title: '2 - Vegetative',
-        hint: 'Optical: NDVI rises rapidly. Radar: increasing backscatter as canopy volume scattering increases.',
-        fields: [
-          ['vegetative_ndvi_last_min', 'NDVI last min'],
-          ['vegetative_ndvi_last_max', 'NDVI last max'],
-          ['vegetative_ndvi_amp_min', 'NDVI amp min'],
-          ['vegetative_vh_amp_min', 'VH amp min'],
-        ],
-      },
-      {
-        title: '3 - Generative',
-        hint: 'Optical: NDVI near peak. Radar: near-peak / max backscatter.',
-        fields: [
-          ['generative_ndvi_max_min', 'NDVI max min'],
-          ['generative_ndvi_last_min', 'NDVI last min'],
-          ['generative_lswi_mean_min', 'LSWI mean min'],
-          ['generative_vh_last_min', 'VH last min'],
-        ],
-      },
-      {
-        title: '4 - Harvest (Pematangan)',
-        hint: 'Optical: NDVI decreases (moderate), LSWI remains relatively high. Radar: backscatter decreases as fields drain and plants dry.',
-        fields: [
-          ['harvest_ndvi_max_min', 'NDVI max min'],
-          ['harvest_ndvi_last_max', 'NDVI last max'],
-          ['harvest_ndvi_amp_min', 'NDVI amp min'],
-          ['harvest_vvvh_last_min', 'VV-VH last min'],
-          ['harvest_vvvh_amp_min', 'VV-VH amp min'],
-          ['harvest_vh_drop_min', 'VH drop min'],
-        ],
-      },
-      {
-        title: '5 - Fallow (Bera)',
-        hint: 'Optical: low NDVI + low LSWI. Radar: persistently low backscatter (minimal canopy/water).',
-        fields: [
-          ['fallow_ndvi_last_max', 'NDVI last max'],
-          ['fallow_lswi_last_max', 'LSWI last max'],
-          ['fallow_vh_last_max', 'VH last max'],
-          ['fallow_vvvh_last_max', 'VV-VH last max'],
-        ],
-      },
-    ];
 
-    const setPhenologyThreshold = (key, value) => {
+    const setPhenologyThresholds = (next) => {
       setPipelineRequest((prev) => ({
         ...prev,
-        phenology_thresholds: {
-          ...(prev.phenology_thresholds || {}),
-          [key]: value,
-        },
+        phenology_thresholds: { ...next },
       }));
     };
+
     const renderPhenologyThresholdCard = () => (
-      <div className="pipeline-phenology-threshold-card mb-3 rounded-lg border border-primary shadow-sm">
-        <div className="px-3 py-3">
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(1, minmax(240px, 1fr))', gap: '0.75rem' }}>
-            {phenologyThresholdGroups.map((group) => (
-              <div key={group.title} style={{ border: '1px solid #e5e7eb', borderRadius: '8px', padding: '0.6rem' }}>
-                <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155', marginBottom: '0.5rem' }}>
-                  {group.title}
-                </div>
-                <div style={{ fontSize: '0.75rem', color: '#64748b', marginBottom: '0.45rem' }}>
-                  {group.hint}
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(130px, 1fr))', gap: '0.5rem' }}>
-                  {group.fields.map(([key, label]) => (
-                    <div key={key}>
-                      <label style={{ fontSize: '0.75rem', color: '#555', marginBottom: '0.15rem', display: 'block' }}>{label}</label>
-                      <Input
-                        type="number"
-                        step="0.01"
-                        value={phenologyThresholds[key]}
-                        onChange={(e) => setPhenologyThreshold(key, e.target.value)}
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
+      <PhenologyThresholdCalibration
+        thresholds={phenologyThresholds}
+        onChange={setPhenologyThresholds}
+      />
     );
 
     const openStep4ExtentPicker = async () => {

@@ -39,32 +39,9 @@ import {
   resolveS2ScenesDir,
   resolveOpticalSource,
 } from './utils';
+import { DEFAULT_PHENOLOGY_THRESHOLDS } from './PhenologyThresholdCalibration';
 
 const SAFE_WORKER_DEFAULT = 1;
-const DEFAULT_PHENOLOGY_THRESHOLDS = {
-  flooded_ndvi_last_max: 0.4,
-  flooded_lswi_last_min: 0.1,
-  flooded_vh_last_max: -15.0,
-  vegetative_ndvi_last_min: 0.4,
-  vegetative_ndvi_last_max: 0.72,
-  vegetative_ndvi_amp_min: 0.12,
-  vegetative_vh_amp_min: 0.9,
-  generative_ndvi_max_min: 0.72,
-  generative_ndvi_last_min: 0.62,
-  generative_lswi_mean_min: 0.0,
-  generative_vh_last_min: -13.5,
-  harvest_ndvi_max_min: 0.65,
-  harvest_ndvi_last_max: 0.55,
-  harvest_ndvi_amp_min: 0.18,
-  harvest_vvvh_last_min: 3.0,
-  harvest_vvvh_amp_min: 0.8,
-  harvest_vh_drop_min: 0.8,
-  fallow_ndvi_last_max: 0.35,
-  fallow_lswi_last_max: 0.05,
-  fallow_vh_last_max: -14.5,
-  fallow_vvvh_last_max: 2.2,
-};
-
 const parseBoolConfig = (value, defaultValue = false) => {
   if (value === undefined || value === null || String(value).trim() === '') return !!defaultValue;
   if (typeof value === 'boolean') return value;

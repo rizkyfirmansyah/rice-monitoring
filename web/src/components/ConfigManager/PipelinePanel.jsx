@@ -1171,9 +1171,12 @@ export default function PipelinePanel({
               <Card className={cn('border-slate-200 bg-white shadow-sm hover:shadow-sm', isPhenologyFullscreen && 'min-h-full')}>
                 <CardHeader className="flex flex-row items-start justify-between border-b border-slate-100 gap-3">
                   <div>
-                    <CardTitle className="text-base text-slate-900">Phenology Rule Calibration</CardTitle>
+                    <CardTitle className="text-base text-slate-900">
+                      Phenology Rule Calibration
+                      <span className="ml-1.5 font-normal text-slate-400">(Phenology Threshold Defaults)</span>
+                    </CardTitle>
                     <CardDescription className="text-xs text-slate-500">
-                      Configure and fine-tune rice phenology threshold defaults.
+                      Shared baseline rules applied during Step 4 (Phenology Classification).
                     </CardDescription>
                   </div>
                   <Button
