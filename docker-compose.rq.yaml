@@ -60,12 +60,12 @@ services:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_URL=${REDIS_URL:-}
-      # GeoServer URL split (built from GEOSERVER_HOST/PORT when URL vars are blank)
+      # GeoServer URL split — flat defaults only (nested ${} breaks older compose)
       - GEOSERVER_HOST=${GEOSERVER_HOST:-geoserver}
       - GEOSERVER_PORT=${GEOSERVER_PORT:-8080}
-      - GEOSERVER_INTERNAL_URL=${GEOSERVER_INTERNAL_URL:-http://${GEOSERVER_HOST:-geoserver}:${GEOSERVER_PORT:-8080}/geoserver}
-      - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-${GEOSERVER_PUBLIC_SCHEME:-http}://${DOMAIN_NAME:-localhost}/geoserver}
-      - GEOSERVER_URL=${GEOSERVER_URL:-${GEOSERVER_INTERNAL_URL:-http://${GEOSERVER_HOST:-geoserver}:${GEOSERVER_PORT:-8080}/geoserver}}
+      - GEOSERVER_INTERNAL_URL=${GEOSERVER_INTERNAL_URL:-http://geoserver:8080/geoserver}
+      - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-}
+      - GEOSERVER_URL=${GEOSERVER_URL:-http://geoserver:8080/geoserver}
       - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
       - ENABLE_GPU=${ENABLE_GPU:-0}
       - BALI_BASE_DIR=${BALI_BASE_DIR:-/app/data}
@@ -126,9 +126,9 @@ services:
       - REDIS_URL=${REDIS_URL:-}
       - GEOSERVER_HOST=${GEOSERVER_HOST:-geoserver}
       - GEOSERVER_PORT=${GEOSERVER_PORT:-8080}
-      - GEOSERVER_INTERNAL_URL=${GEOSERVER_INTERNAL_URL:-http://${GEOSERVER_HOST:-geoserver}:${GEOSERVER_PORT:-8080}/geoserver}
-      - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-${GEOSERVER_PUBLIC_SCHEME:-http}://${DOMAIN_NAME:-localhost}/geoserver}
-      - GEOSERVER_URL=${GEOSERVER_URL:-${GEOSERVER_INTERNAL_URL:-http://${GEOSERVER_HOST:-geoserver}:${GEOSERVER_PORT:-8080}/geoserver}}
+      - GEOSERVER_INTERNAL_URL=${GEOSERVER_INTERNAL_URL:-http://geoserver:8080/geoserver}
+      - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-}
+      - GEOSERVER_URL=${GEOSERVER_URL:-http://geoserver:8080/geoserver}
       - GPT_EXE=${GPT_EXE:-/esa-snap/bin/gpt}
       - SNAP_HOME=${SNAP_HOME:-/esa-snap}
       - ENABLE_GPU=${ENABLE_GPU:-0}

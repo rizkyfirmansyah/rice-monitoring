@@ -5,8 +5,6 @@ services:
       - "${NGINX_PORT:-80}:80"
     environment:
       - DOMAIN_NAME=${DOMAIN_NAME:-localhost}
-      # Used by deploy/nginx/default.conf (envsubst → conf.d). Trailing slash required.
-      - GEOSERVER_UPSTREAM=${GEOSERVER_UPSTREAM:-http://${GEOSERVER_HOST:-geoserver}:${GEOSERVER_PORT:-8080}/geoserver/}
     volumes:
       - ./deploy/nginx/default.conf:/etc/nginx/templates/default.conf.template:ro
     depends_on:
@@ -107,10 +105,11 @@ services:
       # - PUBLIC: browser/UI links (via nginx on DOMAIN_NAME)
       - GEOSERVER_HOST=${GEOSERVER_HOST:-geoserver}
       - GEOSERVER_PORT=${GEOSERVER_PORT:-8080}
-      - GEOSERVER_INTERNAL_URL=${GEOSERVER_INTERNAL_URL:-http://${GEOSERVER_HOST:-geoserver}:${GEOSERVER_PORT:-8080}/geoserver}
-      - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-${GEOSERVER_PUBLIC_SCHEME:-http}://${DOMAIN_NAME:-localhost}/geoserver}
-      # Backward compatible single URL (kept for older code/clients)
-      - GEOSERVER_URL=${GEOSERVER_URL:-${GEOSERVER_INTERNAL_URL:-http://${GEOSERVER_HOST:-geoserver}:${GEOSERVER_PORT:-8080}/geoserver}}
+      # Flat defaults only (nested ${} breaks older docker-compose interpolation).
+      # Blank URL vars are derived at runtime from HOST/PORT/DOMAIN in app + geoserver entrypoint.
+      - GEOSERVER_INTERNAL_URL=${GEOSERVER_INTERNAL_URL:-http://geoserver:8080/geoserver}
+      - GEOSERVER_PUBLIC_URL=${GEOSERVER_PUBLIC_URL:-}
+      - GEOSERVER_URL=${GEOSERVER_URL:-http://geoserver:8080/geoserver}
       - GEOSERVER_USERNAME=${GEOSERVER_USERNAME:-admin}
       - GEOSERVER_PASSWORD=${GEOSERVER_PASSWORD:-geoserver}
       - GEOSERVER_WORKSPACE=${GEOSERVER_WORKSPACE:-rice_monitoring}
