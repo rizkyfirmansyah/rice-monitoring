@@ -250,7 +250,10 @@ class S1PixelExtractor:
             if d:
                 s1_input_dirs.append(str(d))
         if not s1_input_dirs:
-            s1_input_dirs.append(str(base / "sentinel_downloads" / "s1"))
+            s1_input_dirs.append(str(base / "intermediary" / "sentinel_downloads" / "s1"))
+            legacy = base / "sentinel_downloads" / "s1"
+            if legacy.exists():
+                s1_input_dirs.append(str(legacy))
 
         s1_files: List[Path] = []
         for d in s1_input_dirs:

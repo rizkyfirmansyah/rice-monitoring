@@ -609,7 +609,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
         else _pick_req_or_env("sentinel_option", "OPTION", req.sentinel_option)
     )
 
-    sentinel_workdir = req.sentinel_workdir or os.environ.get("WORKDIR_SENTINEL") or str(Path(settings.BALI_BASE_DIR) / "sentinel_downloads")
+    sentinel_workdir = req.sentinel_workdir or os.environ.get("WORKDIR_SENTINEL") or str(Path(settings.BALI_BASE_DIR) / "intermediary" / "sentinel_downloads")
     rs_year = req.rs_year or years[0]
     rs_steps = req.rs_steps or ["mosaic", "indices", "merge", "count_valid"]
 
@@ -747,7 +747,7 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
             "name": "rs_preprocessing",
             "type": "rs_preprocessing",
             "config": {
-                "workdir": str(Path(settings.BALI_BASE_DIR)),
+                "workdir": str(Path(settings.BALI_BASE_DIR) / "intermediary"),
                 "year": rs_year,
                 "sensor": req.sensor,
                 "frequency": req.frequency,
@@ -755,10 +755,10 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
                 "index": req.index,
                 "steps": rs_steps,
                 "skip_if_exists": True,
-                "outdir": "merged_L30_S30",
+                "outdir": "mosaic_imageries",
                 "hls_preprocessing_enabled": bool(req.hls_preprocessing_enabled),
                 "s2_l2a_ndvi_enabled": bool(req.s2_l2a_ndvi_enabled),
-                "env": {"workdir": str(Path(settings.BALI_BASE_DIR))},
+                "env": {"workdir": str(Path(settings.BALI_BASE_DIR) / "intermediary")},
             },
         },
     ]
@@ -1484,9 +1484,9 @@ def _data_base_dir() -> Path:
 def _sentinel_downloads_base() -> Path:
     """
     Base directory for sentinel downloads.
-    Uses WORKDIR_SENTINEL, then SENTINEL_DOWNLOADS_DIR, then BALI_BASE_DIR/sentinel_downloads.
+    Uses WORKDIR_SENTINEL, then SENTINEL_DOWNLOADS_DIR, then BALI_BASE_DIR/intermediary/sentinel_downloads.
     Relative paths are resolved against the project root.
-    Fallback: project_root/data/sentinel_downloads (standard local layout).
+    Fallback: project_root/data/intermediary/sentinel_downloads (standard local layout).
     """
     import os
 
@@ -1494,30 +1494,37 @@ def _sentinel_downloads_base() -> Path:
     raw = (
         os.environ.get("WORKDIR_SENTINEL")
         or getattr(settings, "SENTINEL_DOWNLOADS_DIR", None)
-        or str(Path(getattr(settings, "BALI_BASE_DIR", "/app/data")) / "sentinel_downloads")
+        or str(Path(getattr(settings, "BALI_BASE_DIR", "/app/data")) / "intermediary" / "sentinel_downloads")
     )
     p = Path(raw)
     if not p.is_absolute():
         p = root / p
     p = p.resolve()
+    if not p.exists() and (root / "data" / "intermediary" / "sentinel_downloads").exists():
+        return (root / "data" / "intermediary" / "sentinel_downloads").resolve()
     if not p.exists() and (root / "data" / "sentinel_downloads").exists():
         return (root / "data" / "sentinel_downloads").resolve()
     return p
 
 
 _DATA_DIR_DESCRIPTIONS = {
+    "boundaries": "AOI / admin boundaries",
+    "intermediary": "Step 1–4 working data (downloads, mosaics, indices)",
+    "results": "Inference / phenology outputs",
+    "reference": "Stable models, pairs index, district fractions, training samples",
+    "logs": "Processing logs",
+    # Nested / legacy names (shown when browsing into intermediary or legacy flat layout)
     "sentinel_downloads": "Satellite downloads",
     "ndvi": "NDVI indices",
     "lswi": "LSWI indices",
-    "results": "Inference / phenology outputs",
     "training": "Training samples & models",
-    "boundaries": "AOI / admin boundaries",
     "mosaic_imageries": "Mosaic imagery",
     "merged_L30_S30": "Merged L30/S30 stacks",
     "S1A": "Sentinel-1A products",
     "S30": "HLS S30 optical",
     "L30": "HLS L30 optical",
-    "logs": "Processing logs",
+    "s2_l2a_ndvi": "Sentinel-2 L2A NDVI/LSWI",
+    "model": "XGB rice models",
 }
 
 
@@ -1790,6 +1797,22 @@ def delete_data_paths_bulk(payload: DataPathsRequest):
         "errors": errors,
         "message": f"Deleted {len(deleted)} item(s)" + (f"; {len(errors)} failed" if errors else ""),
     }
+
+
+@app.post("/api/data/cleanup-intermediates")
+def cleanup_pipeline_intermediates(db: Session = Depends(get_db)):
+    """
+    Purge Step 1–4 intermediate data (downloads, mosaics, indices, shards, local results).
+
+    Preserves GeoServer WMS / PostGIS published layers, plus boundaries/, training/, and logs/.
+    """
+    from app.services.storage_cleanup import cleanup_pipeline_intermediates as _cleanup
+
+    try:
+        return _cleanup(db_session=db, clear_db_records=True)
+    except Exception as e:
+        logger.exception("Intermediate cleanup failed")
+        raise HTTPException(status_code=500, detail=f"Cleanup failed: {e}") from e
 
 
 @app.get("/api/geoserver/test")
@@ -2737,7 +2760,7 @@ def update_config(updates: dict):
 
 def _default_training_samples_shp() -> Path:
     base_dir = os.environ.get("BALI_BASE_DIR", "/app/data")
-    return Path(base_dir) / "training" / "samples_rice_non_bali.shp"
+    return Path(base_dir) / "reference" / "training" / "samples_rice_non_bali.shp"
 
 
 def _resolve_training_samples_shp() -> Path:
@@ -2752,7 +2775,9 @@ def _resolve_training_samples_shp() -> Path:
 
 def _training_samples_base_dir() -> Path:
     base_dir = Path(os.environ.get("BALI_BASE_DIR", "/app/data"))
-    return base_dir / "training"
+    modern = base_dir / "reference" / "training"
+    legacy = base_dir / "training"
+    return modern if modern.exists() or not legacy.exists() else legacy
 
 
 def _list_training_samples_candidates() -> List[Path]:
@@ -3478,7 +3503,7 @@ def get_config_schema():
         "WORKDIR_SENTINEL": {
             "description": "Base working directory for Sentinel toolkit",
             "type": "string",
-            "default": current_values.get("WORKDIR_SENTINEL", "/app/data"),
+            "default": current_values.get("WORKDIR_SENTINEL", "/app/data/intermediary/sentinel_downloads"),
             "required": False
         },
         "BALI_BASE_DIR": {
@@ -3589,6 +3614,20 @@ def get_config_schema():
             "required": False
         },
         
+        # Storage & cleanup
+        "AUTO_CLEANUP_INTERMEDIATE": {
+            "description": (
+                "When true, purge Step 1–4 intermediate satellite data "
+                "(downloads, mosaics, temporal stacks, shards, local results) "
+                "immediately after a successful GeoServer publish. "
+                "Published WMS layers in GeoServer/PostGIS are never deleted."
+            ),
+            "type": "boolean",
+            "default": current_values.get("AUTO_CLEANUP_INTERMEDIATE", "false"),
+            "required": False,
+            "display_name": "Auto-Delete Intermediate Satellite Imagery",
+        },
+
         # GeoServer Configuration
         "GEOSERVER_URL": {
             "description": "Legacy GeoServer base URL (backward compatible). Prefer GEOSERVER_INTERNAL_URL + GEOSERVER_PUBLIC_URL.",

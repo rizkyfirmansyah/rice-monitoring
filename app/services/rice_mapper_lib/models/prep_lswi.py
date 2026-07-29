@@ -360,7 +360,7 @@ def write_window_composites_from_merged(
     log = logger or std_logger
     idx_u = str(index_name).upper()
     idx_l = str(index_name).lower()
-    base = Path(config_store.get_str("VALID_VALUES_DATA_DIR", str(paths.base / "mosaic_imageries")))
+    base = Path(config_store.get_str("VALID_VALUES_DATA_DIR", str(paths.mosaic_imageries_root)))
     merged_dir = base / f"{int(frequency_days)}day" / f"{int(year)}"
     med_files = sorted(list(merged_dir.glob(f"merged_{idx_u}_{int(year)}_doy[0-9][0-9][0-9].tif")))
     if not med_files:

@@ -1,7 +1,7 @@
 ---
 GPT_EXE: "/esa-snap/bin/gpt"
 TMP_DIR: "/tmp/sentinel_toolkit"
-OUT_DIR: "/app/data/sentinel_downloads"
+OUT_DIR: "/app/data/intermediary/sentinel_downloads"
 DATA_SOURCE:
   local: "/app/data"
   remote: https://thredds.nci.org.au/thredds/catalog/

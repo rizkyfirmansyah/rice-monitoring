@@ -26,6 +26,30 @@ export default function NavSidebar({
         </button>
       </div>
       <ul className={cn('nav-list space-y-1 p-2', showMobileNav ? 'mobile-open' : '')}>
+        {envOnly ? (
+          <li>
+            <button
+              type="button"
+              className={cn(
+                'nav-item flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs font-medium transition-colors',
+                activeGroup === 'Storage & Cleanup'
+                  ? 'bg-amber-600 text-white'
+                  : 'text-slate-700 hover:bg-slate-50',
+              )}
+              onClick={() => scrollToGroup('Storage & Cleanup')}
+            >
+              <span className="nav-item-name truncate">Storage &amp; Cleanup</span>
+              <span
+                className={cn(
+                  'nav-item-count rounded-full px-2 py-0.5 text-[10px]',
+                  activeGroup === 'Storage & Cleanup' ? 'bg-white/25' : 'bg-slate-100 text-slate-500',
+                )}
+              >
+                Policy
+              </span>
+            </button>
+          </li>
+        ) : null}
         {!envOnly ? (
           <>
             <li>

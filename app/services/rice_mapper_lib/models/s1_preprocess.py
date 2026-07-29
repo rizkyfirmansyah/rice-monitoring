@@ -168,22 +168,25 @@ def reproject_s1_to_template(*, cfg: ReprojectS1Config, logger: Optional[Any] = 
 
     explicit_year = cfg.data_year is not None
     year = int(cfg.data_year) if explicit_year else int(config_store.get_int("DATA_YEAR", 2024))
-    in_dir = Path(cfg.in_dir) if cfg.in_dir else Path(config_store.get_str("BALI_S1_RAW_DIR", str(paths.base / "S1A" / str(year))))
+    in_dir = Path(cfg.in_dir) if cfg.in_dir else Path(config_store.get_str("BALI_S1_RAW_DIR", str(paths.s1a_dir / str(year))))
     # When data_year is explicit (pinned from Step-1), prefer canonical year-specific output
     # to avoid stale global BALI_S1_DIR values (e.g., 2024_utm_grid_template reused in 2025 run).
     if cfg.out_dir:
         out_dir = Path(cfg.out_dir)
     elif explicit_year:
-        out_dir = paths.base / "S1A" / f"{year}_utm_grid_template"
+        out_dir = paths.s1a_dir / f"{year}_utm_grid_template"
     else:
-        out_dir = Path(config_store.get_str("BALI_S1_DIR", str(paths.base / "S1A" / f"{year}_utm_grid_template")))
+        out_dir = Path(config_store.get_str("BALI_S1_DIR", str(paths.s1a_dir / f"{year}_utm_grid_template")))
     tpl = Path(cfg.template_tif) if cfg.template_tif else Path(config_store.get_str("BALI_TEMPLATE_TIF", str(paths.template_tif)))
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if not in_dir.exists():
         # Fallback to common Step-1 download locations.
         fallback_dirs = [
+            paths.sentinel_downloads_dir / "s1",
+            paths.base / "intermediary" / "sentinel_downloads" / "s1",
             paths.base / "sentinel_downloads" / "s1",
+            Path("/app/data/intermediary/sentinel_downloads/s1"),
             Path("/app/data/sentinel_downloads/s1"),
         ]
         found = next((p for p in fallback_dirs if p.exists()), None)
@@ -449,9 +452,9 @@ def extract_vv_vh_regrid(*, cfg: ExtractVVVHConfig, logger: Optional[Any] = None
     if cfg.in_dir:
         in_dir = Path(cfg.in_dir)
     elif explicit_year:
-        in_dir = paths.base / "S1A" / f"{year}_utm_grid_template"
+        in_dir = paths.s1a_dir / f"{year}_utm_grid_template"
     else:
-        in_dir = Path(config_store.get_str("BALI_S1_DIR", str(paths.base / "S1A" / f"{year}_utm_grid_template")))
+        in_dir = Path(config_store.get_str("BALI_S1_DIR", str(paths.s1a_dir / f"{year}_utm_grid_template")))
     out_vv = Path(cfg.out_vv_dir) if cfg.out_vv_dir else Path(config_store.get_str("BALI_VV_DIR", str(in_dir / "VV")))
     out_vh = Path(cfg.out_vh_dir) if cfg.out_vh_dir else Path(config_store.get_str("BALI_VH_DIR", str(in_dir / "VH")))
     out_vv.mkdir(parents=True, exist_ok=True)

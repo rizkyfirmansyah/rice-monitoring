@@ -29,8 +29,8 @@ data/
 *.json
 !data/boundaries/
 !data/boundaries/**
-!data/results/district_rice_frac_IND_3.json
-!data/results/district_rice_frac_IND_4.json
+!data/reference/district_rice_frac_IND_3.json
+!data/reference/district_rice_frac_IND_4.json
 
 # Logs
 logs/

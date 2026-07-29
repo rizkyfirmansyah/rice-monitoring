@@ -15,9 +15,12 @@ class RiceMapperPaths:
     """
     Centralized path construction for the rice ML pipeline.
 
-    Aligns with wri-rice-mapper layout:
-    - boundaries/bali_10m_template.tif, boundaries/dem/, boundaries/vectorData/
-    - ndvi/, lswi/, S1A/, results/s1_pixels_*_ds/, results/id_slices_*, etc.
+    Canonical layout under BALI_BASE_DIR (/app/data):
+    - boundaries/   AOI templates, DEM, labels, admin vectors
+    - intermediary/ Step 1–4 working data (downloads, mosaics, indices, S1/S2 stacks)
+    - results/      inference / phenology outputs and run shards
+    - reference/    stable models, pairs index, district fractions, training samples
+    - logs/
     """
 
     base_dir: str = "/app/data"
@@ -40,14 +43,41 @@ class RiceMapperPaths:
         return self.base / "boundaries"
 
     @property
+    def intermediary_dir(self) -> Path:
+        """Step 1–4 working tree (downloads, mosaics, NDVI/LSWI, S1/S2 stacks)."""
+        return self.base / "intermediary"
+
+    @property
+    def reference_dir(self) -> Path:
+        """Stable reference assets (models, pairs index, district fractions, samples)."""
+        return self.base / "reference"
+
+    @property
     def dem_dir(self) -> Path:
         """DEM and slope outputs: bali_elev_slope_utm32750_on_template.tif, {aoi}_elev_slope.parquet."""
         return self.boundaries_dir / "dem"
 
     @property
     def data_dir(self) -> Path:
-        """Training data (e.g. 1st_season_10m.tif, 2nd_season_10m.tif) and s1_pixels_by_gridid.parquet."""
-        return self.base / "data"
+        """
+        Training / shared parquet root (s1_pixels_by_gridid.parquet).
+
+        Canonical: reference/. Legacy fallback: base/data/.
+        """
+        modern = self.reference_dir
+        legacy = self.base / "data"
+        if modern.exists() or not legacy.exists():
+            return modern
+        return legacy
+
+    @property
+    def training_dir(self) -> Path:
+        """Labelled training samples (shapefiles). Canonical: reference/training."""
+        modern = self.reference_dir / "training"
+        legacy = self.base / "training"
+        if modern.exists() or not legacy.exists():
+            return modern
+        return legacy
 
     @property
     def training_plot_dir(self) -> Path:
@@ -82,16 +112,48 @@ class RiceMapperPaths:
         return self.base / "results"
 
     @property
+    def model_dir(self) -> Path:
+        """XGB model directory. Canonical: reference/model. Legacy: results/model."""
+        modern = self.reference_dir / "model"
+        legacy = self.results_dir / "model"
+        if modern.exists() or not legacy.exists():
+            return modern
+        return legacy
+
+    @property
+    def models_v4_dir(self) -> Path:
+        modern = self.reference_dir / "models_v4"
+        legacy = self.results_dir / "models_v4"
+        if modern.exists() or not legacy.exists():
+            return modern
+        return legacy
+
+    def _intermediary_or_legacy(self, name: str) -> Path:
+        modern = self.intermediary_dir / name
+        legacy = self.base / name
+        if modern.exists() or not legacy.exists():
+            return modern
+        return legacy
+
+    @property
     def ndvi_dir(self) -> Path:
-        return self.base / "ndvi"
+        return self._intermediary_or_legacy("ndvi")
 
     @property
     def lswi_dir(self) -> Path:
-        return self.base / "lswi"
+        return self._intermediary_or_legacy("lswi")
 
     @property
     def imagery_dir(self) -> Path:
-        return self.base / "imageries"
+        return self._intermediary_or_legacy("imageries")
+
+    @property
+    def sentinel_downloads_dir(self) -> Path:
+        return self._intermediary_or_legacy("sentinel_downloads")
+
+    @property
+    def s1a_dir(self) -> Path:
+        return self._intermediary_or_legacy("S1A")
 
     # ---------- Inference prep outputs (WRI layout) ----------
     @property
@@ -146,8 +208,12 @@ class RiceMapperPaths:
 
     @property
     def pairs_index_csv(self) -> Path:
-        """AOI-scoped VV/VH pair index CSV."""
-        return self.results_dir / f"pairs_index_{self.aoi_slug}.csv"
+        """AOI-scoped VV/VH pair index CSV under reference/."""
+        modern = self.reference_dir / f"pairs_index_{self.aoi_slug}.csv"
+        legacy = self.results_dir / f"pairs_index_{self.aoi_slug}.csv"
+        if modern.exists() or not legacy.exists():
+            return modern
+        return legacy
 
     @property
     def inference_out_dir(self) -> Path:
@@ -181,14 +247,14 @@ class RiceMapperPaths:
 
     @property
     def mosaic_imageries_root(self) -> Path:
-        """Root of Step-2 merged HLS rasters (VALID_VALUES_DATA_DIR or mosaic_imageries/)."""
+        """Root of Step-2 merged HLS rasters (VALID_VALUES_DATA_DIR or intermediary/mosaic_imageries/)."""
         from app.services import config_store
 
         raw = config_store.get_str("VALID_VALUES_DATA_DIR", "").strip()
         if raw:
             p = Path(raw)
             return p if p.is_absolute() else self.base / p
-        return self.base / "mosaic_imageries"
+        return self._intermediary_or_legacy("mosaic_imageries")
 
     def hls_merged_dir(
         self,
@@ -225,7 +291,7 @@ class RiceMapperPaths:
         return self.lswi_dir / f"valid_values_LSWI_{yr}_COG.tif"
 
     def s2_l2a_root(self, year: int) -> Path:
-        return self.base / "s2_l2a_ndvi" / str(int(year))
+        return self._intermediary_or_legacy("s2_l2a_ndvi") / str(int(year))
 
     def s2_aoi_dir(self, year: int) -> Path:
         return self.s2_l2a_root(year) / self.aoi_slug
@@ -243,18 +309,16 @@ class RiceMapperPaths:
         for p in (
             self.logs_dir,
             self.results_dir,
+            self.intermediary_dir,
+            self.reference_dir,
             self.ndvi_dir,
             self.lswi_dir,
             self.boundaries_dir,
             self.dem_dir,
             self.data_dir,
+            self.training_dir,
+            self.model_dir,
             self.inference_out_dir,
             self.phenology_dir,
         ):
             p.mkdir(parents=True, exist_ok=True)
-
-
-
-
-
-

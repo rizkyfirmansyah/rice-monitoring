@@ -4,6 +4,7 @@ import axios from 'axios';
 import NavSidebar from './NavSidebar';
 import PipelinePanel from './PipelinePanel';
 import VariablesPanel from './VariablesPanel';
+import StorageCleanupPanel from './StorageCleanupPanel';
 import AppTabNav from '../AppTabNav';
 import { useRole } from '@/context/RoleContext';
 import ValidationPage from '@/features/validation/pages/ValidationPage';
@@ -186,9 +187,8 @@ const ConfigManagerApp = () => {
     if (message.text) setShowToast(true);
   }, [message.text]);
 
-  // Seed the master pipeline frequency from the persisted config (VALID_VALUES_FREQUENCY)
-  // so the dashboard reflects the source of truth on first load and after edits in
-  // the Variables panel. Clamped to MIN_FREQUENCY_DAYS to avoid degenerate composites.
+  // Seed master frequency from VALID_VALUES_FREQUENCY
+  // Seed sanity-cleanup toggle from AUTO_CLEANUP_INTERMEDIATE
   useEffect(() => {
     const raw = variables.VALID_VALUES_FREQUENCY;
     if (raw === undefined || raw === null || String(raw).trim() === '') return;
@@ -197,6 +197,14 @@ const ConfigManagerApp = () => {
       Number(prev.frequency) === clamped ? prev : { ...prev, frequency: clamped }
     );
   }, [variables.VALID_VALUES_FREQUENCY]);
+
+  useEffect(() => {
+    if (!Object.prototype.hasOwnProperty.call(variables, 'AUTO_CLEANUP_INTERMEDIATE')) return;
+    const enabled = parseBoolConfig(variables.AUTO_CLEANUP_INTERMEDIATE, false);
+    setPipelineRequest((prev) =>
+      prev.cleanup_raw === enabled ? prev : { ...prev, cleanup_raw: enabled }
+    );
+  }, [variables.AUTO_CLEANUP_INTERMEDIATE]);
 
   const resolveSelectedYears = () => {
     const yearsFromUi = parseCsvInts(pipelineRequest.years);
@@ -465,7 +473,12 @@ const ConfigManagerApp = () => {
       const categorizedKeys = Object.values(categorized).flat();
       categorized.Other = allKeys.filter((key) => !categorizedKeys.includes(key));
 
-      const groups = ['Master Pipeline', 'Training Samples', ...Object.keys(categorized).filter((cat) => categorized[cat].length > 0)];
+      const groups = [
+        'Storage & Cleanup',
+        'Master Pipeline',
+        'Training Samples',
+        ...Object.keys(categorized).filter((cat) => categorized[cat].length > 0),
+      ];
       const scrollPosition = window.pageYOffset + 150;
       for (let i = groups.length - 1; i >= 0; i--) {
         const element = document.getElementById(getGroupId(groups[i]));
@@ -944,7 +957,9 @@ const ConfigManagerApp = () => {
         : [pipelineRequest.collection || 's1'];
 
       const baseDir = variables.BALI_BASE_DIR || variables.DATA_BASE_DIR || '/app/data';
-      const sentinelWorkdir = variables.WORKDIR_SENTINEL || `${baseDir.replace(/\/$/, '')}/sentinel_downloads`;
+      const sentinelWorkdir =
+        variables.WORKDIR_SENTINEL ||
+        `${baseDir.replace(/\/$/, '')}/intermediary/sentinel_downloads`;
 
       const years = resolveSelectedYears();
       const months = Array.isArray(pipelineRequest.months) && pipelineRequest.months.length ? pipelineRequest.months : Array.from({ length: 12 }, (_, i) => i + 1);
@@ -1027,7 +1042,7 @@ const ConfigManagerApp = () => {
               collection: collections.length === 1 ? collections[0] : collections,
               years: years,
               months: months,
-              workdir: 'data',
+              workdir: `${String(variables.BALI_BASE_DIR || variables.DATA_BASE_DIR || '/app/data').replace(/\/$/, '')}/intermediary`,
               year: rs_year,
               sensor: pipelineRequest.sensor || 'sentinel30',
               frequency: clampFrequencyDays(pipelineRequest.frequency),
@@ -1785,15 +1800,40 @@ const ConfigManagerApp = () => {
           ) : null}
 
           {activeTab === 'admin' && isAdmin ? (
-            <VariablesPanel
-              categorized={categorized}
-              getGroupId={getGroupId}
-              editing={editing}
-              schema={schema}
-              getVariableInfo={getVariableInfo}
-              handleChange={handleChange}
-              handleDelete={handleDelete}
-            />
+            <div className="space-y-8">
+              <StorageCleanupPanel
+                autoCleanupEnabled={parseBoolConfig(
+                  editing.AUTO_CLEANUP_INTERMEDIATE ?? variables.AUTO_CLEANUP_INTERMEDIATE,
+                  false,
+                )}
+                onAutoCleanupChange={(checked) => {
+                  const value = checked ? 'true' : 'false';
+                  setEditing((prev) => ({ ...prev, AUTO_CLEANUP_INTERMEDIATE: value }));
+                  setPipelineRequest((prev) => ({ ...prev, cleanup_raw: checked }));
+                  autoSaveConfigUpdates(
+                    { AUTO_CLEANUP_INTERMEDIATE: value },
+                    checked
+                      ? 'Auto-cleanup enabled — intermediates purge after publish'
+                      : 'Auto-cleanup disabled',
+                  );
+                }}
+                onMessage={(msg) => {
+                  setMessage(msg);
+                  if (msg?.type === 'success') {
+                    loadInferenceOutputs({ showToast: false }).catch(() => {});
+                  }
+                }}
+              />
+              <VariablesPanel
+                categorized={categorized}
+                getGroupId={getGroupId}
+                editing={editing}
+                schema={schema}
+                getVariableInfo={getVariableInfo}
+                handleChange={handleChange}
+                handleDelete={handleDelete}
+              />
+            </div>
           ) : null}
 
         </div>

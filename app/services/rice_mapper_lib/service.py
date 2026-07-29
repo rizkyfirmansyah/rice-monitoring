@@ -91,7 +91,7 @@ class RiceTrainingService:
                 extra=None,
             )
         model_key = str(cfg.model_key).strip() if cfg.model_key else compute_model_key(sig)
-        keyed_path = keyed_model_path(paths.results_dir, paths.aoi_slug, model_key)
+        keyed_path = keyed_model_path(paths.models_v4_dir, paths.aoi_slug, model_key)
         keyed_path.parent.mkdir(parents=True, exist_ok=True)
 
         s1_pixels = config_store.get_str("TRAIN_S1_PIXELS_PARQUET", "")
@@ -100,8 +100,8 @@ class RiceTrainingService:
         dem = config_store.get_str("TRAIN_DEM_PARQUET", "")
         model_out_env = config_store.get_str("XGB_MODEL_PATH", "") or config_store.get_str("BALI_OUT_XGB_MODEL", "")
 
-        default_unkeyed = paths.results_dir / "models_v4" / f"xgb_rice_model_{paths.aoi_slug}.joblib"
-        legacy_model = paths.results_dir / "model" / "xgb_rice_model.joblib"
+        default_unkeyed = paths.models_v4_dir / f"xgb_rice_model_{paths.aoi_slug}.joblib"
+        legacy_model = paths.model_dir / "xgb_rice_model.joblib"
 
         def _reuse_payload(path: Path) -> Dict[str, Any]:
             return {
@@ -369,7 +369,7 @@ class RiceInferenceService:
 
             mk = str(cfg.model_key).strip() if cfg.model_key else ""
             if mk:
-                r = _hit(keyed_model_path(p2.results_dir, p2.aoi_slug, mk))
+                r = _hit(keyed_model_path(p2.models_v4_dir, p2.aoi_slug, mk))
                 if r:
                     return r
 
@@ -382,7 +382,7 @@ class RiceInferenceService:
                     if r:
                         return r
 
-            r = _hit(p2.results_dir / "models_v4" / f"xgb_rice_model_{p2.aoi_slug}.joblib")
+            r = _hit(p2.models_v4_dir / f"xgb_rice_model_{p2.aoi_slug}.joblib")
             if r:
                 return r
 
@@ -393,7 +393,7 @@ class RiceInferenceService:
                 )
             )
             if allow_any_aoi:
-                model_dir = p2.results_dir / "models_v4"
+                model_dir = p2.models_v4_dir
                 if model_dir.exists():
                     globs = sorted(model_dir.glob("xgb_rice_model_*.joblib"), key=lambda x: x.stat().st_mtime, reverse=True)
                     if mk:
@@ -464,12 +464,12 @@ class RiceInferenceService:
                 if trained_model and trained_model.exists():
                     return str(trained_model)
 
-            r = _hit(p2.results_dir / "model" / "xgb_rice_model.joblib")
+            r = _hit(p2.model_dir / "xgb_rice_model.joblib")
             if r:
                 if self.logger:
                     self.logger.warning(
                         "[rice_mapper_lib] inference: using legacy global model "
-                        "results/model/xgb_rice_model.joblib (last resort)."
+                        f"{p2.model_dir / 'xgb_rice_model.joblib'} (last resort)."
                     )
                 return r
 
@@ -630,7 +630,7 @@ class RiceInferenceService:
                     step_cfg.get("data_dir")
                     or config_store.get_str(
                         "VALID_VALUES_DATA_DIR",
-                        str(Path(base) / "mosaic_imageries"),
+                        str(Path(base) / "intermediary" / "mosaic_imageries"),
                     )
                 )
             )

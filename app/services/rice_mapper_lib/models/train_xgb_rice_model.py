@@ -604,7 +604,7 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
         dem_path = paths.elev_slope_inference_parquet
         if not dem_path.exists():
             raise FileNotFoundError(f"DEM parquet missing pixel_id column: {dem_path}")
-    model_out = _resolve_path(cfg.model_out, paths.results_dir / "models_v4" / f"xgb_rice_model_{paths.aoi_slug}.joblib")
+    model_out = _resolve_path(cfg.model_out, paths.models_v4_dir / f"xgb_rice_model_{paths.aoi_slug}.joblib")
     template_tif = Path(config_store.get_str("BALI_TEMPLATE_TIF", str(paths.template_tif)))
     subprov_shp = Path(config_store.get_str("BALI_SUBPROV_SHP", str(paths.boundaries_dir / "administrative" / "district.shp")))
     subprov_field = config_store.get_str("BALI_SUBPROV_FIELD", "district")
@@ -612,8 +612,8 @@ def train_xgb_rice_model(*, cfg: TrainXGBConfig, logger: Optional[Any] = None) -
     district_field = config_store.get_str("BALI_DISTRICT_FIELD", "village")
     district_shp_ind3 = Path(config_store.get_str("BALI_DISTRICT_SHP_IND3", str(paths.boundaries_dir / "administrative" / "sub_district.shp")))
     district_field_ind3 = config_store.get_str("BALI_DISTRICT_FIELD_IND3", "subdist")
-    dist_frac_json = Path(config_store.get_str("BALI_OUT_DISTRICT_FRAC_JSON", str(paths.results_dir / "district_rice_frac_IND_4.json")))
-    dist_frac_json_ind3 = Path(config_store.get_str("BALI_OUT_DISTRICT_FRAC_JSON_IND3", str(paths.results_dir / "district_rice_frac_IND_3.json")))
+    dist_frac_json = Path(config_store.get_str("BALI_OUT_DISTRICT_FRAC_JSON", str(paths.reference_dir / "district_rice_frac_IND_4.json")))
+    dist_frac_json_ind3 = Path(config_store.get_str("BALI_OUT_DISTRICT_FRAC_JSON_IND3", str(paths.reference_dir / "district_rice_frac_IND_3.json")))
     data_year = int(config_store.get_int("DATA_YEAR", 2024))
     expected_parquet_label_rows = int(
         config_store.get_int(

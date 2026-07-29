@@ -790,6 +790,10 @@ export default function PipelinePanel({
                           setShowCleanupConfirm(false);
                           setCleanupToCancel(null);
                           setPipelineRequest((prev) => ({ ...prev, cleanup_raw: true }));
+                          autoSaveConfigUpdates?.(
+                            { AUTO_CLEANUP_INTERMEDIATE: 'true' },
+                            'Auto-cleanup enabled — intermediates purge after publish',
+                          );
                         }}>
                   Enable Cleanup
                 </button>
@@ -797,7 +801,7 @@ export default function PipelinePanel({
             }
           >
             <ModalSection>
-              This will delete downloaded imagery and intermediate data after a successful publish. This cannot be undone.
+              This will delete Step 1–4 intermediates (downloads, mosaics, temporal stacks, shards, local results) after a successful publish. GeoServer WMS / PostGIS layers stay intact. This cannot be undone.
             </ModalSection>
           </PipelineModal>
       )}

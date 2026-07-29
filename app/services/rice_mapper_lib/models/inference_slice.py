@@ -532,7 +532,7 @@ def run_inference_slice(
         model_candidates.append(Path(str(env_model_1)))
     if env_model_2 and str(env_model_2).strip():
         model_candidates.append(Path(str(env_model_2)))
-    model_candidates.append(paths.results_dir / "models_v4" / f"xgb_rice_model_{aoi_name}.joblib")
+    model_candidates.append(paths.models_v4_dir / f"xgb_rice_model_{aoi_name}.joblib")
     model_candidates.append(paths.results_dir / "model" / "xgb_rice_model.joblib")  # legacy fallback
     model_p = next((p for p in model_candidates if p.exists()), model_candidates[0])
     dem_p = Path(dem_parquet) if dem_parquet else (paths.boundaries_dir / "dem" / f"{aoi_name}_elev_slope.parquet")
@@ -546,10 +546,10 @@ def run_inference_slice(
 
     reg_shp = Path(regency_shp) if regency_shp else (paths.boundaries_dir / "administrative" / "district.shp")
     dist_shp = Path(district_shp) if district_shp else (paths.boundaries_dir / "administrative" / "village.shp")
-    dist_json = Path(district_rice_json) if district_rice_json else (paths.results_dir / "district_rice_frac_IND_4.json")
+    dist_json = Path(district_rice_json) if district_rice_json else (paths.reference_dir / "district_rice_frac_IND_4.json")
 
     dist3_shp = Path(district_shp_ind3) if district_shp_ind3 else (paths.boundaries_dir / "administrative" / "sub_district.shp")
-    dist3_json = Path(district_rice_json_ind3) if district_rice_json_ind3 else (paths.results_dir / "district_rice_frac_IND_3.json")
+    dist3_json = Path(district_rice_json_ind3) if district_rice_json_ind3 else (paths.reference_dir / "district_rice_frac_IND_3.json")
 
     keep_only_direction = keep_only_direction or config_store.get_str("KEEP_ONLY_DIRECTION", "descending")
 

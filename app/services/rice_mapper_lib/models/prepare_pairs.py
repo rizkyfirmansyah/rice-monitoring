@@ -71,7 +71,7 @@ def prepare_pairs(*, cfg: PreparePairsConfig, logger: Optional[Any] = None) -> D
     s1_dir = (
         Path(cfg.s1_dir)
         if cfg.s1_dir
-        else Path(config_store.get_str("BALI_S1_DIR", str(paths.base / "S1A" / "2024_utm_grid_template")))
+        else Path(config_store.get_str("BALI_S1_DIR", str(paths.s1a_dir / "2024_utm_grid_template")))
     )
     vv_dir = Path(cfg.vv_dir) if cfg.vv_dir else Path(config_store.get_str("BALI_VV_DIR", str(s1_dir / "VV")))
     vh_dir = Path(cfg.vh_dir) if cfg.vh_dir else Path(config_store.get_str("BALI_VH_DIR", str(s1_dir / "VH")))

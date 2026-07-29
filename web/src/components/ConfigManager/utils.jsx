@@ -163,7 +163,7 @@ const formatNaiveTimestampAsLocal = (value) => {
 
 // Hide runtime-managed variables from the UI.
 export const HIDDEN_PREFIXES = ['BALI_'];
-export const HIDDEN_KEYS = ['AOI_SLUG', 'GDAL_DATA', 'REDIS_USERNAME'];
+export const HIDDEN_KEYS = ['AOI_SLUG', 'GDAL_DATA', 'REDIS_USERNAME', 'AUTO_CLEANUP_INTERMEDIATE'];
 export const VISIBLE_BALI_KEYS = ['BALI_TRAIN_SAMPLES_SHP'];
 
 export const isHiddenKey = (key) => {
@@ -229,7 +229,7 @@ export const clampFrequencyDays = (value, fallback = DEFAULT_FREQUENCY_DAYS) => 
   return Math.max(MIN_FREQUENCY_DAYS, n);
 };
 
-/** Step-2 merged HLS directory: mosaic_imageries/{frequency}day/{year}/ */
+/** Step-2 merged HLS directory: intermediary/mosaic_imageries/{frequency}day/{year}/ */
 export const resolveHlsMergedDir = ({
   baseDir = '/app/data',
   variables = {},
@@ -237,7 +237,8 @@ export const resolveHlsMergedDir = ({
   dataYear,
 } = {}) => {
   const root = String(
-    variables.VALID_VALUES_DATA_DIR || `${String(baseDir).replace(/\/$/, '')}/mosaic_imageries`
+    variables.VALID_VALUES_DATA_DIR ||
+      `${String(baseDir).replace(/\/$/, '')}/intermediary/mosaic_imageries`
   ).replace(/\/$/, '');
   const freq = clampFrequencyDays(
     frequencyDays ?? variables.VALID_VALUES_FREQUENCY ?? DEFAULT_FREQUENCY_DAYS
@@ -252,7 +253,7 @@ export const resolveS2ScenesDir = ({ baseDir = '/app/data', aoiSlug, dataYear, v
   const year = parseInt(dataYear ?? variables.DATA_YEAR ?? variables.HLS_YEAR ?? '2024', 10);
   const yr = Number.isFinite(year) ? year : 2024;
   const slug = slugifyAoiNames(aoiSlug || 'Tabanan');
-  return `${root}/s2_l2a_ndvi/${yr}/${slug}/scenes`;
+  return `${root}/intermediary/s2_l2a_ndvi/${yr}/${slug}/scenes`;
 };
 
 export const resolveOpticalSource = ({ s2Enabled, hlsEnabled } = {}) => {
@@ -265,7 +266,7 @@ export const resolveValidValuesNdviCog = ({ baseDir = '/app/data', variables = {
   const root = String(baseDir).replace(/\/$/, '');
   const year = parseInt(dataYear ?? variables.DATA_YEAR ?? variables.HLS_YEAR ?? '2024', 10);
   const yr = Number.isFinite(year) ? year : 2024;
-  return `${root}/ndvi/valid_values_NDVI_${yr}_COG.tif`;
+  return `${root}/intermediary/ndvi/valid_values_NDVI_${yr}_COG.tif`;
 };
 
 export const parseCsvInts = (value) => {

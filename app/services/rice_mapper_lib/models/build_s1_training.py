@@ -222,7 +222,7 @@ def build_s1_training_data(*, cfg: BuildS1TrainingConfig, logger: Optional[Any] 
 
     data_dir = paths.data_dir
     meta_dir = paths.base / "metadata"
-    s1_dir = Path(config_store.get_str("BALI_S1_DIR", str(paths.base / "S1A" / "2024_utm_grid_template")))
+    s1_dir = Path(config_store.get_str("BALI_S1_DIR", str(paths.s1a_dir / "2024_utm_grid_template")))
     vv_dir = Path(cfg.vv_dir) if cfg.vv_dir else Path(config_store.get_str("BALI_VV_DIR", str(s1_dir / "VV")))
     vh_dir = Path(cfg.vh_dir) if cfg.vh_dir else Path(config_store.get_str("BALI_VH_DIR", str(s1_dir / "VH")))
 

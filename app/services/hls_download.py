@@ -141,7 +141,7 @@ class SentinelToolkitService:
     def __init__(
         self,
         *,
-        outdir_base: str = "/app/data/sentinel_downloads",
+        outdir_base: str = "/app/data/intermediary/sentinel_downloads",
         search_method: str = "intersect",
         overlap: float = 10.0,
         logger: Optional[Any] = None,
@@ -2119,7 +2119,7 @@ def download_collections(
     bounds: Any,
     time_bounds: Any,
     collection: Any,
-    outdir_base: str = "/app/data/sentinel_downloads",
+    outdir_base: str = "/app/data/intermediary/sentinel_downloads",
     option: str = "fetch",
     search_method: str = "intersect",
     overlap: float = 10.0,
@@ -2393,7 +2393,7 @@ def download_collections(
 
 def self_check_step1(
     *,
-    outdir_base: str = "/app/data/sentinel_downloads",
+    outdir_base: str = "/app/data/intermediary/sentinel_downloads",
 ) -> Dict[str, Any]:
     """
     Lightweight readiness check for Step 1 downloads.

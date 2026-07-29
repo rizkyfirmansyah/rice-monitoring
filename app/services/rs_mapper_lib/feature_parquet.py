@@ -167,7 +167,9 @@ class FeatureParquetGenerator:
         base = Path(workdir)
         template_path = Path(cfg.template_tif) if cfg.template_tif else (base / "boundaries" / "bali_10m_template.tif")
         district_shp = Path(cfg.district_shp) if cfg.district_shp else (base / "boundaries" / "administrative" / "district.shp")
-        mosaic_root = Path(cfg.mosaic_dir) if cfg.mosaic_dir else (base / "mosaic_imageries")
+        mosaic_root = Path(cfg.mosaic_dir) if cfg.mosaic_dir else (base / "intermediary" / "mosaic_imageries")
+        if not mosaic_root.exists() and (base / "mosaic_imageries").exists():
+            mosaic_root = base / "mosaic_imageries"
         if not template_path.exists():
             raise RuntimeError(f"Feature parquet generation requires template raster: {template_path}")
         _validate_template_tif(template_path, context="feature_parquet", logger=self.logger)

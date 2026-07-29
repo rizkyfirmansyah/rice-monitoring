@@ -198,14 +198,6 @@ export default function PipelineSequential({
     };
     const renderPhenologyThresholdCard = () => (
       <div className="pipeline-phenology-threshold-card mb-3 rounded-lg border border-primary shadow-sm">
-        <div className="rounded-t-lg border-b border-primary bg-primary/10 px-3 py-2">
-          <div className="mb-0 text-sm font-semibold text-primary">
-            Phenology Threshold Defaults
-          </div>
-          <div className="mb-0 mt-1 text-sm text-slate-500">
-            Editable thresholds shared by Master Pipeline and Sequential Step 4 runs.
-          </div>
-        </div>
         <div className="px-3 py-3">
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(1, minmax(240px, 1fr))', gap: '0.75rem' }}>
             {phenologyThresholdGroups.map((group) => (
@@ -773,9 +765,9 @@ export default function PipelineSequential({
           <div className="pipeline-control-row pipeline-checkbox">
             <SwitchField
               id="pipeline-cleanup-raw-switch"
-              title="When enabled, the server will delete raw/intermediate data and downloaded imagery after a successful run (typically after publish)."
+              title="When enabled, the server deletes downloads, mosaics, temporal stacks, shards, and local Step 1–4 results after a successful GeoServer publish. Published WMS layers are never removed."
               className="mb-0"
-              label="Sanity cleanup (delete raw/intermediate + downloaded imagery after successful publish)"
+              label="Sanity cleanup (delete Step 1–4 intermediates after successful publish; WMS stays)"
               checked={pipelineRequest.cleanup_raw !== false}
               onChange={(checked) => {
                 if (checked) {
@@ -784,6 +776,10 @@ export default function PipelineSequential({
                   return;
                 }
                 setPipelineRequest((prev) => ({ ...prev, cleanup_raw: false }));
+                autoSaveConfigUpdates?.(
+                  { AUTO_CLEANUP_INTERMEDIATE: 'false' },
+                  'Auto-cleanup disabled',
+                );
               }}
             />
           </div>

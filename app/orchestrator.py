@@ -2286,7 +2286,10 @@ class PipelineOrchestrator:
 
             year = config.get("year", 2024)
             sensor = config.get("sensor", "sentinel30")  # or "landsat30"
-            workdir = config.get("workdir", str(Path(settings.BALI_BASE_DIR)))
+            workdir = config.get(
+                "workdir",
+                str(Path(settings.BALI_BASE_DIR) / "intermediary"),
+            )
             frequency = config.get("frequency", 30)
             overlap = config.get("overlap", False)
             # Allow single index ("NDVI") or multiple (["NDVI","LSWI"]) for downstream merge/count_valid.
@@ -2319,16 +2322,23 @@ class PipelineOrchestrator:
                     return [c for c in out if c]
                 return [str(raw).strip()]
 
-            # Normalize workdir: UI often sends "data" (relative), but inside the container
-            # the canonical data volume is settings.BALI_BASE_DIR (/app/data).
+            # Normalize workdir: UI historically sent "data" (relative). Canonical Step-2
+            # workdir is BALI_BASE_DIR/intermediary so mosaics/S30/L30/ndvi land there.
             if workdir:
                 w = str(workdir).strip()
-                if w in ("data", "./data"):
-                    w = str(Path(settings.BALI_BASE_DIR))
+                if w in ("data", "./data", "intermediary", "./intermediary"):
+                    w = str(Path(settings.BALI_BASE_DIR) / "intermediary")
+                elif w.rstrip("/") in (
+                    str(Path(settings.BALI_BASE_DIR)).rstrip("/"),
+                    "/app/data",
+                ):
+                    # Legacy absolute base → nest under intermediary/
+                    w = str(Path(w) / "intermediary")
                 elif not Path(w).is_absolute():
                     # Interpret other relative paths as relative to /app (container WORKDIR)
                     w = str((Path("/app") / w).resolve())
                 workdir = w
+                Path(workdir).mkdir(parents=True, exist_ok=True)
 
             os.environ["workdir"] = str(workdir)
             # Many rs-mapper scripts also look at DATA_DIR/BALI_BASE_DIR
@@ -3442,8 +3452,13 @@ class PipelineOrchestrator:
             # Optional: sanity cleanup after publish (for sequential steps UI)
             if bool(config.get("cleanup_raw", False)):
                 try:
+                    ctx = dict(config.get("cleanup_context") or {})
+                    # After successful publish, reclaim all Step 1–4 intermediates;
+                    # GeoServer WMS / PostGIS layers stay intact.
+                    ctx["delete_downloads"] = True
+                    ctx["full_intermediate_cleanup"] = True
                     self._sanity_cleanup_after_success(
-                        context=config.get("cleanup_context") or {},
+                        context=ctx,
                         logger=std_logger,
                     )
                 except Exception as e:
@@ -3462,15 +3477,37 @@ class PipelineOrchestrator:
 
     def _sanity_cleanup_after_success(self, *, context: Dict[str, Any], logger: Any) -> Dict[str, Any]:
         """
-        Delete raw/intermediate data (Step 1/2/3) after a successful pipeline/publish.
-        This is best-effort and deletes ONLY what we can attribute to the pipeline/jobs via DB artifacts.
+        Delete raw/intermediate data (Steps 1–4) after a successful pipeline/publish.
 
-        Policy (safe defaults):
-        - Always delete intermediate artifacts from Step 2/3 when recorded (PipelineArtifact).
-        - Do NOT delete Step 1 downloads under /app/data/sentinel_downloads unless explicitly requested
-          via context["delete_downloads"]=True (downloads act as a shared cache).
+        When context["delete_downloads"] is True (full pipeline / post-publish), runs a
+        comprehensive purge of known intermediate directories while preserving GeoServer WMS
+        and PostGIS published layers, plus boundaries/training/logs.
+
+        Otherwise falls back to artifact-scoped deletion (legacy / partial runs).
         """
         import shutil
+
+        delete_downloads = bool(context.get("delete_downloads", False))
+        full_cleanup = bool(context.get("full_intermediate_cleanup", delete_downloads))
+
+        if full_cleanup:
+            try:
+                from app.services.storage_cleanup import cleanup_pipeline_intermediates
+
+                summary = cleanup_pipeline_intermediates(
+                    db_session=self.db_session,
+                    clear_db_records=True,
+                )
+                if logger:
+                    logger.info(
+                        "Sanity cleanup (full intermediates) deleted %s paths. %s",
+                        summary.get("deleted_count"),
+                        summary.get("message"),
+                    )
+                return {**summary, "delete_downloads": True, "full_intermediate_cleanup": True}
+            except Exception as e:
+                if logger:
+                    logger.warning(f"Full intermediate cleanup failed, falling back to artifact cleanup: {e}")
 
         base_dir = Path(settings.BALI_BASE_DIR)
         deleted: List[str] = []
@@ -3495,7 +3532,6 @@ class PipelineOrchestrator:
                 shutil.rmtree(rp, ignore_errors=True)
                 deleted.append(str(rp))
 
-        delete_downloads = bool(context.get("delete_downloads", False))
         pipeline_id = context.get("pipeline_id")
         step1_job_id = context.get("step1_job_id")
         step2_job_id = context.get("step2_job_id")
@@ -3941,8 +3977,9 @@ class PipelineOrchestrator:
                 has_publish = any((s.get("type") == "geoserver_publish") for s in (pipeline_config.get("steps") or []))
                 if (cleanup_after_publish and has_publish) or (not cleanup_after_publish):
                     try:
-                        ctx = pipeline_config.get("cleanup_context") or {}
+                        ctx = dict(pipeline_config.get("cleanup_context") or {})
                         ctx["delete_downloads"] = True
+                        ctx["full_intermediate_cleanup"] = True
                         # infer best step job ids from results
                         for k in ("sentinel_download", "rs_preprocessing", "rice_inference"):
                             if k in results and isinstance(results[k], dict) and results[k].get("job_id"):

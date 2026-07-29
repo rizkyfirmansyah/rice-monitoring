@@ -71,6 +71,13 @@ def keyed_model_filename(aoi_slug: str, model_key: str) -> str:
     return f"xgb_rice_model_{aoi_slug}_{model_key}.joblib"
 
 
-def keyed_model_path(results_dir: Path, aoi_slug: str, model_key: str) -> Path:
-    out_dir = Path(results_dir) / "models_v4"
+def keyed_model_path(models_root: Path, aoi_slug: str, model_key: str) -> Path:
+    """
+    Resolve keyed model path under models_v4/.
+
+    ``models_root`` may be the models_v4 directory itself, or its parent
+    (reference/ or legacy results/).
+    """
+    root = Path(models_root)
+    out_dir = root if root.name == "models_v4" else root / "models_v4"
     return out_dir / keyed_model_filename(aoi_slug, model_key)
