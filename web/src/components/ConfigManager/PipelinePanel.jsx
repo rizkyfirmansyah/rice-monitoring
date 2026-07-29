@@ -1058,6 +1058,8 @@ export default function PipelinePanel({
               pipelineLoading={pipelineLoading}
               autoSaveConfigUpdates={autoSaveConfigUpdates}
               slugifyAoiNames={slugifyAoiNames}
+              scheduleNextRunTime={scheduleNextRunTime}
+              displayTimezone={displayTimezone}
             />
           </div>
 

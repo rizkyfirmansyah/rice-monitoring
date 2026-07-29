@@ -352,6 +352,32 @@ export const formatDateTimeWithTZ = (value, timezone = DEFAULT_DISPLAY_TIMEZONE)
   }
 };
 
+/** e.g. "Aug 1, 2026 at 01:00 UTC" for schedule banners */
+export const formatScheduleBannerWhen = (value, timezone = DEFAULT_DISPLAY_TIMEZONE) => {
+  if (!value) return null;
+  try {
+    const d = parseDateAssumeUtc(value);
+    if (!d) return String(value);
+    const tz = timezone || DEFAULT_DISPLAY_TIMEZONE;
+    const datePart = d.toLocaleDateString('en-US', {
+      timeZone: tz,
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    const timePart = d.toLocaleTimeString('en-US', {
+      timeZone: tz,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    const tzLabel = formatTimezoneLabel(tz);
+    return `${datePart} at ${timePart} ${tzLabel}`;
+  } catch (_) {
+    return String(value);
+  }
+};
+
 export const monthOptions = [
   { value: 1, label: "1 - January" },
   { value: 2, label: "2 - February" },

@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import ReactSelect from 'react-select';
-import { Clock, Play } from 'lucide-react';
+import { Clock, Play, Info } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import {
@@ -17,6 +17,7 @@ import {
   monthOptions,
   monthsSelectOptions,
   allMonthsValue,
+  formatScheduleBannerWhen,
 } from '@/components/ConfigManager/utils';
 import { cn } from '@/lib/utils';
 
@@ -60,6 +61,9 @@ type AutomatedScheduleCardProps = {
   pipelineLoading?: boolean;
   autoSaveConfigUpdates?: (patch: Record<string, string>, reason?: string) => void;
   slugifyAoiNames?: (name: string | string[]) => string;
+  /** ISO / backend next cron fire time */
+  scheduleNextRunTime?: string | null;
+  displayTimezone?: string;
   className?: string;
 };
 
@@ -132,6 +136,8 @@ export default function AutomatedScheduleCard({
   pipelineLoading,
   autoSaveConfigUpdates,
   slugifyAoiNames,
+  scheduleNextRunTime = null,
+  displayTimezone,
   className,
 }: AutomatedScheduleCardProps) {
   const districtNames = useMemo(() => {
@@ -189,6 +195,18 @@ export default function AutomatedScheduleCard({
   );
 
   const activeFusion = FUSION_STRATEGIES.find((s) => s.value === fusionStrategy) || FUSION_STRATEGIES[0];
+
+  const imageryFetchLabel = useMemo(() => {
+    if (fusionStrategy === 's1_hls_s2') return 'Sentinel-1, HLS & Sentinel-2 imagery';
+    return 'Sentinel-1 & HLS imagery';
+  }, [fusionStrategy]);
+
+  const nextRunLabel = useMemo(() => {
+    if (!scheduleNextRunTime) return null;
+    return formatScheduleBannerWhen(scheduleNextRunTime, displayTimezone || undefined);
+  }, [scheduleNextRunTime, displayTimezone]);
+
+  const showScheduleInfoBanner = Boolean(autoRunEnabled || pipelineLoading || nextRunLabel);
 
   const canRunNow =
     Array.isArray(pipelineRequest.aoi) &&
@@ -553,6 +571,42 @@ export default function AutomatedScheduleCard({
             </div>
           </div>
         </div>
+
+        {showScheduleInfoBanner ? (
+          <div className="flex items-start gap-2.5 rounded-lg border border-slate-700/50 bg-slate-900 px-3 py-3 text-xs text-slate-300">
+            <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400">
+              <Info className="h-3 w-3" aria-hidden />
+            </span>
+            <p className="leading-relaxed">
+              {pipelineLoading ? (
+                <>
+                  <span className="font-semibold text-slate-100">Pipeline run started.</span>{' '}
+                </>
+              ) : null}
+              {nextRunLabel ? (
+                <>
+                  Next run scheduled for <strong className="font-semibold text-white">{nextRunLabel}</strong>.
+                </>
+              ) : autoRunEnabled ? (
+                <>
+                  Auto-run is enabled
+                  {scheduleTime ? (
+                    <>
+                      {' '}
+                      (daily at <strong className="font-semibold text-white">{scheduleTime}</strong>
+                      {scheduleTimezoneLabel ? ` ${scheduleTimezoneLabel}` : ''}).
+                    </>
+                  ) : (
+                    '.'
+                  )}
+                </>
+              ) : (
+                <>Auto-run is off. Use Run Pipeline Now for a one-off execution.</>
+              )}{' '}
+              Automatically fetches new {imageryFetchLabel}.
+            </p>
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );
