@@ -17,6 +17,28 @@ POSTGRES_JNDI_RESOURCE_NAME="${POSTGRES_JNDI_RESOURCE_NAME%\}}"
 export POSTGRES_HOST POSTGRES_PORT POSTGRES_DB POSTGRES_USERNAME POSTGRES_PASSWORD GEOFENCE_SCHEMA
 export POSTGRES_JNDI_RESOURCE_NAME
 
+# Derive public / proxy-base URLs from DOMAIN_NAME + NGINX_PORT when not set.
+# GeoServer needs PROXY_BASE_URL when served behind nginx at /geoserver/.
+_gs_scheme="${GEOSERVER_PUBLIC_SCHEME:-http}"
+_gs_domain="${DOMAIN_NAME:-localhost}"
+_gs_nginx_port="${NGINX_PORT:-80}"
+_gs_public_base=""
+if [ -n "${GEOSERVER_PUBLIC_URL:-}" ]; then
+  _gs_public_base=$(printf '%s' "${GEOSERVER_PUBLIC_URL}" | sed 's|/*$||')
+elif [ "${_gs_nginx_port}" = "80" ] || [ "${_gs_nginx_port}" = "443" ]; then
+  _gs_public_base="${_gs_scheme}://${_gs_domain}/geoserver"
+else
+  _gs_public_base="${_gs_scheme}://${_gs_domain}:${_gs_nginx_port}/geoserver"
+fi
+if [ -z "${GEOSERVER_PROXY_BASE_URL:-}" ]; then
+  GEOSERVER_PROXY_BASE_URL="${_gs_public_base}"
+fi
+if [ -z "${GEOSERVER_PUBLIC_URL:-}" ]; then
+  GEOSERVER_PUBLIC_URL="${_gs_public_base}"
+fi
+export GEOSERVER_PROXY_BASE_URL GEOSERVER_PUBLIC_URL
+echo "[geoserver] PROXY_BASE_URL=${GEOSERVER_PROXY_BASE_URL}"
+
 BOOTSTRAP_DIR="${GEOSERVER_BOOTSTRAP_DIR:-/opt/geoserver-bootstrap}"
 CATALINA_HOME="${CATALINA_HOME:-/usr/local/tomcat}"
 GEOSERVER_DATA_DIR="${GEOSERVER_DATA_DIR:-/var/local/geoserver}"

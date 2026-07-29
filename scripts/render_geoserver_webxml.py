@@ -44,8 +44,21 @@ def main() -> int:
     proxy_base_url = (
         os.environ.get("GEOSERVER_PROXY_BASE_URL")
         or env.get("GEOSERVER_PROXY_BASE_URL")
-        or f"https://{domain}/geoserver"
+        or ""
     ).strip().rstrip("/")
+    if not proxy_base_url:
+        scheme = (
+            os.environ.get("GEOSERVER_PUBLIC_SCHEME")
+            or env.get("GEOSERVER_PUBLIC_SCHEME")
+            or "https"
+        ).strip() or "https"
+        nginx_port = (
+            os.environ.get("NGINX_PORT") or env.get("NGINX_PORT") or "80"
+        ).strip()
+        if nginx_port in ("80", "443"):
+            proxy_base_url = f"{scheme}://{domain}/geoserver"
+        else:
+            proxy_base_url = f"{scheme}://{domain}:{nginx_port}/geoserver"
 
     text = TPL_PATH.read_text(encoding="utf-8")
     text = re.sub(r"\$\{?DOMAIN_NAME\}?", domain, text)

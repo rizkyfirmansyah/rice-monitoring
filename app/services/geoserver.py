@@ -16,6 +16,37 @@ logger = logging.getLogger(__name__)
 
 class GeoServerClient:
     """Client for interacting with GeoServer REST API"""
+
+    @staticmethod
+    def _default_internal_base_url() -> str:
+        """Build container→GeoServer REST base from env parts when URLs are unset."""
+        explicit = (
+            getattr(settings, "GEOSERVER_INTERNAL_URL", None)
+            or os.environ.get("GEOSERVER_INTERNAL_URL")
+            or getattr(settings, "GEOSERVER_URL", None)
+            or os.environ.get("GEOSERVER_URL")
+            or ""
+        ).strip().rstrip("/")
+        if explicit:
+            return explicit
+        host = (
+            getattr(settings, "GEOSERVER_HOST", None)
+            or os.environ.get("GEOSERVER_HOST")
+            or "geoserver"
+        )
+        port = (
+            getattr(settings, "GEOSERVER_PORT", None)
+            or os.environ.get("GEOSERVER_PORT")
+            or "8080"
+        )
+        context = (
+            getattr(settings, "GEOSERVER_CONTEXT_PATH", None)
+            or os.environ.get("GEOSERVER_CONTEXT_PATH")
+            or "/geoserver"
+        )
+        if not str(context).startswith("/"):
+            context = f"/{context}"
+        return f"http://{host}:{port}{context}".rstrip("/")
     
     def __init__(
         self,
@@ -25,13 +56,8 @@ class GeoServerClient:
         workspace: Optional[str] = None
     ):
         # Use internal URL for server-to-server REST calls (works inside Docker).
-        # Fall back to legacy GEOSERVER_URL for backward compatibility.
-        self.base_url = (
-            base_url
-            or settings.GEOSERVER_INTERNAL_URL
-            or settings.GEOSERVER_URL
-            or "http://geoserver:8080/geoserver"
-        )
+        # Fall back to legacy GEOSERVER_URL / host+port construction.
+        self.base_url = (base_url or self._default_internal_base_url()).rstrip("/")
         self.username = username or settings.GEOSERVER_USERNAME or "admin"
         self.password = password or settings.GEOSERVER_PASSWORD or "geoserver"
         self.workspace = workspace or settings.GEOSERVER_WORKSPACE or "rice_monitoring"

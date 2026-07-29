@@ -3630,21 +3630,45 @@ def get_config_schema():
 
         # GeoServer Configuration
         "GEOSERVER_URL": {
-            "description": "Legacy GeoServer base URL (backward compatible). Prefer GEOSERVER_INTERNAL_URL + GEOSERVER_PUBLIC_URL.",
+            "description": "Legacy GeoServer base URL (backward compatible). Prefer GEOSERVER_INTERNAL_URL + GEOSERVER_PUBLIC_URL. Leave blank to derive from GEOSERVER_HOST/PORT.",
             "type": "string",
-            "default": current_values.get("GEOSERVER_URL", "http://geoserver:8080/geoserver"),
+            "default": current_values.get("GEOSERVER_URL", ""),
+            "required": False
+        },
+        "GEOSERVER_HOST": {
+            "description": "Docker DNS hostname of the GeoServer service (used to build INTERNAL/UPSTREAM URLs).",
+            "type": "string",
+            "default": current_values.get("GEOSERVER_HOST", "geoserver"),
+            "required": False
+        },
+        "GEOSERVER_PORT": {
+            "description": "GeoServer container HTTP port (internal Docker network).",
+            "type": "string",
+            "default": current_values.get("GEOSERVER_PORT", "8080"),
             "required": False
         },
         "GEOSERVER_INTERNAL_URL": {
-            "description": "GeoServer base URL for container-to-container REST calls (e.g., http://geoserver:8080/geoserver)",
+            "description": "GeoServer base URL for container-to-container REST calls. Blank → http://${GEOSERVER_HOST}:${GEOSERVER_PORT}/geoserver",
             "type": "string",
-            "default": current_values.get("GEOSERVER_INTERNAL_URL", current_values.get("GEOSERVER_URL", "http://geoserver:8080/geoserver")),
+            "default": current_values.get("GEOSERVER_INTERNAL_URL", ""),
             "required": False
         },
         "GEOSERVER_PUBLIC_URL": {
-            "description": "GeoServer base URL for browser/UI links (e.g., http://localhost:8080/geoserver)",
+            "description": "GeoServer base URL for browser/UI links (via nginx). Blank → ${GEOSERVER_PUBLIC_SCHEME}://${DOMAIN_NAME}/geoserver",
             "type": "string",
-            "default": current_values.get("GEOSERVER_PUBLIC_URL", "http://localhost:8080/geoserver"),
+            "default": current_values.get("GEOSERVER_PUBLIC_URL", ""),
+            "required": False
+        },
+        "GEOSERVER_PROXY_BASE_URL": {
+            "description": "GeoServer PROXY_BASE_URL (web.xml). Blank → auto-derived from DOMAIN_NAME + NGINX_PORT in the geoserver entrypoint.",
+            "type": "string",
+            "default": current_values.get("GEOSERVER_PROXY_BASE_URL", ""),
+            "required": False
+        },
+        "GEOSERVER_UPSTREAM": {
+            "description": "Nginx proxy_pass upstream for /geoserver/. Blank → http://${GEOSERVER_HOST}:${GEOSERVER_PORT}/geoserver/",
+            "type": "string",
+            "default": current_values.get("GEOSERVER_UPSTREAM", ""),
             "required": False
         },
         "GEOSERVER_USERNAME": {
