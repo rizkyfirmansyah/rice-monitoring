@@ -361,7 +361,7 @@ const ConfigManagerApp = () => {
     }
   };
 
-  const applyMasterSchedule = async () => {
+  const applyMasterSchedule = async (opts = {}) => {
     if (!scheduleTime) {
       setMessage({ type: 'error', text: 'Please set a schedule time (HH:MM) first.' });
       return;
@@ -369,8 +369,9 @@ const ConfigManagerApp = () => {
 
     // Clamp frequency to the supported minimum and reflect it back into local state
     // so subsequent step requests pick up the corrected value.
+    // Prefer an explicit override (e.g. Sync Cadence dropdown) over stale React state.
     const clamped = clampFrequencyDays(
-      pipelineRequest.frequency,
+      opts.frequency != null ? opts.frequency : pipelineRequest.frequency,
       variables.VALID_VALUES_FREQUENCY ?? DEFAULT_FREQUENCY_DAYS
     );
     if (Number(pipelineRequest.frequency) !== clamped) {

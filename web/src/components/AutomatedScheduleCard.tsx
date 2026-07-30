@@ -54,7 +54,7 @@ type AutomatedScheduleCardProps = {
   scheduleLocked: boolean;
   setScheduleLocked: (locked: boolean) => void;
   scheduleSaving?: boolean;
-  applyMasterSchedule: () => void;
+  applyMasterSchedule: (opts?: { frequency?: number | string }) => void;
   autoRunEnabled: boolean;
   setAutoRunEnabled: (enabled: boolean) => void;
   disableMasterSchedule: () => void;
@@ -169,8 +169,6 @@ export default function AutomatedScheduleCard({
   setPipelineRequest,
   scheduleTime,
   scheduleTimezoneLabel,
-  scheduleLocked,
-  setScheduleLocked,
   scheduleSaving,
   applyMasterSchedule,
   autoRunEnabled,
@@ -316,8 +314,8 @@ export default function AutomatedScheduleCard({
   const onCadenceChange = (value: string) => {
     const days = clampFrequencyDays(value);
     setPipelineRequest((prev) => ({ ...prev, frequency: days }));
-    if (!scheduleLocked) return;
-    setScheduleLocked(false);
+    // Persist immediately — no Change Schedule / Lock gate.
+    applyMasterSchedule({ frequency: days });
   };
 
   const onFusionStrategyChange = (value: string) => {
@@ -336,10 +334,12 @@ export default function AutomatedScheduleCard({
 
   const handleAutoRunToggle = (checked: boolean) => {
     setPipelineRequest((prev) => ({ ...prev, schedule_from_this_run: checked }));
-    if (!checked && autoRunEnabled) {
-      // Turning off per-run opt-in does not force-disable an already-armed schedule;
-      // operator can still use Disable Auto-Run below.
+    if (checked) {
+      if (!autoRunEnabled) setAutoRunEnabled(true);
+      return;
     }
+    // Off = one-shot only; also clear any already-armed cron from this card.
+    if (autoRunEnabled) disableMasterSchedule();
   };
 
   const aoiPlaceholder = districtsLoading
@@ -587,7 +587,7 @@ export default function AutomatedScheduleCard({
               <Select
                 value={cadenceValue}
                 onValueChange={onCadenceChange}
-                disabled={scheduleLocked || scheduleSaving}
+                disabled={scheduleSaving}
               >
                 <SelectTrigger className="h-9 border-slate-300 bg-white text-xs">
                   <SelectValue />
@@ -609,46 +609,8 @@ export default function AutomatedScheduleCard({
                 Composite + schedule interval · min {MIN_FREQUENCY_DAYS}d · wall-clock{' '}
                 {scheduleTime}
                 {scheduleTimezoneLabel ? ` (${scheduleTimezoneLabel})` : ''}
+                {scheduleSaving ? ' · Saving…' : ''}
               </p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {scheduleLocked ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 border-slate-200 text-[11px]"
-                    disabled={scheduleSaving}
-                    onClick={() => setScheduleLocked(false)}
-                  >
-                    Change Schedule
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="h-7 bg-blue-600 text-[11px] text-white hover:bg-blue-700"
-                    disabled={scheduleSaving}
-                    onClick={applyMasterSchedule}
-                  >
-                    {scheduleSaving ? 'Saving…' : 'Lock & Apply'}
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-7 border-slate-200 text-[11px]"
-                  disabled={scheduleSaving}
-                  onClick={() => {
-                    const next = !autoRunEnabled;
-                    setAutoRunEnabled(next);
-                    if (next) applyMasterSchedule();
-                    else disableMasterSchedule();
-                  }}
-                >
-                  {autoRunEnabled ? 'Disable Auto-Run' : 'Enable Auto-Run'}
-                </Button>
-              </div>
             </div>
 
             <div className="flex min-h-[56px] flex-col justify-center rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3">
