@@ -3693,6 +3693,15 @@ def get_config_schema():
             "default": current_values.get("MASTER_PIPELINE_CRON_TIMEZONE", "UTC"),
             "required": False
         },
+        "VALID_VALUES_FREQUENCY": {
+            "description": (
+                "SYNC CADENCE: This parameter determines the time interval for automatic data processing. "
+                "The system recommends using a 30-day interval to generate monthly composite satellite imagery."
+            ),
+            "type": "integer",
+            "default": current_values.get("VALID_VALUES_FREQUENCY", "30"),
+            "required": False,
+        },
         
         # Storage & cleanup
         "AUTO_CLEANUP_INTERMEDIATE": {
