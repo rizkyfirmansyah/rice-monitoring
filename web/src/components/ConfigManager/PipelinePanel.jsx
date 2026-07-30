@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
-import { Maximize2, Minimize2 } from 'lucide-react';
+import { Expand, Minimize } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1187,7 +1187,7 @@ export default function PipelinePanel({
                     onClick={() => setIsPhenologyFullscreen((prev) => !prev)}
                     title={isPhenologyFullscreen ? 'Exit fullscreen' : 'Open fullscreen'}
                   >
-                    {isPhenologyFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                    {isPhenologyFullscreen ? <Minimize className="h-4 w-4" /> : <Expand className="h-4 w-4" />}
                   </Button>
                 </CardHeader>
                 <CardContent className={cn('pt-4', isPhenologyFullscreen && 'min-h-[calc(100vh-10rem)]')}>

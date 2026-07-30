@@ -16,6 +16,8 @@ import {
   Minimize2,
   MousePointer2,
   RefreshCw,
+  Expand,
+  Minimize,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -685,7 +687,7 @@ export default function DeckGLMapViewer({
         onClick={() => setIsFullscreen((prev) => !prev)}
         title={isFullscreen ? 'Exit fullscreen' : 'Open fullscreen'}
       >
-        {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+        {isFullscreen ? <Minimize className="h-4 w-4" /> : <Expand className="h-4 w-4" />}
       </Button>
       <CardHeader className="flex flex-col gap-3 border-b border-slate-100 sm:flex-row sm:items-start sm:justify-between">
         <div>

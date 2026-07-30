@@ -11,8 +11,8 @@ import {
   RefreshCw,
   Trash2,
   X,
-  Maximize2,
-  Minimize2,
+  Expand,
+  Minimize,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -578,7 +578,7 @@ export default function FileExplorer({
               onClick={() => setIsFullscreen((prev) => !prev)}
               title={isFullscreen ? 'Exit fullscreen' : 'Open fullscreen'}
             >
-              {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+              {isFullscreen ? <Minimize className="h-3.5 w-3.5" /> : <Expand className="h-3.5 w-3.5" />}
             </Button>
           </div>
         </div>

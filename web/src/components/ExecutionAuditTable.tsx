@@ -9,7 +9,7 @@ import {
   type ExpandedState,
   type Row,
 } from '@tanstack/react-table';
-import { Ban, ChevronDown, ChevronRight, Eye, Maximize2, Minimize2, RefreshCw, Terminal } from 'lucide-react';
+import { Ban, ChevronDown, ChevronRight, Eye, Expand, Minimize, RefreshCw, Terminal } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -521,7 +521,7 @@ export default function ExecutionAuditTable({
             onClick={() => setIsFullscreen((prev) => !prev)}
             title={isFullscreen ? 'Exit fullscreen' : 'Open fullscreen'}
           >
-            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            {isFullscreen ? <Minimize className="h-4 w-4" /> : <Expand className="h-4 w-4" />}
           </Button>
         </div>
       </CardHeader>

@@ -4,7 +4,7 @@ import { GeoJsonLayer, BitmapLayer } from '@deck.gl/layers';
 import { TileLayer } from '@deck.gl/geo-layers';
 import { MapView } from '@deck.gl/core';
 import type { MapViewState, PickingInfo } from '@deck.gl/core';
-import { Crosshair, Download, FolderOpen, Loader2, MapPin, Maximize2, Minimize2, MousePointer2 } from 'lucide-react';
+import { Crosshair, Download, FolderOpen, Loader2, MapPin, Maximize2, MousePointer2, Expand, Minimize } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -263,7 +263,7 @@ export default function DeckGLGeoJsonMap({
         onClick={() => setIsFullscreen((prev) => !prev)}
         title={isFullscreen ? 'Exit fullscreen' : 'Open fullscreen'}
       >
-        {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+        {isFullscreen ? <Minimize className="h-4 w-4" /> : <Expand className="h-4 w-4" />}
       </Button>
       <CardHeader className="flex flex-col gap-3 border-b border-slate-100 sm:flex-row sm:items-start sm:justify-between">
         <div>
@@ -303,7 +303,7 @@ export default function DeckGLGeoJsonMap({
             title="Toggle identify tool (click sample for attribute table)"
           >
             {identifyEnabled ? <Crosshair className="h-3.5 w-3.5" /> : <MousePointer2 className="h-3.5 w-3.5" />}
-            Identify
+            
           </Button>
           <Button
             type="button"
@@ -314,13 +314,13 @@ export default function DeckGLGeoJsonMap({
             title="Fit map to Bali extent"
           >
             <Maximize2 className="h-3.5 w-3.5" />
-            Fit Bali
+            
           </Button>
           {downloadUrl ? (
-            <Button type="button" variant="outline" size="sm" className="h-9 gap-1 border-slate-200 text-xs" asChild>
+            <Button type="button" size="sm" className="h-9 gap-1 bg-slate-900 text-white hover:bg-slate-800 text-xs" asChild>
               <a href={downloadUrl} target="_blank" rel="noreferrer">
                 <Download className="h-3.5 w-3.5" />
-                Download Current Shapefile
+                Download
               </a>
             </Button>
           ) : null}
@@ -333,7 +333,7 @@ export default function DeckGLGeoJsonMap({
               disabled={changeShapefileDisabled}
             >
               <FolderOpen className="h-3.5 w-3.5" />
-              Change Current Shapefile
+              Change
             </Button>
           ) : null}
         </div>
