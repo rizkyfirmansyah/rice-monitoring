@@ -26,6 +26,7 @@ from app.orchestrator import PipelineOrchestrator
 from app.config import settings
 from app.services import config_store
 from app.services import auth_users as auth_users_svc
+from app.services import master_schedule as master_schedule_svc
 from app.services.rice_mapper_lib.models.paths import RiceMapperPaths, slugify_aoi
 from app.services.rice_mapper_lib.models.optical_source import infer_optical_source_from_flags
 
@@ -409,6 +410,9 @@ class MasterPipelineRequest(BaseModel):
     phenology_composite_days: int = 30
     phenology_composite_agg: str = "median"
     phenology_thresholds: Dict[str, float] = Field(default_factory=dict)
+    # When true, a successful run writes the sync checkpoint and reschedules
+    # next cron to last_success + Sync Cadence. When false, one-shot only.
+    schedule_from_this_run: bool = True
     # Safety default: never delete raw/intermediate/downloaded artifacts
     # unless operator explicitly opts in.
     cleanup_raw: bool = False
@@ -485,8 +489,7 @@ class PhenologyThresholdsPayload(BaseModel):
 # -----------------------------------------------------------------------------
 
 _scheduler: Optional[BackgroundScheduler] = None
-# Safety gate: cron executions are allowed only after user explicitly
-# starts "Run Automatically (all steps)" while cron is enabled.
+# In-memory mirror of MASTER_PIPELINE_CRON_ARMED (persisted in ConfigVar).
 _master_cron_armed: bool = False
 
 
@@ -540,6 +543,211 @@ def _next_run_at(hour: int, minute: int) -> datetime:
     if candidate <= now:
         candidate = candidate + timedelta(days=1)
     return candidate
+
+
+def _schedule_payload(*, next_run_time: Optional[str] = None, message: Optional[str] = None) -> Dict[str, Any]:
+    """Shared response shape for schedule GET/POST/disable."""
+    global _scheduler, _master_cron_armed
+    scheduled_time = f"{int(settings.MASTER_PIPELINE_CRON_HOUR):02d}:{int(settings.MASTER_PIPELINE_CRON_MINUTE):02d}"
+    interval_days = int(settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS)
+    tz = settings.MASTER_PIPELINE_CRON_TIMEZONE
+
+    checkpoint = None
+    next_window = None
+    db = None
+    try:
+        if SessionLocal is not None:
+            db = SessionLocal()
+            checkpoint = master_schedule_svc.load_sync_checkpoint(db)
+            _master_cron_armed = master_schedule_svc.is_cron_armed(db)
+    except Exception:
+        checkpoint = master_schedule_svc.load_sync_checkpoint(None)
+        try:
+            _master_cron_armed = master_schedule_svc.is_cron_armed(None)
+        except Exception:
+            pass
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+    if next_run_time is None and _scheduler is not None and _master_cron_armed:
+        job = _scheduler.get_job("master_pipeline_cron")
+        if job is not None and getattr(job, "next_run_time", None) is not None:
+            next_run_time = job.next_run_time.isoformat()
+    if not _master_cron_armed:
+        next_run_time = None
+
+    if isinstance(checkpoint, dict):
+        try:
+            ny, nm = master_schedule_svc.advance_year_month_window(
+                checkpoint.get("years"),
+                checkpoint.get("months"),
+            )
+            next_window = {"years": ny, "months": nm}
+        except Exception:
+            next_window = None
+
+    out: Dict[str, Any] = {
+        "enabled": bool(settings.MASTER_PIPELINE_CRON_ENABLED) and bool(_master_cron_armed),
+        "cron_enabled": bool(settings.MASTER_PIPELINE_CRON_ENABLED),
+        "armed": bool(_master_cron_armed),
+        "scheduled_time": scheduled_time,
+        "interval_days": interval_days,
+        "timezone": tz,
+        "next_run_time": next_run_time,
+        "checkpoint": checkpoint,
+        "next_window": next_window,
+    }
+    if message:
+        out["message"] = message
+    return out
+
+
+def _register_master_cron_job(*, start_date: datetime, interval_days: int) -> Optional[str]:
+    """Replace the master cron IntervalTrigger job. Returns next_run_time ISO or None."""
+    global _scheduler
+    scheduler = _ensure_background_scheduler()
+    if scheduler is None:
+        return None
+    scheduler.add_job(
+        _cron_run_master_pipeline,
+        trigger=IntervalTrigger(days=max(1, int(interval_days)), start_date=start_date),
+        id="master_pipeline_cron",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
+    job = scheduler.get_job("master_pipeline_cron")
+    if job is not None and getattr(job, "next_run_time", None) is not None:
+        return job.next_run_time.isoformat()
+    return None
+
+
+def _remove_master_cron_job() -> None:
+    global _scheduler
+    if _scheduler is None:
+        return
+    try:
+        _scheduler.remove_job("master_pipeline_cron")
+    except Exception:
+        pass
+
+
+def on_master_pipeline_completed(
+    *,
+    pipeline_id: int,
+    pipeline_name: str,
+    pipeline_config: Dict[str, Any],
+    completed_at: Optional[datetime] = None,
+) -> None:
+    """
+    Persist sync checkpoint and reschedule next cron after a successful master run.
+    Called from the orchestrator (lazy import) on COMPLETED.
+    """
+    global _master_cron_armed
+    if SessionLocal is None:
+        return
+
+    schedule_from_this_run = bool(pipeline_config.get("schedule_from_this_run", False))
+    source = "cron" if str(pipeline_name or "").endswith("_cron") or str(pipeline_name) == "master_pipeline_cron" else "manual"
+
+    # Cron completions always checkpoint+reschedule when armed.
+    # Manual completions only when the per-run opt-in was set.
+    if source == "manual" and not schedule_from_this_run:
+        return
+
+    db = SessionLocal()
+    try:
+        if source == "cron" and not master_schedule_svc.is_cron_armed(db):
+            return
+
+        sync_scope = pipeline_config.get("sync_scope")
+        if not isinstance(sync_scope, dict) or not sync_scope:
+            logger.warning(
+                "Master pipeline %s completed without sync_scope; skipping checkpoint",
+                pipeline_id,
+            )
+            return
+
+        # Prefer years/months actually used in Step 1 when present in steps.
+        steps = pipeline_config.get("steps") or []
+        for st in steps:
+            if not isinstance(st, dict):
+                continue
+            if str(st.get("type") or st.get("name") or "") != "sentinel_download":
+                continue
+            cfg = st.get("config") or {}
+            ys = cfg.get("years") or cfg.get("YEARS")
+            ms = cfg.get("months") or cfg.get("MONTHS")
+            if ys:
+                try:
+                    sync_scope = {
+                        **sync_scope,
+                        "years": [int(x) for x in (ys if isinstance(ys, list) else [ys])],
+                    }
+                except Exception:
+                    pass
+            if ms:
+                try:
+                    sync_scope = {
+                        **sync_scope,
+                        "months": [int(x) for x in (ms if isinstance(ms, list) else [ms])],
+                    }
+                except Exception:
+                    pass
+            break
+
+        ts = completed_at or datetime.utcnow()
+        checkpoint = master_schedule_svc.build_checkpoint(
+            sync_scope=sync_scope,
+            pipeline_id=pipeline_id,
+            source=source,
+            last_successful_sync_at=ts,
+        )
+        master_schedule_svc.save_sync_checkpoint(db, checkpoint)
+
+        if source == "manual" and schedule_from_this_run:
+            master_schedule_svc.set_cron_armed(db, True)
+            _master_cron_armed = True
+
+        if not master_schedule_svc.is_cron_armed(db):
+            return
+
+        if not settings.MASTER_PIPELINE_CRON_ENABLED:
+            return
+
+        interval_days = int(settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS)
+        # Prefer cadence stored on the successful run scope when present.
+        try:
+            freq = int(sync_scope.get("frequency") or interval_days)
+            if freq >= 1:
+                interval_days = freq
+                settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS = freq
+        except Exception:
+            pass
+
+        next_dt = master_schedule_svc.compute_next_run_after_success(
+            last_successful_sync_at=ts,
+            interval_days=interval_days,
+            hour=int(settings.MASTER_PIPELINE_CRON_HOUR),
+            minute=int(settings.MASTER_PIPELINE_CRON_MINUTE),
+            tz_name=str(settings.MASTER_PIPELINE_CRON_TIMEZONE or "UTC"),
+        )
+        next_iso = _register_master_cron_job(start_date=next_dt, interval_days=interval_days)
+        logger.info(
+            "Master pipeline %s checkpoint saved; next cron at %s (interval=%sd)",
+            pipeline_id,
+            next_iso or next_dt.isoformat(),
+            interval_days,
+        )
+    except Exception as e:
+        logger.warning("Failed to persist sync checkpoint / reschedule: %s", e)
+    finally:
+        db.close()
 
 
 def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
@@ -962,20 +1170,37 @@ def _build_master_steps(req: MasterPipelineRequest) -> List[dict]:
 def _cron_run_master_pipeline():
     """Cron-triggered master pipeline run (creates DB row + runs full pipeline)."""
     global _master_cron_armed
-    if not _master_cron_armed:
-        return
     if SessionLocal is None:
         return
     db = SessionLocal()
     try:
-        now = datetime.now()
-        req = MasterPipelineRequest(
-            years=[int(now.year)],
-            months=[int(now.month)],
-            cleanup_raw=False,
-            cleanup_after_publish=False,
-        )
+        _master_cron_armed = master_schedule_svc.is_cron_armed(db)
+        if not _master_cron_armed:
+            logger.info("Master cron fired but not armed; skipping")
+            return
+
+        checkpoint = master_schedule_svc.load_sync_checkpoint(db)
+        if not checkpoint:
+            logger.warning("Master cron armed but no sync checkpoint; skipping")
+            return
+
+        kwargs = master_schedule_svc.request_kwargs_from_checkpoint(checkpoint, advance_window=True)
+        # Cadence for RS frequency stays on checkpoint; interval days come from settings.
+        req = MasterPipelineRequest(**kwargs)
         steps = _build_master_steps(req)
+        sync_scope = master_schedule_svc.build_sync_scope_from_request(req)
+        # Prefer resolved years/months from Step 1 config in built steps
+        for st in steps:
+            if isinstance(st, dict) and str(st.get("type") or "") == "sentinel_download":
+                cfg = st.get("config") or {}
+                ys = cfg.get("years") or cfg.get("YEARS")
+                ms = cfg.get("months") or cfg.get("MONTHS")
+                if ys:
+                    sync_scope["years"] = [int(x) for x in (ys if isinstance(ys, list) else [ys])]
+                if ms:
+                    sync_scope["months"] = [int(x) for x in (ms if isinstance(ms, list) else [ms])]
+                break
+
         pipeline_obj = PipelineExecution(
             pipeline_name="master_pipeline_cron",
             status=JobStatus.PENDING,
@@ -994,30 +1219,72 @@ def _cron_run_master_pipeline():
                 "steps": steps,
                 "cleanup_raw": bool(req.cleanup_raw),
                 "cleanup_after_publish": bool(req.cleanup_after_publish),
+                "schedule_from_this_run": True,
+                "sync_scope": sync_scope,
             },
         )
+    except Exception as e:
+        logger.exception("Master cron run failed: %s", e)
     finally:
         db.close()
 
 
 @app.on_event("startup")
 def _start_master_cron():
+    global _master_cron_armed
     if not settings.MASTER_PIPELINE_CRON_ENABLED:
         return
     scheduler = _ensure_background_scheduler()
     if scheduler is None:
         return
 
-    start_date = _next_run_at(settings.MASTER_PIPELINE_CRON_HOUR, settings.MASTER_PIPELINE_CRON_MINUTE)
-    scheduler.add_job(
-        _cron_run_master_pipeline,
-        trigger=IntervalTrigger(days=settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS, start_date=start_date),
-        id="master_pipeline_cron",
-        replace_existing=True,
-        max_instances=1,
-        coalesce=True,
-        misfire_grace_time=3600,
-    )
+    # Restore armed flag from ConfigVar / env
+    db = None
+    try:
+        if SessionLocal is not None:
+            db = SessionLocal()
+            _master_cron_armed = master_schedule_svc.is_cron_armed(db)
+            checkpoint = master_schedule_svc.load_sync_checkpoint(db)
+        else:
+            checkpoint = None
+            _master_cron_armed = master_schedule_svc.is_cron_armed(None)
+    except Exception:
+        checkpoint = None
+        _master_cron_armed = False
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+    if not _master_cron_armed:
+        # Keep a dormant job registration only when previously armed with a checkpoint.
+        return
+
+    interval_days = int(settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS)
+    hour = int(settings.MASTER_PIPELINE_CRON_HOUR)
+    minute = int(settings.MASTER_PIPELINE_CRON_MINUTE)
+
+    start_date = None
+    if isinstance(checkpoint, dict) and checkpoint.get("last_successful_sync_at"):
+        try:
+            raw_ts = str(checkpoint["last_successful_sync_at"]).replace("Z", "+00:00")
+            last_ts = datetime.fromisoformat(raw_ts)
+            start_date = master_schedule_svc.compute_next_run_after_success(
+                last_successful_sync_at=last_ts,
+                interval_days=interval_days,
+                hour=hour,
+                minute=minute,
+                tz_name=str(settings.MASTER_PIPELINE_CRON_TIMEZONE or "UTC"),
+            )
+        except Exception as e:
+            logger.warning("Failed to restore next run from checkpoint: %s", e)
+
+    if start_date is None:
+        start_date = _next_run_at(hour, minute)
+
+    _register_master_cron_job(start_date=start_date, interval_days=interval_days)
 
 
 @app.on_event("startup")
@@ -1078,50 +1345,22 @@ def _parse_hhmm(value: str) -> tuple[int, int]:
 
 
 def _ensure_master_scheduler_running():
-    """Ensure scheduler exists and master job is registered."""
+    """Ensure the BackgroundScheduler process exists (job registration is separate)."""
     if not settings.MASTER_PIPELINE_CRON_ENABLED:
         raise HTTPException(status_code=400, detail="Master pipeline scheduler is disabled")
     scheduler = _ensure_background_scheduler()
     if scheduler is None:
         raise HTTPException(status_code=500, detail="Database is not configured")
-
-    job = scheduler.get_job("master_pipeline_cron")
-    if job is None:
-        start_date = _next_run_at(settings.MASTER_PIPELINE_CRON_HOUR, settings.MASTER_PIPELINE_CRON_MINUTE)
-        scheduler.add_job(
-            _cron_run_master_pipeline,
-            trigger=IntervalTrigger(days=settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS, start_date=start_date),
-            id="master_pipeline_cron",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=3600,
-        )
+    return scheduler
 
 
 @app.get("/api/pipelines/master/schedule")
 def get_master_pipeline_schedule():
     """
-    Get the current master pipeline schedule (API-side APScheduler).
+    Get the current master pipeline schedule (API-side APScheduler)
+    plus sync checkpoint / next imagery window when available.
     """
-    global _scheduler
-    scheduled_time = f"{int(settings.MASTER_PIPELINE_CRON_HOUR):02d}:{int(settings.MASTER_PIPELINE_CRON_MINUTE):02d}"
-    interval_days = int(settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS)
-    tz = settings.MASTER_PIPELINE_CRON_TIMEZONE
-
-    next_run_time = None
-    if _scheduler is not None:
-        job = _scheduler.get_job("master_pipeline_cron")
-        if job is not None and getattr(job, "next_run_time", None) is not None:
-            next_run_time = job.next_run_time.isoformat()
-
-    return {
-        "enabled": bool(settings.MASTER_PIPELINE_CRON_ENABLED),
-        "scheduled_time": scheduled_time,
-        "interval_days": interval_days,
-        "timezone": tz,
-        "next_run_time": next_run_time,
-    }
+    return _schedule_payload()
 
 
 @app.post("/api/pipelines/master/schedule")
@@ -1129,8 +1368,12 @@ def set_master_pipeline_schedule(req: MasterPipelineScheduleRequest):
     """
     Update the master pipeline schedule at runtime.
     This does NOT require service restart and will take effect immediately.
+
+    When a sync checkpoint exists and cron is armed, next run is computed from
+    last_successful_sync_at + interval_days at the configured wall-clock time.
+    Otherwise next run is the next occurrence of scheduled_time.
     """
-    global _scheduler
+    global _scheduler, _master_cron_armed
     if int(req.interval_days) < 1:
         raise HTTPException(status_code=400, detail="interval_days must be >= 1")
     try:
@@ -1146,30 +1389,66 @@ def set_master_pipeline_schedule(req: MasterPipelineScheduleRequest):
     settings.MASTER_PIPELINE_CRON_INTERVAL_DAYS = int(req.interval_days)
 
     start_date = _next_run_at(hour, minute)
-    assert _scheduler is not None
-    _scheduler.add_job(
-        _cron_run_master_pipeline,
-        trigger=IntervalTrigger(days=int(req.interval_days), start_date=start_date),
-        id="master_pipeline_cron",
-        replace_existing=True,
-        max_instances=1,
-        coalesce=True,
-        misfire_grace_time=3600,
+    db = None
+    try:
+        if SessionLocal is not None:
+            db = SessionLocal()
+            _master_cron_armed = master_schedule_svc.is_cron_armed(db)
+            checkpoint = master_schedule_svc.load_sync_checkpoint(db)
+            if _master_cron_armed and isinstance(checkpoint, dict) and checkpoint.get("last_successful_sync_at"):
+                try:
+                    raw_ts = str(checkpoint["last_successful_sync_at"]).replace("Z", "+00:00")
+                    last_ts = datetime.fromisoformat(raw_ts)
+                    start_date = master_schedule_svc.compute_next_run_after_success(
+                        last_successful_sync_at=last_ts,
+                        interval_days=int(req.interval_days),
+                        hour=hour,
+                        minute=minute,
+                        tz_name=str(settings.MASTER_PIPELINE_CRON_TIMEZONE or "UTC"),
+                    )
+                except Exception as e:
+                    logger.warning("Schedule apply: checkpoint next-run fallback: %s", e)
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+    next_run_time = _register_master_cron_job(
+        start_date=start_date,
+        interval_days=int(req.interval_days),
+    ) if _master_cron_armed else None
+    if not _master_cron_armed:
+        _remove_master_cron_job()
+
+    return _schedule_payload(
+        next_run_time=next_run_time,
+        message=f"Scheduled master pipeline at {hour:02d}:{minute:02d} every {int(req.interval_days)} days"
+        + (" (armed)" if _master_cron_armed else " (saved; arm via Run Pipeline Now with schedule toggle)"),
     )
 
-    job = _scheduler.get_job("master_pipeline_cron")
-    next_run_time = None
-    if job is not None and getattr(job, "next_run_time", None) is not None:
-        next_run_time = job.next_run_time.isoformat()
 
-    return {
-        "enabled": True,
-        "scheduled_time": f"{hour:02d}:{minute:02d}",
-        "interval_days": int(req.interval_days),
-        "timezone": settings.MASTER_PIPELINE_CRON_TIMEZONE,
-        "next_run_time": next_run_time,
-        "message": f"Scheduled master pipeline at {hour:02d}:{minute:02d} every {int(req.interval_days)} days",
-    }
+@app.post("/api/pipelines/master/schedule/disable")
+def disable_master_pipeline_schedule():
+    """Clear cron armed flag and remove the APScheduler job."""
+    global _master_cron_armed
+    db = None
+    try:
+        if SessionLocal is not None:
+            db = SessionLocal()
+            master_schedule_svc.set_cron_armed(db, False)
+        _master_cron_armed = False
+        _remove_master_cron_job()
+        return _schedule_payload(next_run_time=None, message="Automatic runs disabled")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to disable schedule: {e}")
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
 
 
 class JobResponse(BaseModel):
@@ -2190,14 +2469,50 @@ def start_master_pipeline(
     - Sentinel download (sentinel_toolkit)
     - RS preprocessing (rs-mapper)
     - Rice ML (rice-mapper) training(optional) + inference
+
+    When schedule_from_this_run=true (default), a successful completion writes the
+    sync checkpoint and reschedules next cron to last_success + Sync Cadence.
     """
     global _master_cron_armed
     if not settings.MASTER_PIPELINE_CRON_ENABLED:
         raise HTTPException(status_code=400, detail="Enable cron job (auto-run) before running master pipeline")
     _ensure_master_scheduler_running()
-    _master_cron_armed = True
+
+    schedule_from_this_run = bool(getattr(req, "schedule_from_this_run", True))
+    if schedule_from_this_run:
+        master_schedule_svc.set_cron_armed(db, True)
+        _master_cron_armed = True
 
     steps = _build_master_steps(req)
+    sync_scope = master_schedule_svc.build_sync_scope_from_request(req)
+    # Prefer resolved years/months from the built Step 1 config
+    for st in steps:
+        if isinstance(st, dict) and str(st.get("type") or "") == "sentinel_download":
+            cfg = st.get("config") or {}
+            ys = cfg.get("years") or cfg.get("YEARS")
+            ms = cfg.get("months") or cfg.get("MONTHS")
+            if ys:
+                try:
+                    sync_scope["years"] = [int(x) for x in (ys if isinstance(ys, list) else [ys])]
+                except Exception:
+                    pass
+            if ms:
+                try:
+                    sync_scope["months"] = [int(x) for x in (ms if isinstance(ms, list) else [ms])]
+                except Exception:
+                    pass
+            coll = cfg.get("collection") or cfg.get("COLLECTION")
+            if coll:
+                if isinstance(coll, list):
+                    sync_scope["collection"] = [str(c) for c in coll]
+                elif isinstance(coll, str):
+                    sync_scope["collection"] = [c.strip() for c in coll.split(",") if c.strip()]
+            break
+    # Keep frequency / cadence preference from the request (Sync Cadence)
+    try:
+        sync_scope["frequency"] = int(req.frequency)
+    except Exception:
+        pass
 
     pipeline_obj = PipelineExecution(
         pipeline_name="master_pipeline",
@@ -2228,6 +2543,8 @@ def start_master_pipeline(
             "steps": steps,
             "cleanup_raw": bool(req.cleanup_raw),
             "cleanup_after_publish": bool(req.cleanup_after_publish),
+            "schedule_from_this_run": schedule_from_this_run,
+            "sync_scope": sync_scope,
         },
     )
 

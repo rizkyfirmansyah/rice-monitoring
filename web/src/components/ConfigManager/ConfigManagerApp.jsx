@@ -68,6 +68,7 @@ const ConfigManagerApp = () => {
   // Master pipeline UI state
   const [pipelineRequest, setPipelineRequest] = useState({
     include_training: false,
+    schedule_from_this_run: true,
     aoi: [],
     years: String(new Date().getFullYear()),
     months: [new Date().getMonth() + 1],
@@ -114,6 +115,8 @@ const ConfigManagerApp = () => {
   const [scheduleBackendTime, setScheduleBackendTime] = useState('01:00');
   const [scheduleBackendTimezone, setScheduleBackendTimezone] = useState('UTC');
   const [scheduleNextRunTime, setScheduleNextRunTime] = useState(null);
+  const [scheduleCheckpoint, setScheduleCheckpoint] = useState(null);
+  const [scheduleNextWindow, setScheduleNextWindow] = useState(null);
   const [scheduleLocked, setScheduleLocked] = useState(true);
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [frequencyLocked, setFrequencyLocked] = useState(true);
@@ -339,7 +342,9 @@ const ConfigManagerApp = () => {
         }));
       }
       setScheduleNextRunTime(data.next_run_time || null);
-      setAutoRunEnabled(data.enabled !== false);
+      setScheduleCheckpoint(data.checkpoint || null);
+      setScheduleNextWindow(data.next_window || null);
+      setAutoRunEnabled(data.armed === true || data.enabled === true);
       setScheduleLocked(true);
       setFrequencyLocked(true);
     } catch (e) {
@@ -348,9 +353,11 @@ const ConfigManagerApp = () => {
       setScheduleTime('01:00');
       setScheduleBackendTime('01:00');
       setScheduleNextRunTime(null);
+      setScheduleCheckpoint(null);
+      setScheduleNextWindow(null);
       setScheduleLocked(true);
       setFrequencyLocked(true);
-      setAutoRunEnabled(true);
+      setAutoRunEnabled(false);
     }
   };
 
@@ -397,6 +404,9 @@ const ConfigManagerApp = () => {
         }));
       }
       setScheduleNextRunTime(data.next_run_time || null);
+      setScheduleCheckpoint(data.checkpoint || null);
+      setScheduleNextWindow(data.next_window || null);
+      setAutoRunEnabled(data.armed === true || data.enabled === true);
       setScheduleLocked(true);
       setFrequencyLocked(true);
 
@@ -431,10 +441,29 @@ const ConfigManagerApp = () => {
     }
   };
 
-  const disableMasterSchedule = () => {
-    setAutoRunEnabled(false);
-    setMessage({ type: 'info', text: 'Automatic runs disabled in this deployment (logging only).' });
-    setTimeout(() => setMessage({ type: '', text: '' }), 2000);
+  const disableMasterSchedule = async () => {
+    try {
+      setScheduleSaving(true);
+      const apiUrl = API_BASE_URL || '';
+      const resp = await axios.post(`${apiUrl}/api/pipelines/master/schedule/disable`, {}, { timeout: 15000 });
+      const data = resp.data || {};
+      setAutoRunEnabled(false);
+      setScheduleNextRunTime(data.next_run_time || null);
+      setScheduleCheckpoint(data.checkpoint || null);
+      setScheduleNextWindow(data.next_window || null);
+      setMessage({ type: 'info', text: data.message || 'Automatic runs disabled.' });
+      setTimeout(() => setMessage({ type: '', text: '' }), 2500);
+    } catch (e) {
+      const detail = e?.response?.data?.detail;
+      setMessage({
+        type: 'error',
+        text: `Failed to disable auto-run: ${detail || e.message}`,
+      });
+      // Still flip local UI so the operator can continue; backend may already be off.
+      setAutoRunEnabled(false);
+    } finally {
+      setScheduleSaving(false);
+    }
   };
 
   const loadDistricts = async () => {
@@ -1419,6 +1448,7 @@ const ConfigManagerApp = () => {
       const masterYears = resolveSelectedYears();
       const body = {
         include_training: pipelineRequest.include_training !== false,
+        schedule_from_this_run: pipelineRequest.schedule_from_this_run !== false,
         aoi: pipelineRequest.aoi && pipelineRequest.aoi.length > 0 ? pipelineRequest.aoi : null,
         years: masterYears,
         months: Array.isArray(pipelineRequest.months) && pipelineRequest.months.length ? pipelineRequest.months : null,
@@ -1492,6 +1522,9 @@ const ConfigManagerApp = () => {
             .filter(Boolean);
           for (const jid of jobIds) fetchJobLogs(jid);
           loadInferenceOutputs();
+          if (status === 'completed') {
+            loadMasterSchedule();
+          }
         }
       } catch (e) {
         console.error('Pipeline poll error:', e);
@@ -1740,6 +1773,8 @@ const ConfigManagerApp = () => {
               scheduleTimezoneLabel={scheduleTimezoneLabel}
               displayTimezone={displayTimezone}
               scheduleNextRunTime={scheduleNextRunTime}
+              scheduleCheckpoint={scheduleCheckpoint}
+              scheduleNextWindow={scheduleNextWindow}
               scheduleLocked={scheduleLocked}
               setScheduleLocked={setScheduleLocked}
               scheduleSaving={scheduleSaving}

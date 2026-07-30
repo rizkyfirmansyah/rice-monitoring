@@ -51,6 +51,8 @@ export default function PipelineSequential({
     scheduleTimezoneLabel,
     displayTimezone,
     scheduleNextRunTime,
+    scheduleCheckpoint,
+    scheduleNextWindow,
     scheduleLocked,
     setScheduleLocked,
     scheduleSaving,
@@ -664,6 +666,30 @@ export default function PipelineSequential({
             <div className="pipeline-hint ml-5 mt-0">
               Uses <strong>Frequency (days)</strong> and <strong>Schedule time</strong> above. Disabling this turns off
               scheduled repeats; individual Step 1–3 buttons still work.
+            </div>
+          </div>
+
+          <div className="pipeline-control-row pipeline-checkbox">
+            <SwitchField
+              id="pipeline-schedule-from-this-run-switch"
+              className="mb-0"
+              title="When enabled, a successful Run Automatically / master run saves AOI and imagery scope and sets next cron to last success + Sync Cadence."
+              label="Schedule next auto-run from this completion (default on)"
+              checked={pipelineRequest.schedule_from_this_run !== false}
+              onChange={(checked) =>
+                setPipelineRequest((prev) => ({ ...prev, schedule_from_this_run: checked }))
+              }
+            />
+            <div className="pipeline-hint ml-5 mt-0">
+              {pipelineRequest.schedule_from_this_run !== false
+                ? 'On success: write sync checkpoint and schedule next run = last success + cadence.'
+                : 'One-shot only: this run will not arm or update the cron schedule.'}
+              {scheduleNextRunTime
+                ? ` Next scheduled: ${formatDateTimeWithTZ(scheduleNextRunTime, displayTimezone)}.`
+                : ''}
+              {scheduleNextWindow?.years?.[0] && scheduleNextWindow?.months?.[0]
+                ? ` Next window: ${scheduleNextWindow.months[0]}/${scheduleNextWindow.years[0]}.`
+                : ''}
             </div>
           </div>
 

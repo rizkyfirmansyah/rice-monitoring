@@ -3722,6 +3722,22 @@ class PipelineOrchestrator:
             pipeline.status = JobStatus.COMPLETED
             pipeline.completed_at = datetime.utcnow()
             pipeline.results = results
+
+            try:
+                pname = str(pipeline.pipeline_name or pipeline_config.get("name") or "")
+                if pname in ("master_pipeline", "master_pipeline_cron") or bool(
+                    pipeline_config.get("schedule_from_this_run") or pipeline_config.get("sync_scope")
+                ):
+                    from app.main import on_master_pipeline_completed
+
+                    on_master_pipeline_completed(
+                        pipeline_id=int(pipeline.id),
+                        pipeline_name=pname,
+                        pipeline_config=dict(pipeline_config or {}),
+                        completed_at=pipeline.completed_at,
+                    )
+            except Exception:
+                pass
             
         except Exception as e:
             pipeline.status = JobStatus.FAILED
@@ -3747,7 +3763,7 @@ class PipelineOrchestrator:
             self.db_session.commit()
 
             results: Dict[str, Any] = dict(pipeline.results or {})
-
+           
             def _latest_pipeline_job_id(job_types: List[str]) -> Optional[int]:
                 for jt in job_types:
                     try:
@@ -3994,6 +4010,23 @@ class PipelineOrchestrator:
                         self._sanity_cleanup_after_success(context=ctx, logger=None)
                     except Exception:
                         pass
+
+            # Sync checkpoint + reschedule next cron (manual opt-in or cron-armed).
+            try:
+                pname = str(pipeline.pipeline_name or pipeline_config.get("name") or "")
+                if pname in ("master_pipeline", "master_pipeline_cron") or bool(
+                    pipeline_config.get("schedule_from_this_run") or pipeline_config.get("sync_scope")
+                ):
+                    from app.main import on_master_pipeline_completed
+
+                    on_master_pipeline_completed(
+                        pipeline_id=int(pipeline.id),
+                        pipeline_name=pname,
+                        pipeline_config=dict(pipeline_config or {}),
+                        completed_at=pipeline.completed_at,
+                    )
+            except Exception:
+                pass
 
         except Exception as e:
             pipeline.status = JobStatus.FAILED

@@ -62,6 +62,8 @@ export default function PipelinePanel({
   scheduleTimezoneLabel,
   displayTimezone,
   scheduleNextRunTime,
+  scheduleCheckpoint,
+  scheduleNextWindow,
   scheduleLocked,
   setScheduleLocked,
   scheduleSaving,
@@ -1061,6 +1063,8 @@ export default function PipelinePanel({
               autoSaveConfigUpdates={autoSaveConfigUpdates}
               slugifyAoiNames={slugifyAoiNames}
               scheduleNextRunTime={scheduleNextRunTime}
+              scheduleCheckpoint={scheduleCheckpoint}
+              scheduleNextWindow={scheduleNextWindow}
               displayTimezone={displayTimezone}
             />
           </div>
@@ -1216,6 +1220,8 @@ export default function PipelinePanel({
                     scheduleTimezoneLabel={scheduleTimezoneLabel}
                     displayTimezone={displayTimezone}
                     scheduleNextRunTime={scheduleNextRunTime}
+                    scheduleCheckpoint={scheduleCheckpoint}
+                    scheduleNextWindow={scheduleNextWindow}
                     autoRunEnabled={autoRunEnabled}
                     setAutoRunEnabled={setAutoRunEnabled}
                     disableMasterSchedule={disableMasterSchedule}
