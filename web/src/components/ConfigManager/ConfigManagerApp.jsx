@@ -158,6 +158,7 @@ const ConfigManagerApp = () => {
     loadDistricts();
     loadMasterSchedule();
     loadTrainingSamplesMeta();
+    loadPhenologyThresholds();
   }, []);
 
   useEffect(() => {
@@ -222,6 +223,24 @@ const ConfigManagerApp = () => {
       setTrainingSamplesMeta(null);
     } finally {
       setTrainingSamplesLoading(false);
+    }
+  };
+
+  const loadPhenologyThresholds = async () => {
+    try {
+      const apiUrl = API_BASE_URL || '';
+      const response = await axios.get(`${apiUrl}/api/phenology/thresholds`, { timeout: 10000 });
+      const saved = response.data?.thresholds;
+      if (!saved || typeof saved !== 'object') return;
+      setPipelineRequest((prev) => ({
+        ...prev,
+        phenology_thresholds: {
+          ...DEFAULT_PHENOLOGY_THRESHOLDS,
+          ...saved,
+        },
+      }));
+    } catch (error) {
+      console.error('Failed to load phenology thresholds:', error);
     }
   };
 

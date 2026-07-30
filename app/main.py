@@ -439,6 +439,46 @@ PHENOLOGY_THRESHOLD_DEFAULTS: Dict[str, float] = {
     "fallow_vvvh_last_max": 2.2,
 }
 
+PHENOLOGY_THRESHOLDS_CONFIG_KEY = "PHENOLOGY_THRESHOLDS_APPLIED"
+
+
+def _merge_phenology_thresholds(saved: Optional[Dict[str, Any]] = None) -> Dict[str, float]:
+    merged = dict(PHENOLOGY_THRESHOLD_DEFAULTS)
+    if not saved:
+        return merged
+    for key, value in saved.items():
+        if key not in merged:
+            continue
+        try:
+            merged[key] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return merged
+
+
+def _load_applied_phenology_thresholds() -> tuple[Dict[str, float], Optional[str]]:
+    if SessionLocal is None:
+        return dict(PHENOLOGY_THRESHOLD_DEFAULTS), None
+    db = SessionLocal()
+    try:
+        row = db.query(ConfigVar).filter(ConfigVar.key == PHENOLOGY_THRESHOLDS_CONFIG_KEY).first()
+        if not row or not row.value:
+            return dict(PHENOLOGY_THRESHOLD_DEFAULTS), None
+        payload = json.loads(row.value)
+        if not isinstance(payload, dict):
+            return dict(PHENOLOGY_THRESHOLD_DEFAULTS), None
+        saved = payload.get("thresholds") if isinstance(payload.get("thresholds"), dict) else payload
+        applied_at = payload.get("applied_at") if isinstance(payload.get("applied_at"), str) else None
+        return _merge_phenology_thresholds(saved), applied_at
+    except Exception:
+        return dict(PHENOLOGY_THRESHOLD_DEFAULTS), None
+    finally:
+        db.close()
+
+
+class PhenologyThresholdsPayload(BaseModel):
+    thresholds: Dict[str, float] = Field(default_factory=dict)
+
 
 # -----------------------------------------------------------------------------
 # Master pipeline scheduler + shared step builder
@@ -3258,6 +3298,46 @@ def _parse_data_years_from_config(db: Session) -> List[int]:
     if not years:
         years = [datetime.utcnow().year]
     return years
+
+
+@app.get("/api/phenology/thresholds")
+def get_phenology_thresholds():
+    thresholds, applied_at = _load_applied_phenology_thresholds()
+    return {
+        "thresholds": thresholds,
+        "applied_at": applied_at,
+        "defaults": PHENOLOGY_THRESHOLD_DEFAULTS,
+    }
+
+
+@app.put("/api/phenology/thresholds")
+def put_phenology_thresholds(body: PhenologyThresholdsPayload):
+    merged = _merge_phenology_thresholds(body.thresholds)
+    if SessionLocal is None:
+        raise HTTPException(status_code=500, detail="Database not configured; cannot persist phenology thresholds.")
+
+    applied_at = datetime.utcnow().isoformat() + "Z"
+    payload = json.dumps({"thresholds": merged, "applied_at": applied_at})
+    db = SessionLocal()
+    try:
+        row = db.query(ConfigVar).filter(ConfigVar.key == PHENOLOGY_THRESHOLDS_CONFIG_KEY).first()
+        if row is None:
+            db.add(ConfigVar(key=PHENOLOGY_THRESHOLDS_CONFIG_KEY, value=payload))
+        else:
+            row.value = payload
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to save phenology thresholds: {e}")
+    finally:
+        db.close()
+
+    return {
+        "success": True,
+        "message": "Phenology thresholds applied.",
+        "thresholds": merged,
+        "applied_at": applied_at,
+    }
 
 
 @app.get("/api/validation/projects")

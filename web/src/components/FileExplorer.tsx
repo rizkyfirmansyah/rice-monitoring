@@ -564,7 +564,7 @@ export default function FileExplorer({
                 disabled={loading}
               >
                 <RefreshCw className={cn('h-3 w-3', loading && 'animate-spin')} />
-                Refresh
+                
               </Button>
             ) : null}
             <Badge variant="subtle" className="font-mono text-[11px]">

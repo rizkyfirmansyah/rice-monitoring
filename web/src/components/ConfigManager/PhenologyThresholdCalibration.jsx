@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, RotateCcw, Save, Check } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, Loader2, RotateCcw, Check } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -28,8 +28,6 @@ export const DEFAULT_PHENOLOGY_THRESHOLDS = {
   fallow_vh_last_max: -14.5,
   fallow_vvvh_last_max: 2.2,
 };
-
-const PRESET_STORAGE_KEY = 'rice-monitoring.phenology-threshold-preset';
 
 const STAGE_GROUPS = [
   {
@@ -124,8 +122,8 @@ function formatRange(min, max) {
   return `Range: ${fmt(min)} – ${fmt(max)}`;
 }
 
-function BoundedThresholdField({ field, value, onChange }) {
-  const numeric = toNum(value, field.min);
+function BoundedThresholdField({ field, value, fallback, onChange }) {
+  const numeric = toNum(value, fallback);
   const clamped = clamp(numeric, field.min, field.max);
   const pct = ((clamped - field.min) / (field.max - field.min)) * 100;
   const decimals = String(field.step).includes('.') ? String(field.step).split('.')[1].length : 0;
@@ -133,7 +131,7 @@ function BoundedThresholdField({ field, value, onChange }) {
   const commit = (raw) => {
     const parsed = Number(raw);
     if (!Number.isFinite(parsed)) {
-      onChange(DEFAULT_PHENOLOGY_THRESHOLDS[field.key]);
+      onChange(fallback);
       return;
     }
     onChange(Number(clamp(parsed, field.min, field.max).toFixed(decimals)));
@@ -196,20 +194,26 @@ function BoundedThresholdField({ field, value, onChange }) {
 
 export default function PhenologyThresholdCalibration({
   thresholds = {},
-  onChange,
   onApply,
   className,
 }) {
   const [expanded, setExpanded] = useState(() => new Set(['flooded']));
   const [status, setStatus] = useState(null);
+  const [applying, setApplying] = useState(false);
 
-  const merged = useMemo(
+  const applied = useMemo(
     () => ({ ...DEFAULT_PHENOLOGY_THRESHOLDS, ...(thresholds || {}) }),
     [thresholds],
   );
 
+  const [draft, setDraft] = useState(applied);
+
+  useEffect(() => {
+    setDraft(applied);
+  }, [applied]);
+
   const setField = (key, value) => {
-    onChange?.({ ...merged, [key]: value });
+    setDraft((prev) => ({ ...prev, [key]: value }));
   };
 
   const toggleStage = (id) => {
@@ -222,46 +226,41 @@ export default function PhenologyThresholdCalibration({
   };
 
   const resetStage = (group) => {
-    const next = { ...merged };
+    const next = { ...draft };
     for (const field of group.fields) {
-      next[field.key] = DEFAULT_PHENOLOGY_THRESHOLDS[field.key];
+      next[field.key] = applied[field.key];
     }
-    onChange?.(next);
-    setStatus({ type: 'success', text: `Stage ${group.stage} reset to defaults.` });
+    setDraft(next);
+    setStatus({ type: 'success', text: `Stage ${group.stage} reset to last applied values.` });
   };
 
-  const clampAll = () => {
-    const next = { ...merged };
+  const clampAll = (source) => {
+    const next = { ...source };
     for (const group of STAGE_GROUPS) {
       for (const field of group.fields) {
         const decimals = String(field.step).includes('.')
           ? String(field.step).split('.')[1].length
           : 0;
-        const n = toNum(next[field.key], DEFAULT_PHENOLOGY_THRESHOLDS[field.key]);
+        const n = toNum(next[field.key], applied[field.key]);
         next[field.key] = Number(clamp(n, field.min, field.max).toFixed(decimals));
       }
     }
     return next;
   };
 
-  const handleApply = () => {
-    const next = clampAll();
-    onChange?.(next);
-    onApply?.(next);
-    setStatus({ type: 'success', text: 'Thresholds applied for Step 4 phenology classification.' });
-  };
-
-  const handleSavePreset = () => {
-    const next = clampAll();
-    onChange?.(next);
+  const handleApply = async () => {
+    const next = clampAll(draft);
+    setApplying(true);
+    setStatus(null);
     try {
-      localStorage.setItem(
-        PRESET_STORAGE_KEY,
-        JSON.stringify({ savedAt: new Date().toISOString(), thresholds: next }),
-      );
-      setStatus({ type: 'success', text: 'Threshold preset saved in this browser.' });
-    } catch {
-      setStatus({ type: 'error', text: 'Could not save preset (storage unavailable).' });
+      await onApply?.(next);
+      setDraft(next);
+      setStatus({ type: 'success', text: 'Thresholds applied for Step 4 phenology classification.' });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to apply thresholds.';
+      setStatus({ type: 'error', text: message });
+    } finally {
+      setApplying(false);
     }
   };
 
@@ -345,7 +344,8 @@ export default function PhenologyThresholdCalibration({
                       <BoundedThresholdField
                         key={field.key}
                         field={field}
-                        value={merged[field.key]}
+                        value={draft[field.key]}
+                        fallback={applied[field.key]}
                         onChange={(v) => setField(field.key, v)}
                       />
                     ))}
@@ -371,12 +371,8 @@ export default function PhenologyThresholdCalibration({
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-        <Button type="button" variant="outline" size="sm" onClick={handleSavePreset}>
-          <Save className="h-3.5 w-3.5" />
-          Save Threshold Preset
-        </Button>
-        <Button type="button" size="sm" onClick={handleApply}>
-          <Check className="h-3.5 w-3.5" />
+        <Button type="button" size="sm" onClick={handleApply} disabled={applying || !onApply}>
+          {applying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
           Apply Changes
         </Button>
       </div>

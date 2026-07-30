@@ -117,17 +117,29 @@ export default function PipelineSequential({
       ...(pipelineRequest.phenology_thresholds || {}),
     };
 
-    const setPhenologyThresholds = (next) => {
+    const applyPhenologyThresholds = async (next) => {
+      const resp = await fetch(`${API_BASE_URL || ''}/api/phenology/thresholds`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ thresholds: next }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) {
+        const detail = data?.detail;
+        const message = typeof detail === 'string' ? detail : `Failed to apply thresholds (${resp.status})`;
+        throw new Error(message);
+      }
+      const saved = data?.thresholds && typeof data.thresholds === 'object' ? data.thresholds : next;
       setPipelineRequest((prev) => ({
         ...prev,
-        phenology_thresholds: { ...next },
+        phenology_thresholds: { ...DEFAULT_PHENOLOGY_THRESHOLDS, ...saved },
       }));
     };
 
     const renderPhenologyThresholdCard = () => (
       <PhenologyThresholdCalibration
         thresholds={phenologyThresholds}
-        onChange={setPhenologyThresholds}
+        onApply={applyPhenologyThresholds}
       />
     );
 
