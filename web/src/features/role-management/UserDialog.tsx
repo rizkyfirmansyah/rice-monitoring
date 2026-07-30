@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -53,6 +54,8 @@ export function UserDialog({
   const [form, setForm] = React.useState<UserFormValues | EditUserFormValues>(emptyCreateForm);
   const [error, setError] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
+  const [showPassword, setShowPassword] = React.useState(false);
+  const [showConfirm, setShowConfirm] = React.useState(false);
 
   React.useEffect(() => {
     if (!open) return;
@@ -68,6 +71,8 @@ export function UserDialog({
     }
     setError('');
     setSubmitting(false);
+    setShowPassword(false);
+    setShowConfirm(false);
   }, [open, mode, user]);
 
   const handleRoleChange = (role: UserRoleType) => {
@@ -192,33 +197,61 @@ export function UserDialog({
             <>
               <div className="space-y-2">
                 <Label htmlFor="user-password">Password</Label>
-                <Input
-                  id="user-password"
-                  type="password"
-                  value={(form as UserFormValues).password}
-                  onChange={(event) =>
-                    setForm((current) => ({ ...current, password: event.target.value } as UserFormValues))
-                  }
-                  autoComplete="new-password"
-                  required
-                />
+                <div className="relative">
+                  <Input
+                    id="user-password"
+                    type={showPassword ? 'text' : 'password'}
+                    value={(form as UserFormValues).password}
+                    onChange={(event) =>
+                      setForm((current) => ({ ...current, password: event.target.value } as UserFormValues))
+                    }
+                    autoComplete="new-password"
+                    className="pr-10"
+                    required
+                    disabled={submitting}
+                  />
+                  <button
+                    type="button"
+                    className="absolute right-2 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
+                    disabled={submitting}
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-2">
                 <Label htmlFor="user-password-confirmation">Password Confirmation</Label>
-                <Input
-                  id="user-password-confirmation"
-                  type="password"
-                  value={(form as UserFormValues).passwordConfirmation}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      passwordConfirmation: event.target.value,
-                    } as UserFormValues))
-                  }
-                  autoComplete="new-password"
-                  required
-                />
+                <div className="relative">
+                  <Input
+                    id="user-password-confirmation"
+                    type={showConfirm ? 'text' : 'password'}
+                    value={(form as UserFormValues).passwordConfirmation}
+                    onChange={(event) =>
+                      setForm((current) => ({
+                        ...current,
+                        passwordConfirmation: event.target.value,
+                      } as UserFormValues))
+                    }
+                    autoComplete="new-password"
+                    className="pr-10"
+                    required
+                    disabled={submitting}
+                  />
+                  <button
+                    type="button"
+                    className="absolute right-2 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    onClick={() => setShowConfirm((prev) => !prev)}
+                    aria-label={showConfirm ? 'Hide password confirmation' : 'Show password confirmation'}
+                    aria-pressed={showConfirm}
+                    disabled={submitting}
+                  >
+                    {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
             </>
           ) : null}
