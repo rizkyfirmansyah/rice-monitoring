@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
-import { Expand, Minimize } from 'lucide-react';
+import { Expand, Minimize, RefreshCw } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -865,11 +865,13 @@ export default function PipelinePanel({
                   <span className="font-semibold">Use Existing Dataset</span>
                   <Button
                     variant="outline"
-                    size="sm"
+                    size="icon"
+                    className="h-8 w-8"
                     onClick={loadTrainingSamplesDatasets}
                     disabled={trainingSamplesDatasetsLoading || trainingSamplesUploading || selectingTrainingSamples}
+                    title="Refresh"
                   >
-                    Refresh
+                    <RefreshCw className={cn('h-3.5 w-3.5', trainingSamplesDatasetsLoading && 'animate-spin')} />
                   </Button>
                 </div>
                 {trainingSamplesDatasetsLoading ? (
