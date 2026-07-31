@@ -69,8 +69,13 @@ type DeckGLMapViewerProps = {
   bbox?: string | number[] | null;
   /** Fit the map view to this EPSG:4326 bbox when it changes. */
   fitBounds?: [number, number, number, number] | null;
-  /** Deck.gl overlay layers drawn above WMS tiles (e.g. AOI boundary, samples). */
+  /** Deck.gl overlay layers drawn above WMS tiles (e.g. AOI boundary). Always visible. */
   extraDeckLayers?: Layer[];
+  /**
+   * Temporary client-side overlays shown in the Layers panel (not GeoServer).
+   * Visibility is toggled locally; layers are only drawn when enabled.
+   */
+  temporaryOverlays?: TemporaryMapOverlay[];
   /** Called on map click; return true to skip WMS GetFeatureInfo identify. */
   onMapClick?: (info: PickingInfo) => boolean | void;
   getTooltip?: (info: PickingInfo) => { text: string } | string | null;
@@ -84,6 +89,14 @@ type DeckGLMapViewerProps = {
   workspace?: string;
   apiBaseUrl?: string;
   syncFromGeoserver?: boolean;
+};
+
+export type TemporaryMapOverlay = {
+  id: string;
+  label: string;
+  subtitle?: string;
+  layers: Layer[];
+  defaultVisible?: boolean;
 };
 
 /** Bali island extent (EPSG:4326) — map is constrained to this region. */
@@ -396,6 +409,7 @@ export default function DeckGLMapViewer({
   wmsBaseUrl,
   fitBounds = null,
   extraDeckLayers = [],
+  temporaryOverlays = [],
   onMapClick,
   getTooltip,
   legendItems = DEFAULT_LEGEND,
@@ -416,6 +430,12 @@ export default function DeckGLMapViewer({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [activeLayers, setActiveLayers] = useState<string[]>([]);
+  const [activeTemporaryOverlays, setActiveTemporaryOverlays] = useState<string[]>(() =>
+    temporaryOverlays.filter((o) => o.defaultVisible !== false).map((o) => o.id),
+  );
+  const knownTemporaryOverlayIdsRef = useRef<Set<string>>(
+    new Set(temporaryOverlays.map((o) => o.id)),
+  );
   const [viewState, setViewState] = useState<MapViewState>(DEFAULT_VIEW);
   const [identifyEnabled, setIdentifyEnabled] = useState(true);
   const [identityLoading, setIdentityLoading] = useState(false);
@@ -537,15 +557,38 @@ export default function DeckGLMapViewer({
     setViewState(bboxToViewState([minLon, minLat, maxLon, maxLat]));
   }, [fitBounds?.[0], fitBounds?.[1], fitBounds?.[2], fitBounds?.[3]]);
 
+  // Keep temporary overlay visibility in sync when overlays are added/removed.
+  useEffect(() => {
+    const ids = new Set(temporaryOverlays.map((o) => o.id));
+    const known = knownTemporaryOverlayIdsRef.current;
+    setActiveTemporaryOverlays((prev) => {
+      const kept = prev.filter((id) => ids.has(id));
+      const next = [...kept];
+      for (const overlay of temporaryOverlays) {
+        if (known.has(overlay.id)) continue;
+        if (overlay.defaultVisible === false) continue;
+        if (!next.includes(overlay.id)) next.push(overlay.id);
+      }
+      return next;
+    });
+    knownTemporaryOverlayIdsRef.current = ids;
+  }, [temporaryOverlays]);
+
   const wmsUrl = resolveBrowserWmsUrl(wmsBaseUrl || gsWmsUrl, workspace);
   const wfsUrl = resolveBrowserWfsUrl(wmsUrl, workspace);
   const mapExtent = BALI_BBOX;
 
+  const visibleTemporaryLayers = useMemo(() => {
+    return temporaryOverlays
+      .filter((overlay) => activeTemporaryOverlays.includes(overlay.id))
+      .flatMap((overlay) => overlay.layers);
+  }, [temporaryOverlays, activeTemporaryOverlays]);
+
   const deckLayers = useMemo(() => {
     const basemap = createBasemapLayer(basemapId);
     const overlays = activeLayers.map((layerId) => createWmsTileLayer(layerId, wmsUrl, mapExtent));
-    return [basemap, ...overlays, ...extraDeckLayers];
-  }, [activeLayers, basemapId, wmsUrl, mapExtent, extraDeckLayers]);
+    return [basemap, ...overlays, ...extraDeckLayers, ...visibleTemporaryLayers];
+  }, [activeLayers, basemapId, wmsUrl, mapExtent, extraDeckLayers, visibleTemporaryLayers]);
 
   const toggleLayer = (layerId: string, enabled: boolean) => {
     setActiveLayers((prev) => {
@@ -559,6 +602,16 @@ export default function DeckGLMapViewer({
     });
   };
 
+  const toggleTemporaryOverlay = (overlayId: string, enabled: boolean) => {
+    setActiveTemporaryOverlays((prev) =>
+      enabled
+        ? prev.includes(overlayId)
+          ? prev
+          : [...prev, overlayId]
+        : prev.filter((id) => id !== overlayId),
+    );
+  };
+
   const selectAllLayers = () => {
     const all = options.map((o) => o.value);
     setActiveLayers(all);
@@ -566,6 +619,10 @@ export default function DeckGLMapViewer({
   };
 
   const clearAllLayers = () => setActiveLayers([]);
+
+  const activeTempCount = temporaryOverlays.filter((o) => activeTemporaryOverlays.includes(o.id)).length;
+  const activeOverlayCount = activeLayers.length + activeTempCount;
+  const totalOverlayCount = options.length + temporaryOverlays.length;
 
   const fitBali = () => setViewState(bboxToViewState(BALI_BBOX));
 
@@ -787,7 +844,7 @@ export default function DeckGLMapViewer({
                 <p className="text-xs font-semibold text-slate-700">
                   Layers
                   <span className="ml-1 font-normal text-slate-400">
-                    ({activeLayers.length}/{options.length})
+                    ({activeOverlayCount}/{totalOverlayCount})
                   </span>
                 </p>
                 <div className="flex items-center gap-2">
@@ -823,6 +880,29 @@ export default function DeckGLMapViewer({
                 </div>
               </div>
               <div className="max-h-52 space-y-1 overflow-y-auto p-2 lg:max-h-96">
+                {temporaryOverlays.length > 0 ? (
+                  <div className="mb-2 space-y-1 border-b border-slate-200 pb-2">
+                    <p className="px-2 pt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      Temporary
+                    </p>
+                    {temporaryOverlays.map((overlay) => (
+                      <CheckboxField
+                        key={overlay.id}
+                        checked={activeTemporaryOverlays.includes(overlay.id)}
+                        className="rounded-md px-2 py-1.5 hover:bg-white"
+                        label={
+                          <span className="block">
+                            <span className="block text-xs font-medium text-slate-800">{overlay.label}</span>
+                            {overlay.subtitle ? (
+                              <span className="block truncate text-[10px] text-slate-400">{overlay.subtitle}</span>
+                            ) : null}
+                          </span>
+                        }
+                        onChange={(checked) => toggleTemporaryOverlay(overlay.id, checked)}
+                      />
+                    ))}
+                  </div>
+                ) : null}
                 {loading && options.length === 0 ? (
                   <div className="flex items-center gap-2 px-1 py-2 text-xs text-slate-500">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -846,7 +926,7 @@ export default function DeckGLMapViewer({
                     onChange={(checked) => toggleLayer(opt.value, checked)}
                   />
                 ))}
-                {!loading && options.length === 0 ? (
+                {!loading && options.length === 0 && temporaryOverlays.length === 0 ? (
                   <p className="px-2 py-3 text-xs text-slate-500">No layers in workspace {workspace}.</p>
                 ) : null}
               </div>
@@ -864,7 +944,7 @@ export default function DeckGLMapViewer({
                 <Layers className="h-3.5 w-3.5" />
                 Layers
                 <span className="font-normal text-slate-400">
-                  ({activeLayers.length}/{options.length})
+                  ({activeOverlayCount}/{totalOverlayCount})
                 </span>
                 <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
               </Button>

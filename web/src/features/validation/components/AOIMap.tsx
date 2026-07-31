@@ -2,7 +2,7 @@ import { useCallback, useMemo } from 'react';
 import { GeoJsonLayer, ScatterplotLayer } from '@deck.gl/layers';
 import type { Layer, PickingInfo } from '@deck.gl/core';
 import { Loader2 } from 'lucide-react';
-import DeckGLMapViewer, { type MapLegendItem } from '@/components/DeckGLMapViewer';
+import DeckGLMapViewer, { type MapLegendItem, type TemporaryMapOverlay } from '@/components/DeckGLMapViewer';
 import { API_BASE_URL } from '@/components/ConfigManager/utils';
 import type { ValidationPoint } from '@/features/validation/types/validation.types';
 import { getClassColor } from '@/features/validation/api/validation.api';
@@ -66,41 +66,45 @@ export default function AOIMap({ aoiName, year, points, onSelectPoint }: AOIMapP
   const fitBounds = useMemo(() => featureCollectionBounds(geoQuery.data), [geoQuery.data]);
 
   const extraDeckLayers = useMemo((): Layer[] => {
-    const layers: Layer[] = [];
+    if (!geoQuery.data?.features?.length) return [];
+    return [
+      new GeoJsonLayer({
+        id: 'validation-aoi',
+        data: geoQuery.data,
+        stroked: true,
+        filled: true,
+        pickable: false,
+        getFillColor: [0, 128, 96, 20],
+        getLineColor: [0, 128, 96, 255],
+        lineWidthMinPixels: 2,
+      }),
+    ];
+  }, [geoQuery.data]);
 
-    if (geoQuery.data?.features?.length) {
-      layers.push(
-        new GeoJsonLayer({
-          id: 'validation-aoi',
-          data: geoQuery.data,
-          stroked: true,
-          filled: true,
-          pickable: false,
-          getFillColor: [0, 128, 96, 20],
-          getLineColor: [0, 128, 96, 255],
-          lineWidthMinPixels: 2,
-        }),
-      );
-    }
-
-    if (points.length > 0) {
-      layers.push(
-        new ScatterplotLayer({
-          id: 'validation-samples',
-          data: points,
-          pickable: true,
-          radiusMinPixels: 6,
-          radiusMaxPixels: 6,
-          getPosition: (d: ValidationPoint) => [d.lon, d.lat],
-          getFillColor: (d: ValidationPoint) => [...getClassColor(d.referenceClass), 220],
-          getLineColor: [255, 255, 255, 255],
-          lineWidthMinPixels: 1,
-        }),
-      );
-    }
-
-    return layers;
-  }, [geoQuery.data, points]);
+  const temporaryOverlays = useMemo((): TemporaryMapOverlay[] => {
+    if (!points.length) return [];
+    return [
+      {
+        id: 'validation-sample-overlay',
+        label: `Validation sample · ${points.length} pts`,
+        subtitle: 'Session overlay · not published to GeoServer',
+        defaultVisible: true,
+        layers: [
+          new ScatterplotLayer({
+            id: 'validation-samples',
+            data: points,
+            pickable: true,
+            radiusMinPixels: 6,
+            radiusMaxPixels: 6,
+            getPosition: (d: ValidationPoint) => [d.lon, d.lat],
+            getFillColor: (d: ValidationPoint) => [...getClassColor(d.referenceClass), 220],
+            getLineColor: [255, 255, 255, 255],
+            lineWidthMinPixels: 1,
+          }),
+        ],
+      },
+    ];
+  }, [points]);
 
   const handleMapClick = useCallback(
     (info: PickingInfo) => {
@@ -125,7 +129,7 @@ export default function AOIMap({ aoiName, year, points, onSelectPoint }: AOIMapP
   const description = [
     aoiName || 'Select AOI above',
     year ? String(year) : null,
-    'WMS overlays · sample points',
+    points.length ? `sample · ${points.length} pts` : 'WMS overlays',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -160,6 +164,7 @@ export default function AOIMap({ aoiName, year, points, onSelectPoint }: AOIMapP
         mapHeightClassName="h-[420px]"
         fitBounds={fitBounds}
         extraDeckLayers={extraDeckLayers}
+        temporaryOverlays={temporaryOverlays}
         onMapClick={handleMapClick}
         getTooltip={getTooltip}
         legendItems={points.length > 0 ? SAMPLE_LEGEND : undefined}

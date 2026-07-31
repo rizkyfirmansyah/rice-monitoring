@@ -14,7 +14,12 @@ import { useValidationProject } from '@/features/validation/hooks/useValidationP
 import { useRunAccuracyAssessment, useValidationJobStatus } from '@/features/validation/hooks/useValidationAccuracy';
 import { useGenerateValidationSample } from '@/features/validation/hooks/useValidationSample';
 import { useDistricts } from '@/features/validation/hooks/useDistricts';
-import { normalizeValidationPoints } from '@/features/validation/api/validation.api';
+import { getValidationSample, normalizeValidationPoints } from '@/features/validation/api/validation.api';
+import {
+  clearValidationSampleSession,
+  loadValidationSampleSession,
+  saveValidationSampleSession,
+} from '@/features/validation/lib/sampleSession';
 import type { AccuracyStratifyBy, GenerateValidationSamplePayload, ValidationPoint } from '@/features/validation/types/validation.types';
 
 const TAB_STORAGE_KEY = 'validation-active-tab';
@@ -56,17 +61,21 @@ export default function ValidationPage({
     return 'sample-aoi';
   });
 
-  const defaultAoi = pipelineAoi?.[0] || districtList[0] || 'Tabanan';
+  const restoredSession = useMemo(() => loadValidationSampleSession(), []);
+  const defaultAoi = pipelineAoi?.[0] || restoredSession?.aoiId || districtList[0] || 'Tabanan';
   const [selectedAoi, setSelectedAoi] = useState<string>(defaultAoi);
   const projectsQuery = useValidationProject(selectedAoi);
   const selectedProject = projectsQuery.selectedProject;
   const opsYearOptions = useMemo(() => getOperationsDashboardYears(), []);
   const syncedPipelineYear = parsePipelineYear(pipelineYears);
-  const [year, setYear] = useState<number>(syncedPipelineYear);
-  const [collection, setCollection] = useState('S1 12d SG');
-  const [sampleState, setSampleState] = useState<{ sampleId: string | null; points: ValidationPoint[] }>({
-    sampleId: null,
-    points: [],
+  const [year, setYear] = useState<number>(restoredSession?.year ?? syncedPipelineYear);
+  const [collection, setCollection] = useState(restoredSession?.collection || 'S1 12d SG');
+  const [sampleState, setSampleState] = useState<{ sampleId: string | null; points: ValidationPoint[] }>(() => {
+    if (!restoredSession?.points?.length) return { sampleId: null, points: [] };
+    return {
+      sampleId: restoredSession.sampleId,
+      points: normalizeValidationPoints(restoredSession.points),
+    };
   });
   const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
@@ -76,6 +85,7 @@ export default function ValidationPage({
     message: '',
   });
   const [jobId, setJobId] = useState<string | null>(null);
+  const [sessionRestored, setSessionRestored] = useState(Boolean(restoredSession?.points?.length));
 
   const generateSample = useGenerateValidationSample();
   const runAccuracyMutation = useRunAccuracyAssessment(sampleState.sampleId, selectedAoi, year);
@@ -84,6 +94,28 @@ export default function ValidationPage({
   useEffect(() => {
     localStorage.setItem(TAB_STORAGE_KEY, activeTab);
   }, [activeTab]);
+
+  // Rehydrate from API when possible (backend is in-memory; fall back to session points).
+  useEffect(() => {
+    const session = restoredSession;
+    if (!session?.sampleId || !session.points?.length) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const remote = await getValidationSample(session.sampleId);
+        if (cancelled || !remote) return;
+        const points = normalizeValidationPoints(remote.points || []);
+        if (!points.length) return;
+        setSampleState({ sampleId: session.sampleId, points });
+        setSessionRestored(true);
+      } catch {
+        // Keep sessionStorage points when server sample is gone after restart.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [restoredSession]);
 
   useEffect(() => {
     if (pipelineAoi?.[0]) {
@@ -114,27 +146,57 @@ export default function ValidationPage({
   };
 
   useEffect(() => {
+    if (restoredSession?.collection) return;
     if (selectedProject?.collections?.[0]) {
       setCollection(selectedProject.collections[0]);
     }
-  }, [selectedProject?.id]);
+  }, [selectedProject?.id, restoredSession?.collection]);
 
   const samplePayload = useMemo<GenerateValidationSamplePayload>(
     () => ({
       aoiId: selectedAoi,
       year,
       collection,
-      sampleSize: 100,
-      samplingMode: 'stratified',
-      layer: 'phenology_timeseries',
+      sampleSize: restoredSession?.sampleSize ?? 100,
+      samplingMode: restoredSession?.samplingMode ?? 'stratified',
+      layer: restoredSession?.layer || 'phenology_timeseries',
     }),
-    [collection, selectedAoi, year],
+    [collection, restoredSession, selectedAoi, year],
   );
   const [payloadState, setPayloadState] = useState(samplePayload);
 
   useEffect(() => {
     setPayloadState((prev) => ({ ...prev, aoiId: selectedAoi, year, collection }));
   }, [selectedAoi, year, collection]);
+
+  // Persist sample for tab/route remounts within the browser session.
+  useEffect(() => {
+    if (!sampleState.sampleId || !sampleState.points.length) {
+      if (!sampleState.sampleId && !sampleState.points.length) {
+        clearValidationSampleSession();
+      }
+      return;
+    }
+    saveValidationSampleSession({
+      sampleId: sampleState.sampleId,
+      aoiId: selectedAoi,
+      year,
+      collection,
+      sampleSize: payloadState.sampleSize,
+      samplingMode: payloadState.samplingMode,
+      layer: payloadState.layer,
+      points: sampleState.points,
+    });
+  }, [
+    collection,
+    payloadState.layer,
+    payloadState.sampleSize,
+    payloadState.samplingMode,
+    sampleState.points,
+    sampleState.sampleId,
+    selectedAoi,
+    year,
+  ]);
 
   const runSampleGeneration = async () => {
     try {
@@ -144,9 +206,21 @@ export default function ValidationPage({
       setProgress(15);
       const response = await generateSample.mutateAsync(nextPayload);
       setProgress(100);
+      const points = normalizeValidationPoints(response.points || []);
       setSampleState({
         sampleId: response.sampleId,
-        points: normalizeValidationPoints(response.points || []),
+        points,
+      });
+      setSessionRestored(false);
+      saveValidationSampleSession({
+        sampleId: response.sampleId,
+        aoiId: nextPayload.aoiId,
+        year: nextPayload.year,
+        collection: nextPayload.collection,
+        sampleSize: nextPayload.sampleSize,
+        samplingMode: nextPayload.samplingMode,
+        layer: nextPayload.layer,
+        points,
       });
       setToast({ open: true, type: 'success', message: 'Validation sample generated.' });
     } catch (error: any) {
@@ -199,6 +273,11 @@ export default function ValidationPage({
           {!sampleState.points.length ? (
             <Alert variant="info">
               Select an AOI and Year from the header, then use <strong>Generate Sample</strong> to load validation points from step-3 phenology outputs.
+            </Alert>
+          ) : sessionRestored ? (
+            <Alert variant="info">
+              Restored {sampleState.points.length} sample points from this browser session
+              {sampleState.sampleId ? ` (${sampleState.sampleId})` : ''}. Toggle the temporary map overlay to show or hide them.
             </Alert>
           ) : null}
           {activeTab === 'sample-aoi' ? (
