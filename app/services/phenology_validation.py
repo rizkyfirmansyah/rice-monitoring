@@ -69,7 +69,7 @@ def resolve_phenology_paths(aoi: str, year: Optional[int] = None) -> Dict[str, A
     polygon_gpkg = Path(
         os.environ.get(
             "PHENOLOGY_VALIDATION_POLYGON_GPKG",
-            str(base / "fenologi_bali_2026.gpkg"),
+            str(base / "reference" / "fenologi_bali_2026.gpkg"),
         )
     )
     polygon_layer = os.environ.get(
@@ -175,7 +175,11 @@ def _load_reference_polygons(paths: Dict[str, Any]) -> gpd.GeoDataFrame:
     return poly
 
 
-def _load_observations(paths: Dict[str, Any], pixel_ids: Optional[set] = None) -> gpd.GeoDataFrame:
+def _load_observations(
+    paths: Dict[str, Any],
+    pixel_ids: Optional[set] = None,
+    points_gdf: Optional[gpd.GeoDataFrame] = None,
+) -> gpd.GeoDataFrame:
     obs_path = paths.get("observation_parquet")
     if obs_path is None or not Path(obs_path).exists():
         raise FileNotFoundError("Observation provenance parquet not found for AOI")
@@ -186,7 +190,9 @@ def _load_observations(paths: Dict[str, Any], pixel_ids: Optional[set] = None) -
     if obs.empty:
         raise ValueError("No observations for sampled pixels")
 
-    points = _load_points_gdf(paths)[["pixel_id", "geometry"]]
+    points = (points_gdf if points_gdf is not None else _load_points_gdf(paths))[["pixel_id", "geometry"]]
+    if pixel_ids is not None:
+        points = points[points["pixel_id"].astype(int).isin(pixel_ids)]
     obs = obs.merge(points, on="pixel_id", how="left")
     obs = gpd.GeoDataFrame(obs, geometry="geometry", crs=points.crs)
     obs["observation_date"] = pd.to_datetime(obs.get("observation_date"), dayfirst=True, errors="coerce")
@@ -307,6 +313,90 @@ def _point_payload(row: gpd.GeoSeries, reference_class: str, predicted_class: Op
     }
 
 
+def _classes_from_point_gdf(gdf: gpd.GeoDataFrame) -> Dict[int, str]:
+    """Fast class labels from timeseries GPKG class_name (no polygon join)."""
+    if "pixel_id" not in gdf.columns or "class_name" not in gdf.columns:
+        return {}
+    tmp = gdf[["pixel_id", "class_name"]].dropna(subset=["class_name"]).copy()
+    tmp["pixel_id"] = tmp["pixel_id"].astype(int)
+    tmp["cls"] = tmp["class_name"].map(_normalize_class_name)
+    tmp = tmp.dropna(subset=["cls"])
+    return dict(zip(tmp["pixel_id"].tolist(), tmp["cls"].tolist()))
+
+
+def _reference_classes_for_pixels(
+    paths: Dict[str, Any],
+    points_gdf: gpd.GeoDataFrame,
+    pixel_ids: set,
+) -> Dict[int, str]:
+    """
+    Attach reference labels for a small pixel set using one vectorized spatial join.
+    Falls back to timeseries class_name when polygon/obs artifacts are unavailable.
+    """
+    subset = points_gdf[points_gdf["pixel_id"].astype(int).isin(pixel_ids)]
+    fallback = _classes_from_point_gdf(subset)
+
+    try:
+        poly = _load_reference_polygons(paths)
+        obs = _load_observations(paths, pixel_ids=pixel_ids, points_gdf=points_gdf)
+    except Exception:
+        return fallback
+
+    if obs.crs != poly.crs:
+        try:
+            poly = poly.to_crs(obs.crs)
+        except Exception:
+            return fallback
+
+    joined = gpd.sjoin(
+        obs,
+        poly[["stage", "ph_stage", "date_start", "date_end", "geometry"]],
+        predicate="within",
+        how="inner",
+    )
+    if joined.empty:
+        return fallback
+
+    joined = joined[
+        (joined["observation_date"] >= joined["date_start"])
+        & (joined["observation_date"] <= joined["date_end"])
+    ]
+    if joined.empty:
+        return fallback
+
+    # One label per pixel (first temporal match)
+    joined = joined.sort_values("observation_date").drop_duplicates("pixel_id", keep="first")
+    out = dict(fallback)
+    for _, row in joined.iterrows():
+        pid = int(row["pixel_id"])
+        stage_val = row.get("stage")
+        try:
+            stage_int = int(stage_val)
+            name = INT_TO_CLASS.get(stage_int)
+        except (TypeError, ValueError):
+            name = _normalize_class_name(stage_val)
+        if name:
+            out[pid] = name
+    return out
+
+
+def _predicted_classes_for_pixels(paths: Dict[str, Any], pixel_ids: set) -> Dict[int, str]:
+    cls_path = paths.get("classification_parquet")
+    if not cls_path or not Path(cls_path).exists():
+        return {}
+    try:
+        cls_df = pd.read_parquet(cls_path, columns=["pixel_id", "class_name"])
+    except Exception:
+        cls_df = pd.read_parquet(cls_path)
+    if "pixel_id" not in cls_df.columns or "class_name" not in cls_df.columns:
+        return {}
+    cls_df = cls_df[cls_df["pixel_id"].astype(int).isin(pixel_ids)].copy()
+    cls_df["pixel_id"] = cls_df["pixel_id"].astype(int)
+    cls_df["cls"] = cls_df["class_name"].map(_normalize_class_name)
+    cls_df = cls_df.dropna(subset=["cls"])
+    return dict(zip(cls_df["pixel_id"].tolist(), cls_df["cls"].tolist()))
+
+
 def generate_validation_sample(
     *,
     aoi: str,
@@ -316,41 +406,27 @@ def generate_validation_sample(
     layer: str = "phenology_timeseries",
     collection: Optional[str] = None,
 ) -> Dict[str, Any]:
+    """
+    Generate a validation sample quickly:
+      1) load timeseries points
+      2) sample first (random / stratified on timeseries class_name)
+      3) only then attach reference/predicted labels for the sampled subset
+    """
     paths = resolve_phenology_paths(aoi, year)
     gdf = _load_points_gdf(paths)
-
-    reference_classes: Dict[int, str] = {}
-    try:
-        poly = _load_reference_polygons(paths)
-        obs_preview = _load_observations(paths, pixel_ids=set(gdf["pixel_id"].astype(int).tolist()))
-        for pid in gdf["pixel_id"].astype(int).unique():
-            ref = _reference_class_for_pixel(obs_preview, poly, int(pid))
-            if ref:
-                reference_classes[int(pid)] = ref
-    except Exception:
-        for _, row in gdf.iterrows():
-            ref = _normalize_class_name(row.get("class_name"))
-            if ref:
-                reference_classes[int(row["pixel_id"])] = ref
 
     mode = sampling_mode.replace("-", "_").lower()
     if mode == "stratified_by_class":
         mode = "stratified"
 
-    pixel_ids = _sample_pixel_ids(gdf, sample_size, mode, reference_classes)
-    subset = gdf[gdf["pixel_id"].astype(int).isin(pixel_ids)].copy()
+    # Stratification uses fast class_name from timeseries — never per-pixel polygon joins.
+    stratify_classes = _classes_from_point_gdf(gdf) if mode != "random" else None
+    pixel_ids = _sample_pixel_ids(gdf, sample_size, mode, stratify_classes)
+    pixel_id_set = set(pixel_ids)
+    subset = gdf[gdf["pixel_id"].astype(int).isin(pixel_id_set)].copy()
 
-    predicted: Dict[int, str] = {}
-    cls_path = paths.get("classification_parquet")
-    if cls_path and Path(cls_path).exists():
-        cls_df = pd.read_parquet(cls_path)
-        if "pixel_id" in cls_df.columns and "class_name" in cls_df.columns:
-            for _, row in cls_df.iterrows():
-                pid = int(row["pixel_id"])
-                if pid in pixel_ids:
-                    name = _normalize_class_name(row.get("class_name"))
-                    if name:
-                        predicted[pid] = name
+    reference_classes = _reference_classes_for_pixels(paths, gdf, pixel_id_set)
+    predicted = _predicted_classes_for_pixels(paths, pixel_id_set)
 
     points: List[Dict[str, Any]] = []
     for _, row in subset.iterrows():
